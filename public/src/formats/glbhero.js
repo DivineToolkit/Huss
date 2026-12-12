@@ -138,31 +138,56 @@ export function convertGlbHero(buffer, meshVisible = null, constraints = null) {
 
   // mesh: every part of the body, one after another
   const prims = parts.flatMap(({ n, i }) => json.meshes[n.mesh].primitives
-    .filter((p) => p.attributes.POSITION !== undefined && p.indices !== undefined).map((p) => ({ p, world: worldOf(i), mesh: n === main.n ? '' : short(n), meshIndex: n.mesh })));
+    .filter((p) => p.attributes.POSITION !== undefined && p.indices !== undefined).map((p) => ({ p, node: i, world: worldOf(i), mesh: n === main.n ? '' : short(n), meshIndex: n.mesh })));
   // the model's own default look (deadlock.js reads it from the .vmdl): ability props such as Rat King's banner and
   // sewer lid, and the weapon's other ammo counts, start hidden like in the game; Model > Parts can still show them
   const shown = Array.isArray(meshVisible) && meshVisible.length === json.meshes.length ? meshVisible : null;
   const hiddenParts = [];
-  let vertexCount = 0, indexCount = 0;
-  for (const { p } of prims) { vertexCount += json.accessors[p.attributes.POSITION].count; indexCount += json.accessors[p.indices].count; }
-  const positions = new Float32Array(vertexCount * 3), normals = new Float32Array(vertexCount * 3), uvs = new Float32Array(vertexCount * 2);
-  const boneIndices = new Uint16Array(vertexCount * 4), weights = new Float32Array(vertexCount * 4), indices = new Uint32Array(indexCount);
   // vertex colours, white where a part has none: some materials take their colour from them (Rat King's fur is a
   // blank texture times dark brown vertex colours); only made when such a part is there
-  const colors = prims.some(({ p }) => p.attributes.COLOR_0 !== undefined && usesVertexColor(json.materials?.[p.material])) ? new Uint16Array(vertexCount * 4).fill(65535) : null;
+  const usesColors = (p) => p.attributes.COLOR_0 !== undefined && usesVertexColor(json.materials?.[p.material]);
+  const anyColors = prims.some(({ p }) => usesColors(p));
+  // parts can share one vertex block: a mod model exported as one big mesh gives every material its own index list
+  // into the same vertices (OSIC Elite Haze: 101 parts on one 476,617-vertex block). Each block is copied once and
+  // its parts index into it; copied once per part it came to 48 million vertices, past what the graphics card takes,
+  // and most of the body vanished
+  const a = (p, name) => p.attributes[name] ?? '';
+  const blockKey = ({ p, node }) => [node, a(p, 'POSITION'), a(p, 'NORMAL'), a(p, 'TEXCOORD_0'), a(p, 'JOINTS_0'), a(p, 'WEIGHTS_0'), usesColors(p) ? a(p, 'COLOR_0') : ''].join('|');
+  let vertexCount = 0, indexCount = 0;
+  const blockSize = new Map();
+  for (const prim of prims) {
+    const key = blockKey(prim);
+    if (!blockSize.has(key)) { blockSize.set(key, json.accessors[prim.p.attributes.POSITION].count); vertexCount += blockSize.get(key); }
+    indexCount += json.accessors[prim.p.indices].count;
+  }
+  const positions = new Float32Array(vertexCount * 3), normals = new Float32Array(vertexCount * 3), uvs = new Float32Array(vertexCount * 2);
+  const boneIndices = new Uint16Array(vertexCount * 4), weights = new Float32Array(vertexCount * 4), indices = new Uint32Array(indexCount);
+  const colors = anyColors ? new Uint16Array(vertexCount * 4).fill(65535) : null;
   const submeshes = [];
   const nm = new THREE.Matrix3(), v = new THREE.Vector3();
   let vo = 0, io = 0;
+  const blockStart = new Map(); // block key -> where its vertices start
   const materialOf = new Map(); // part name -> material name (parts of other meshes are named "head: priest_hair")
-  for (const { p, world: meshWorld, mesh, meshIndex } of prims) {
+  for (const prim of prims) {
+    const { p, world: meshWorld, mesh, meshIndex } = prim;
+    const idx = read(p.indices);
+    // the vertices this part uses: a part of a shared block covers only its own stretch of it (which bones move it)
+    let lo = Infinity, hi = -1;
+    for (let k = 0; k < idx.length; k++) { const x = idx[k]; if (x < lo) lo = x; if (x > hi) hi = x; }
+    if (hi < 0) lo = hi = 0;
+    const key = blockKey(prim);
+    if (blockStart.has(key)) {
+      addPart(prim, idx, blockStart.get(key), lo, hi);
+      continue;
+    }
+    blockStart.set(key, vo);
     nm.getNormalMatrix(meshWorld);
     const pos = read(p.attributes.POSITION, true), count = pos.length / 3;
     const nor = p.attributes.NORMAL !== undefined ? read(p.attributes.NORMAL, true) : null;
     const uv = p.attributes.TEXCOORD_0 !== undefined ? read(p.attributes.TEXCOORD_0, true) : null;
     const jn = p.attributes.JOINTS_0 !== undefined ? read(p.attributes.JOINTS_0) : null;
     const wt = p.attributes.WEIGHTS_0 !== undefined ? read(p.attributes.WEIGHTS_0, true) : null;
-    const idx = read(p.indices);
-    const vc = colors && p.attributes.COLOR_0 !== undefined && usesVertexColor(json.materials?.[p.material]) ? read(p.attributes.COLOR_0, true) : null;
+    const vc = colors && usesColors(p) ? read(p.attributes.COLOR_0, true) : null;
     for (let i = 0; i < count; i++) {
       v.fromArray(pos, i * 3).applyMatrix4(meshWorld).toArray(positions, (vo + i) * 3);
       if (nor) v.fromArray(nor, i * 3).applyMatrix3(nm).normalize().toArray(normals, (vo + i) * 3);
@@ -175,16 +200,20 @@ export function convertGlbHero(buffer, meshVisible = null, constraints = null) {
       const lin = (c) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
       for (let i = 0; i < count; i++) for (let k = 0; k < 3; k++) colors[(vo + i) * 4 + k] = Math.round(lin(Math.min(1, Math.max(0, vc[i * n + k]))) * 65535);
     }
+    addPart(prim, idx, vo, lo, hi);
+    vo += count;
+  }
+  function addPart({ p, mesh, meshIndex }, idx, base, lo, hi) {
     // winding reversed: Character flips it back when it mirrors the mesh
-    for (let k = 0; k + 2 < idx.length; k += 3) { indices[io + k] = idx[k] + vo; indices[io + k + 1] = idx[k + 2] + vo; indices[io + k + 2] = idx[k + 1] + vo; }
+    for (let k = 0; k + 2 < idx.length; k += 3) { indices[io + k] = idx[k] + base; indices[io + k + 1] = idx[k + 2] + base; indices[io + k + 2] = idx[k + 1] + base; }
     const mat = p.material !== undefined ? json.materials[p.material] : null;
     const matName = (mat && mat.name) || 'part' + submeshes.length;
     let name = mesh ? `${mesh}: ${matName}` : matName;
     for (let k2 = 2; submeshes.some((x) => x.name === name); k2++) name = (mesh ? `${mesh}: ${matName}` : matName) + ' ' + k2;
     materialOf.set(name, matName);
     if (shown && !shown[meshIndex]) hiddenParts.push(name);
-    submeshes.push({ name, startVertex: vo, vertexCount: count, startIndex: io, indexCount: idx.length });
-    vo += count; io += idx.length;
+    submeshes.push({ name, startVertex: base + lo, vertexCount: hi - lo + 1, startIndex: io, indexCount: idx.length });
+    io += idx.length;
   }
 
   const k = DEADLOCK_SCALE;

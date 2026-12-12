@@ -1,7 +1,7 @@
 {
   "name": "huss",
   "productName": "Huss",
-  "version": "1.2.5",
+  "version": "1.2.6",
   "description": "Pose and render League of Legends and Deadlock custom skins into pictures, videos and thumbnails, without opening the game.",
   "author": "oldeeey",
   "license": "MIT",

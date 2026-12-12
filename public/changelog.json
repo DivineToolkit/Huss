@@ -1,5 +1,13 @@
 [
   {
+    "version": "1.2.6",
+    "date": "2026-12-12",
+    "items": [
+      "Deadlock skins whose parts are named like effects (the OSIC Elite Haze bodysuit is \"smoke_update\") show their whole body again instead of only the belts, straps and boots.",
+      "Big Deadlock skins made as one mesh open faster and use far less memory."
+    ]
+  },
+  {
     "version": "1.2.5",
     "date": "2026-12-11",
     "items": [

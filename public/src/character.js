@@ -215,8 +215,11 @@ export class Character {
     });
     // Skins often carry the meshes of their recall and spell effects (particles, warps, clouds, a whole town).
     // The game only shows them during those animations, so they start hidden here; Model > Parts can show them.
+    // Deadlock heroes are left out: their model file says what shows (glbhero's hiddenParts), and their part names
+    // are material names a mod author picks. The OSIC Elite Haze skin's whole bodysuit is "smoke_update_baked_00",
+    // and hiding it by name left her torso and legs out.
     const EFFECT = /recall|particle|vfx|(^|_)fx|warp|rift|flash|mist|cloud|smoke|trail|spark|portal/i;
-    for (const p of this.parts) p.isEffect = EFFECT.test(p.name);
+    for (const p of this.parts) p.isEffect = !lit && EFFECT.test(p.name);
     if (this.parts.some((p) => !p.isEffect && p.material.visible)) {
       for (const p of this.parts) if (p.isEffect) { p.material.visible = false; p.defaultVisible = false; }
     }
