@@ -43,7 +43,20 @@ const PRESETS = {
 const DEFAULTS = { ...PRESETS.far, aimDistance: 170, aimFov: 75 };
 
 const num = (n) => String(Math.round(n * 1e6) / 1e6);
-const build = (values) => Object.entries(values).map(([k, v]) => `${k} ${num(v)}`).join('; ');
+// The game's network console cuts every line off at 255 characters and silently drops what is past it: the camera's
+// ten settings (355 characters) lost the pivot height and the field of view, and reading them back failed on
+// citadel_camera_override_pivot_y_offset. Commands are sent in lines that stay well under it.
+const MAX_LINE = 200;
+function lines(commands) {
+  const out = [];
+  for (const c of commands) {
+    const last = out.length - 1;
+    if (last >= 0 && out[last].length + 2 + c.length <= MAX_LINE) out[last] += '; ' + c;
+    else out.push(c);
+  }
+  return out;
+}
+const build = (values) => lines(Object.entries(values).map(([k, v]) => `${k} ${num(v)}`));
 const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 /** The value of a console variable in the game's reply (as Core.cs TryValue), or null. */
@@ -131,8 +144,9 @@ class Console {
   async apply(values) {
     const keys = Object.keys(values);
     if (!keys.length) return;
-    await this.execute(build(values));
-    const reply = await this.execute(keys.join('; '));
+    for (const line of build(values)) await this.execute(line);
+    let reply = '';
+    for (const line of lines(keys)) reply += (await this.execute(line)) + '\n';
     for (const k of keys) {
       const v = valueIn(reply, k);
       if (v == null || Math.abs(v - values[k]) > 0.005) throw new Error(`The game did not confirm ${k} = ${num(values[k])}. You need to be in a Hero Sandbox session.`);
