@@ -1,5 +1,12 @@
 [
   {
+    "version": "1.2.7",
+    "date": "2026-12-14",
+    "items": [
+      "Deadlock live: the Far and Showcase cameras no longer fail with \"The game did not confirm citadel_camera_override_pivot_y_offset\", and the camera's height and field of view now really change in the game."
+    ]
+  },
+  {
     "version": "1.2.6",
     "date": "2026-12-12",
     "items": [
