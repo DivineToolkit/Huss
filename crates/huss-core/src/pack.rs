@@ -1,10 +1,11 @@
 //! Compact binary form of a [`Model`], sent from the backend to the renderer in one buffer.
 //! Little-endian; arrays are a u32 count then raw element bytes.
 
-use crate::model::{Alpha, Bone, Image, Model, Part};
+use crate::anim::{Clip, Interp, Keys, Track};
+use crate::model::{Alpha, Bone, Constraint, ConstraintKind, ConstraintTarget, Image, Model, Part};
 
 const MAGIC: &[u8; 4] = b"HUSM";
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
 
 struct W(Vec<u8>);
 
@@ -37,6 +38,8 @@ pub fn pack(m: &Model) -> Vec<u8> {
     w.0.extend_from_slice(MAGIC);
     w.u32(VERSION);
     w.str(&m.name);
+    w.str(&m.game);
+    w.u8(m.lit as u8);
     w.pod(&m.positions);
     w.pod(&m.normals);
     w.pod(&m.uvs);
@@ -57,6 +60,9 @@ pub fn pack(m: &Model) -> Vec<u8> {
         w.u8(p.alpha as u8);
         w.u8(p.double_sided as u8);
         w.f32(p.cutoff);
+        w.i32(p.normal_tex.map_or(-1, |t| t as i32));
+        w.i32(p.orm_tex.map_or(-1, |t| t as i32));
+        w.u8(p.vertex_color as u8);
     }
     w.u32(m.bones.len() as u32);
     for b in &m.bones {
@@ -72,9 +78,81 @@ pub fn pack(m: &Model) -> Vec<u8> {
         w.u32(i.width);
         w.u32(i.height);
         w.u8(i.has_alpha as u8);
+        w.u8(i.linear as u8);
         w.pod(&i.rgba);
     }
+    w.u32(m.constraints.len() as u32);
+    for c in &m.constraints {
+        w.u8(c.kind as u8);
+        w.u32(c.bone as u32);
+        w.u32(c.targets.len() as u32);
+        for t in &c.targets {
+            w.u32(t.bone as u32);
+            w.f32(t.weight);
+            for v in t.q.iter().chain(&t.v) {
+                w.f32(*v);
+            }
+        }
+    }
     w.0
+}
+
+const CLIP_MAGIC: &[u8; 4] = b"HUSA";
+
+/// Packs animation clips (sent separately from the model: `load_animations`).
+pub fn pack_clips(clips: &[Clip]) -> Vec<u8> {
+    let mut w = W(Vec::new());
+    w.0.extend_from_slice(CLIP_MAGIC);
+    w.u32(VERSION);
+    w.u32(clips.len() as u32);
+    for c in clips {
+        w.str(&c.name);
+        w.str(&c.path);
+        w.f32(c.duration);
+        w.f32(c.fps);
+        w.u8(c.interp as u8);
+        w.u32(c.tracks.len() as u32);
+        for t in &c.tracks {
+            w.u32(t.bone_hash);
+            w.pod(&t.t.times);
+            w.pod(&t.t.values);
+            w.pod(&t.r.times);
+            w.pod(&t.r.values);
+            w.pod(&t.s.times);
+            w.pod(&t.s.values);
+        }
+    }
+    w.0
+}
+
+pub fn unpack_clips(b: &[u8]) -> Result<Vec<Clip>, String> {
+    let mut r = R { b, p: 0 };
+    if r.take(4)? != CLIP_MAGIC {
+        return Err("not Huss animation data".into());
+    }
+    let v = r.u32()?;
+    if v != VERSION {
+        return Err(format!("animation data version {v}, expected {VERSION}"));
+    }
+    let mut out = Vec::new();
+    for _ in 0..r.u32()? {
+        let (name, path, duration, fps) = (r.str()?, r.str()?, r.f32()?, r.f32()?);
+        let interp = match r.u8()? {
+            1 => Interp::LeagueCurve,
+            2 => Interp::LeagueCurveParam,
+            _ => Interp::Linear,
+        };
+        let mut tracks = Vec::new();
+        for _ in 0..r.u32()? {
+            let bone_hash = r.u32()?;
+            let t = Keys { times: r.pod()?, values: r.pod()? };
+            let rr = Keys { times: r.pod()?, values: r.pod()? };
+            let s = Keys { times: r.pod()?, values: r.pod()? };
+            tracks.push(Track { bone_hash, t, r: rr, s });
+        }
+        out.push(Clip { name, path, duration, fps, interp, tracks });
+    }
+    Ok(out)
 }
 
 struct R<'a> {
@@ -122,6 +200,8 @@ pub fn unpack(b: &[u8]) -> Result<Model, String> {
     }
     let mut m = Model {
         name: r.str()?,
+        game: r.str()?,
+        lit: r.u8()? != 0,
         positions: r.pod()?,
         normals: r.pod()?,
         uvs: r.pod()?,
@@ -152,6 +232,9 @@ pub fn unpack(b: &[u8]) -> Result<Model, String> {
             },
             double_sided,
             cutoff: r.f32()?,
+            normal_tex: u32::try_from(r.i32()?).ok(),
+            orm_tex: u32::try_from(r.i32()?).ok(),
+            vertex_color: r.u8()? != 0,
         });
     }
     for _ in 0..r.u32()? {
@@ -164,8 +247,22 @@ pub fn unpack(b: &[u8]) -> Result<Model, String> {
         m.bones.push(Bone { name, hash, parent, t: [f[0], f[1], f[2]], r: [f[3], f[4], f[5], f[6]], s: [f[7], f[8], f[9]] });
     }
     for _ in 0..r.u32()? {
-        let (width, height, has_alpha) = (r.u32()?, r.u32()?, r.u8()? != 0);
-        m.images.push(Image { width, height, has_alpha, rgba: r.pod()? });
+        let (width, height, has_alpha, linear) = (r.u32()?, r.u32()?, r.u8()? != 0, r.u8()? != 0);
+        m.images.push(Image { width, height, has_alpha, linear, rgba: r.pod()? });
+    }
+    for _ in 0..r.u32()? {
+        let kind = if r.u8()? == 1 { ConstraintKind::Point } else { ConstraintKind::Orient };
+        let bone = r.u32()? as u16;
+        let mut targets = Vec::new();
+        for _ in 0..r.u32()? {
+            let (tb, weight) = (r.u32()? as u16, r.f32()?);
+            let mut f = [0f32; 7];
+            for v in &mut f {
+                *v = r.f32()?;
+            }
+            targets.push(ConstraintTarget { bone: tb, weight, q: [f[0], f[1], f[2], f[3]], v: [f[4], f[5], f[6]] });
+        }
+        m.constraints.push(Constraint { kind, bone, targets });
     }
     Ok(m)
 }
@@ -186,7 +283,7 @@ mod tests {
             indices: vec![0, 1, 2],
             parts: vec![Part { name: "Body".into(), index_count: 3, vertex_count: 3, texture: Some(0), visible: true, alpha: Alpha::Cutout, cutoff: 0.3, ..Default::default() }],
             bones: vec![Bone { name: "Root".into(), hash: 7, parent: -1, r: [0.0, 0.0, 0.0, 1.0], s: [1.0; 3], ..Default::default() }],
-            images: vec![Image { width: 1, height: 1, has_alpha: false, rgba: vec![1, 2, 3, 4] }],
+            images: vec![Image { width: 1, height: 1, has_alpha: false, linear: false, rgba: vec![1, 2, 3, 4] }],
             ..Default::default()
         };
         let back = unpack(&pack(&m)).unwrap();
@@ -196,5 +293,21 @@ mod tests {
         assert_eq!(back.parts[0].alpha, Alpha::Cutout);
         assert_eq!(back.bones[0].r, [0.0, 0.0, 0.0, 1.0]);
         assert_eq!(back.images[0].rgba, vec![1, 2, 3, 4]);
+    }
+
+    #[test]
+    fn clips_round_trip() {
+        let c = Clip {
+            name: "Idle1".into(),
+            duration: 1.0,
+            fps: 30.0,
+            interp: Interp::LeagueCurve,
+            tracks: vec![Track { bone_hash: 9, r: Keys { times: vec![0.0, 1.0], values: vec![[0.0, 0.0, 0.0, 1.0]; 2] }, ..Default::default() }],
+            ..Default::default()
+        };
+        let back = unpack_clips(&pack_clips(&[c])).unwrap();
+        assert_eq!(back[0].interp, Interp::LeagueCurve);
+        assert_eq!(back[0].tracks[0].r.times, vec![0.0, 1.0]);
+        assert_eq!(back[0].sample(0, 0.5).r, Some([0.0, 0.0, 0.0, 1.0]));
     }
 }

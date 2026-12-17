@@ -346,6 +346,9 @@ impl Library {
                     alpha: if cutout { Alpha::Cutout } else { Alpha::Opaque },
                     cutoff: 0.3,
                     double_sided: false,
+                    normal_tex: None,
+                    orm_tex: None,
+                    vertex_color: false,
                 }
             })
             .collect();
@@ -411,6 +414,9 @@ impl Library {
             parts,
             bones,
             images,
+            constraints: Vec::new(),
+            lit: false,
+            game: "league".into(),
         };
         for note in model.repair_normals() {
             warnings.push(format!("Normals repaired: {note}"));

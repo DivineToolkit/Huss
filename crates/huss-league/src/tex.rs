@@ -43,7 +43,7 @@ fn decode_tex(u8s: &[u8]) -> Result<Image> {
         _ => bgra_to_rgba(u8s, offset, width * height, &mut out),
     }
     let has_alpha = format != 10 && Image::scan_alpha(&out);
-    Ok(Image { width: width as u32, height: height as u32, has_alpha, rgba: out })
+    Ok(Image { width: width as u32, height: height as u32, has_alpha, linear: false, rgba: out })
 }
 
 fn decode_dds(u8s: &[u8]) -> Result<Image> {
@@ -107,7 +107,7 @@ fn decode_dds(u8s: &[u8]) -> Result<Image> {
             c => return err(format!("Unsupported DDS compression {}", String::from_utf8_lossy(c))),
         }
         let has_alpha = !dxt1 && Image::scan_alpha(&out);
-        return Ok(Image { width: width as u32, height: height as u32, has_alpha, rgba: out });
+        return Ok(Image { width: width as u32, height: height as u32, has_alpha, linear: false, rgba: out });
     }
     let offset = 128;
     match bit_count {
@@ -132,7 +132,7 @@ fn decode_dds(u8s: &[u8]) -> Result<Image> {
         b => return err(format!("Unsupported DDS bit depth {b}")),
     }
     let has_alpha = Image::scan_alpha(&out);
-    Ok(Image { width: width as u32, height: height as u32, has_alpha, rgba: out })
+    Ok(Image { width: width as u32, height: height as u32, has_alpha, linear: false, rgba: out })
 }
 
 fn bgra_to_rgba(src: &[u8], off: usize, pixels: usize, out: &mut [u8]) {

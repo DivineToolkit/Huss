@@ -30,6 +30,12 @@ pub struct Part {
     pub alpha: Alpha,
     pub cutoff: f32,
     pub double_sided: bool,
+    /// Tangent-space normal map (index into `images`, data not colour). Deadlock.
+    pub normal_tex: Option<u32>,
+    /// Occlusion/roughness/metalness map as in glTF (R AO, G rough, B metal). Deadlock.
+    pub orm_tex: Option<u32>,
+    /// Multiply the colour by the vertex colours.
+    pub vertex_color: bool,
 }
 
 /// One joint, with its local bind transform.
@@ -44,13 +50,40 @@ pub struct Bone {
     pub s: [f32; 3],
 }
 
-/// RGBA8 pixels, sRGB colour.
+/// RGBA8 pixels.
 #[derive(Debug, Clone, Default)]
 pub struct Image {
     pub width: u32,
     pub height: u32,
     pub has_alpha: bool,
+    /// Data (normal/ORM) rather than sRGB colour.
+    pub linear: bool,
     pub rgba: Vec<u8>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[repr(u8)]
+pub enum ConstraintKind {
+    #[default]
+    Orient = 0,
+    Point = 1,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct ConstraintTarget {
+    pub bone: u16,
+    pub weight: f32,
+    /// Rotation offset (xyzw) and position offset in model units.
+    pub q: [f32; 4],
+    pub v: [f32; 3],
+}
+
+/// A bone the game drives from other bones (Deadlock), applied after the animation, parents first.
+#[derive(Debug, Clone, Default)]
+pub struct Constraint {
+    pub kind: ConstraintKind,
+    pub bone: u16,
+    pub targets: Vec<ConstraintTarget>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -68,6 +101,11 @@ pub struct Model {
     pub parts: Vec<Part>,
     pub bones: Vec<Bone>,
     pub images: Vec<Image>,
+    pub constraints: Vec<Constraint>,
+    /// Lit for real (PBR, Deadlock) instead of League's painted-lighting blend.
+    pub lit: bool,
+    /// Game id of the adapter that made it ("league", "deadlock").
+    pub game: String,
 }
 
 impl Model {
