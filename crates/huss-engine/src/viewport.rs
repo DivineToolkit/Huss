@@ -227,7 +227,7 @@ impl Viewport {
             ..Default::default()
         });
         // Untextured parts are #8a8794, like 1.2.7.
-        let blank = upload_image(gpu, &Image { width: 1, height: 1, has_alpha: false, rgba: vec![0x8a, 0x87, 0x94, 255] });
+        let blank = upload_image(gpu, &Image { width: 1, height: 1, has_alpha: false, linear: false, rgba: vec![0x8a, 0x87, 0x94, 255] });
         let (w, h) = (gpu.config.width, gpu.config.height);
         Self {
             pipeline: make(Some(wgpu::Face::Back)),
