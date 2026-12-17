@@ -1,9 +1,8 @@
-//! Huss renderer.
-//!
-//! M0: brings up wgpu on the window's canvas (WebGPU) and draws a test frame.
-//! The same crate builds natively for headless renders later.
+//! Huss renderer: runs in the window as WebAssembly (WebGPU); the same crate builds natively.
 
+pub mod camera;
 mod gpu;
+pub mod viewport;
 
 pub use gpu::{Caps, Gpu};
 
