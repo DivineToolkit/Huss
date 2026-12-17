@@ -1,0 +1,20 @@
+[package]
+name = "huss"
+description = "Pose and render League of Legends and Deadlock custom skins into pictures, videos and thumbnails."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[build-dependencies]
+tauri-build = { version = "2.8.1", features = [] }
+
+[dependencies]
+huss-core = { path = "../crates/huss-core" }
+huss-league = { path = "../crates/huss-league" }
+huss-deadlock = { path = "../crates/huss-deadlock" }
+tauri = { version = "2.13.1", features = [] }
+tauri-plugin-dialog = "2.9.0"
+tauri-plugin-opener = "2.7.3"
+tauri-plugin-single-instance = "2.5.5"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1"

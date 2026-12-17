@@ -1,0 +1,9 @@
+[package]
+name = "huss-league"
+description = "Huss League of Legends adapter: WAD, modpkg, fantome, bin, skn, skl, anm, tex, mapgeo."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+huss-core = { path = "../huss-core" }

@@ -1,0 +1,25 @@
+[package]
+name = "huss-engine"
+description = "Huss renderer: posing, skinning and wgpu rendering. Runs in the window as WebAssembly (WebGPU) and natively."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+huss-core = { path = "../huss-core" }
+bytemuck = { version = "1.25.2", features = ["derive"] }
+glam = { version = "0.34.3", features = ["bytemuck"] }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+wgpu = "31.0.1"
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wgpu = { version = "31.0.1", default-features = false, features = ["webgpu", "wgsl"] }
+wasm-bindgen = "0.2.130"
+wasm-bindgen-futures = "0.4.80"
+js-sys = "0.3.107"
+console_error_panic_hook = "0.1.7"
+web-sys = { version = "0.3.107", features = ["HtmlCanvasElement", "Window", "Document", "Element"] }

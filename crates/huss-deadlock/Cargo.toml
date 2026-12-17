@@ -1,0 +1,9 @@
+[package]
+name = "huss-deadlock"
+description = "Huss Deadlock adapter: VPK, KV3, glb heroes, maps, live console."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+huss-core = { path = "../huss-core" }
