@@ -1,0 +1,66 @@
+# Port spec: app flow + output pipelines
+
+Files: index.html, live.html, src/app.js, video.js, thumbnail.js, thumbcomp.js, thumbextras.js, aftereffects.js, settings.js, library.js, ui.js, live.js, whatsnew.js, ae/Deadlock Loader.jsx, templates/*/model.json. The UI will be redesigned; this records **behaviour**.
+
+## 1. App
+**Start**: drop/open `.modpkg .fantome .zip .client .wad .vpk` or folder; "Last opened" (only recent = `skinshot.lastFolder`); "Open Deadlock live". `?open=<path>`, `?recovered=1` (reopen + toast).
+
+**Open skin** (openSkin:248 → loadModel:288): poll decoder status 500 ms; scan → League (bin → models {skn, skl, texture, overrides, hidden}) or Deadlock (glb → convertGlbHero). Restore per-skin settings; DOF `point` → `face`. Pick calmest idle frame (bestTime:566), frame 'Thumbnail', autoExposure (−0.25 EV steps while >2% of character px ≥250, floor −1.5 EV), pose tiles, rankPoses (top 30% least strain, min 9 = "Best"). Deadlock start idles: `weapon_stand_idle, primary_stand_idle, out_of_combat_stand_idle, crossbow_stand_idle`. Model selector if >1 model. Form selector (buildFormRow:1033): hidden alt meshes as "skin + X" / "X only", with animationsShowing.
+
+**Modes** (setMode:1164): Picture [Pose P, Camera C, Lighting L, Color K, Effects F], Video [Animation P, Map N, Camera path C, Color K, Effects F] (only if After Effects + Spotlight .aep found), Thumbnail [Layers L] (needs character).
+
+**Picture controls**
+- Pose: search, filter best/all/idle/emote/fight/other (poseGroup:475), tiles 176×208. Adjust (degrees, not saved): head turn ±70, nod ±40, tilt ±30, face camera, reset; body twist ±45, lean ±30, side ±30; arms L/R raise ±90, forward ±90, elbow −40..140; joint edit (dots + rotate gizmo, reset joint); model: smooth, double sided, parts (visible + alpha solid/cutout/blend).
+- Camera: ANGLES (settings.js:302, [turn,height]), focal 14-300 mm log, keeps subject size (onFocalChange:789); roll ±45; DOF enabled/blur/focus face|target|point (pick, dbl-click, D; distance m, 1.7 = char height).
+- Lighting: LIGHTING presets; relight, key, keyAz, keyEl, keyColor, fill, soft, shadows, shadowSoft, follow; HIGHLIGHTS edge light (amount, width, shine); fillColor, ambient, ambientColor, ground, colorA/B, strengthA/B, angleA/B.
+- Color: LOOKS (applyLook replaces light/highlights/grade/fx); exposure, contrast, saturation, temperature; tone neutral|aces|agx|deadlock|none, tint, bleach, split, shadowTint, highlightTint.
+- Effects: EFFECTS presets; bloom, mist, detail, grain, fade, fringe; (video+scene) halation, streak, leak, bars, scan; outline/outlineColor, glow/glowSize/glowColor; bloomThreshold; preview samples 64/192/512; reset all.
+- Export bar: sizes 1920×1080, 2560×1440, 3840×2160, 1280×720, 1080×1080, 2160×2160, 1080×1350, 1080×1920; samples 128/512/1536; trim; "Make thumbnail".
+- Top bar: framing Full body/Thumbnail/Waist up/Bust/Close-up (frameShot:742), thirds (G), backdrop dark/grey/light/checker (preview only), undo/redo (100, 350 ms).
+- Timeline: play Space, step ←/→, best frame B, scrub, filmstrip ≤24 renders.
+- Hotkeys app.js:1818; Ctrl+O, Ctrl+E.
+
+**Settings defaults** (settings.js:17)
+```
+view {backdrop:'dark', guides:'none'}
+camera {focal:70, roll:0}
+dof {enabled:true, blur:.45, focus:'face', distance:0}
+light {relight:.5, key:1, keyColor:'#fff4ea', keyAz:-35, keyEl:35, follow:true, fill:.2, fillColor:'#cfd8ff', ambient:.6, ambientColor:'#e6e9f5', soft:.9, shadows:true, shadowSoft:.6, ground:0}
+highlights {amount:1, width:.5, shine:.25, colorA:'#fff', angleA:155, strengthA:.7, colorB:'#fff', angleB:20, strengthB:.45}
+grade {exposure:0, tone:'neutral', contrast:1.06, saturation:1.06, temperature:0, tint:0, split:0, shadowTint:'#2a6cff', highlightTint:'#ffb46b', bleach:0}
+fx {bloom:.25, bloomThreshold:.8, mist:.18, detail:.35, grain:.35, fade:.06, fringe:.2, outline:0, outlineColor:'#fff', glow:0, glowColor:'#b45cff', glowSize:.5, halation:0, streak:0, leak:0, bars:0, scan:0}
+model {doubleSided:false, smooth:1}
+quality {samples:192}
+export {size:'1920x1080', samples:512, trim:false}
+video {shot:'Hero rise', length:5.85, side:0, face:0, zoom:1, lift:0, reveal:0, animStart:0, animDelay:0, animEnd:'idle', blur:1, vignette:.3, motionBlur:true, animate:true, speed:1, scene:'mid', background:'map11/base_srx', mood:'Cinematic', spotX:0, spotZ:0, turn:0, placedOn:'', bgBlur:1, gameDir:'', sceneLight:true, sun:45, blend:.35, size:'1920x1080', fps:60, quality:24, format:'mp4', mapDetail:'balanced', introPlace:null, outroPlace:null}
+```
+Presets: LOOKS ~38 (settings.js:48), LIGHTING 13 (:238), HIGHLIGHTS 18 (:256), EFFECTS 19 (:278), ANGLES 7 (:302) — port the tables verbatim. `merge(dst,src)` copies only keys existing in dst with same type.
+
+**Persisted**: `skinshot.settings.v3` (debounce 400 ms); `skinshot.skin.<fnv1a36(lower root)>` per-skin {light, highlights, grade, fx, camera, dof, model, video minus size/fps/quality/format/mapDetail/gameDir}; `skinshot.thumb.<lower root>` {edits, accent}; `skinshot.ae.<root>`, `skinshot.ae.credit`; `skinshot.lastFolder`; `skinshot.theme`; `skinshot.lastSeenVersion` (What's new from changelog.json). In Rust: one JSON settings store in app data.
+
+## 2. Picture export (renderPng:1700)
+Size: picture = export.size, thumbnail = 1920×1080, video = video size. `renderStill({w,h,samples})`: full-size targets, 4 samples/batch, ≤4096 (256 without float). Output RGBA8 straight alpha, transparent background (backdrop never in PNG). Trim = bbox alpha >2. Name `<champion|label>_<anim>_<WxH>.png` sanitised `[a-z0-9-]`. Save dialog default last dir / Pictures. Small renders (renderThumb, 2-6 samples) for tiles, filmstrip, colour sampling.
+
+## 3. Thumbnail
+- Template: see backend.md (PSD/model.json). Layers L1..Ln depth-first bottom-first. League stack: L1 BG, L2 BG smart + mask (outside 255), L3 hue (clip, sat +25), L4 RENDER at 619,0 1301×1080, L5 LIGHT group (L6 lava linear dodge, L7 hue sat −100 clip, L8 levels γ .48 clip), L9 side fade, L10 TEXT (L11 title Goldich-Bold caps right + effects, L12 sub Goldich-SemiBoldItalic). Deadlock: L1 BG, L2 BG+mask, L3 LIGHT (L4-6), L7 RENDER 703,0, L8 LIGHT (L9-11), L12 side fade, L13 COLOR (L14 curves, L15 balance hi [−8,0,0] keepLight, L16 curves; unclipped), L17 TEXT (L18 CoolveticaRg-Regular + effects, L19 CoolveticaCondensedRg-Regular).
+- Compositor (thumbcomp.js:413 drawList:488): bottom→top; following `clip` layers belong to base; hidden skipped; group pass-through inline else offscreen with opacity/blend; unclipped adjustment runs merged → 33³ LUT over everything below; picture/text → cached unit canvas keyed by edit signature; inside unit: clipped adjustments, clipped layers source-atop, pictureFx (shadow/glow/outline), editor mask last. Placement: scale about centre, flip, blur px; replaced image cover-fit; PSD mask moves with layer, `outside` beyond rect. Blend names → canvas ops (`linear dodge`→lighter, `pass through`→source-over).
+- Adjustments: hueSat:50 (HSL hue rotate; sat push from grey (max+min)/2 by `k=1/(1−v)−1` (v>0, cap 99) or v (v<0); lightness lerp to white / scale to black). Levels: `outB + (outW−outB)·clamp((v−inB)/(inW−inB))^(1/γ)`. Curves: per-channel LUT then rgb. Color Balance (GIMP): `l=(max+min)/510; a=.25, b=.333, s=.7; ws=clamp((l−b)/−a+.5)·s; wm=clamp((l−b)/a+.5)·clamp((l+b−1)/−a+.5)·s; wh=clamp((l+b−1)/a+.5)·s; ch += (sh·ws+mid·wm+hi·wh)/100`; keepLight restores HSL l. Opacity <1 lerps to original.
+- Text (drawText:275): caps → upper; `${size}px family`, letterSpacing tracking/1000·size; alphabetic baseline at 0,0 under DOMMatrix(transform).scale(e.scale); auto-fit shrink until width ≤ maxW (1150). Effects order: drop shadows (blur σ=size/2.3, offset (−cos a·d, sin a·d)), outer glows (range), body (fill, solidFill, gradientOverlay along angle across glyph box, scale, offset, reverse), inner glows, inner shadows, composite, strokes (24 stamps at radius size; cut shape if not outside). Accent recolour (accentShift:39): DESIGN [239,131,156]; apply hue/sat delta to effect colours, keep lightness, skip greys s<.05.
+- Editor (thumbnail.js): edits per layer {hidden, opacity, x, y, scale, flip, blur, text, color, style, fx, hue, saturation, lightness, gamma, shadow, glow, outline, noMask}; `__dark {mode oval|follow, hidden, amount 1, soft .85, spread .7, x, y, scale}`, `__extras`, `__text {fit, maxW}`, `__finish {contrast, saturation, brightness, vignette, warmth}`. Character = renderStill 1920×1080 into layer named /render/i. Dark shape (followMask:219): white mask minus shape at amount; oval = inverted PSD mask; follow = silhouette 1/8 res, padded, blur σ 6+soft·24, smoothstep top .62−spread·.46, blur 3, upscale blur 6. Titles from AE form or skin/champion names. Interactions: click picks top text/render; drag x/y; wheel scale .1-5; layer list Added/Text/Character/Shape with eye + preview; panels text/layer/character/dark shape; accent swatches (skinColours: 24-bin hue histogram of 160×200 render, top 5, s .5-.85, v ≥.88). Undo 100/350 ms.
+- Export (exportPng:727): 1920×1080 + finish (filter grade, soft-light warmth, multiply vignette) → PNG named `TitleCase(sub) TitleCase(title)` → `Footages\<name>\Thumbnail.png` (backup previous) or save dialog.
+- In code but unreachable: ADDS (text line, badges, champion icon, arrow, circle), TITLE_STYLES, FINISHES, `__text`, safe area, picture pop fx, background blur / map scene / custom picture, hue & levels props.
+
+## 4. Video
+- SCENES (video.js:26) {id, name, map, x, z, turn, mood, sun, game?, pickups?, grade?}: League mid, ridge, river, dragon, baron, outro, ruins, pines, plains, blossom, abyss, fires, desert; Deadlock dl_storage, dl_shop, dl_corner (new_player_basics, tone deadlock, exposure .25), dl_sandbox, studio dl_select/amber/sapphire/occult/ember/smoke. MOODS: Cinematic, Golden hour, Blue hour, Misty dawn, Stormy, Moonlit, Overcast, Natural, Cool street. SHOTS (shots.js:99): Hero rise, Push in 5, Pull back 5, Orbit, Low sweep 5.5, Crane down 5, Outro 5 (fov 50). shotCamera(shot, t, subject, {side, zoom, lift, reveal, aspect, blur}); subject from measure:231 (13 samples, median landmarks, Briar reference). Outro place swap (League): OUTRO_PLACE map11/base −4590, 9900, turn −165, Natural.
+- animAt:188: idle until animDelay (0.3 s blend), play at speed from animStart·duration, then idle crossfade (min(.4, 30%)) into looping idle (loop gap <8°) / hold / loop; animate off = frozen pose.
+- Scene light (updateSceneLight:309): mood sun relative to camera side + probe; Deadlock baked: gameHeroLight (ambient cube, moon, strongest point light).
+- Controls: animate, delay, speed, end, start; mood, map/minimap place, turn, sun, sceneLight, blend, mapDetail; length 2-15, blur, face, side, zoom, lift, reveal, vignette, motionBlur; size, fps 60/30/24, quality 8/24/64 samples, format mp4 (scene) / mov (transparent).
+- Export (exportVideo:691): frames = round(len·fps), name `<champ>_<shot>_<WxH>`, key = 64-bit hash of skin/model/anim/settings/frames/autoEV. mov disables env. Per frame from resumeFrom: poseAt(t), camera, renderSequenceFrame(samples, seed 1+(f%613)·.731, perSample camera over 180° shutter if motion blur) → RGBA8 bottom-up straight alpha → encoder. In Rust the encoder sits in the same process: no HTTP hop.
+
+## 5. After Effects
+- League dialog: champion picker, skin, made by, accent, text colour, intro (2-20 s), outro (2-10 s), ability icons (league or skin's). Deadlock: hero, skin, made by, theme colour, intro (1-10, default 2.5), gameplay clip. Checks every 3 s.
+- League send: prepare dir; format edit (or mov); Intro.mov (current shot stretched; skip if shot is Outro); Outro.mov (switch to Outro shot/place, restore); Icons/{Q,W,E,R,Passive}.png; SkinShot/skinshot.json `{app:'SkinShot Studio', version:2, created, champion, skin, name, accent, text, credit, video, outro, iconFolder:'Icons', icons}`. Deadlock: no icons, intro only, json `{..., game:'deadlock', hero, skin, name, credit, accent, video, gameplay}`. Then ae.send (runner jsx, launch) and poll result 1.5 s.
+- Deadlock Loader.jsx (shipped as is): "Footage & Audio" footage layers by inPoint → Intro / gameplay; "Main Comp" COLOR CONTROLS Theme Color; "Name & Credit" text (Lawliet/Pocket/MADE BY) all keyframes; fitText ≤ .94 comp width; same in "THUMBNAIL - Title without Credit"; save `<name>.aep` (backup to SkinShot\Previous project.aep).
+
+## 6. Deadlock live
+Separate small always-on-top window; see backend.md §6 for protocol. Controls: connect/disconnect, HUD, health bars, testing tools, remove dummies, view Game/Far/Showcase, mouse Gameplay/Orbit/Hold, position (distance 60-400, FOV 50-150, height 0-200, shoulder ±150), aiming (distance 30-400, FOV 20-120), restore, log, pin. Convars: r_drawpanorama, citadel_hud_visible, citadel_hud_hide_own_health, citadel_unit_status_enabled, citadel_hero_testing_enabled, citadel_hide_replay_hud, cl_lock_camera, citadel_camera_inspect_mode, citadel_camera_overrides_enabled, citadel_camera_override_{x,y,z}_offset (x=−distance, y=shoulder), pivot_{x,y,z}_offset (z=height), citadel_camera_override_fov, ads_{x,y,z}_offset / ads_fov (x=−aimDistance, y=−34). Far preset: distance 170, fov 90, shoulder −34, height 86. `?demo` stub.
