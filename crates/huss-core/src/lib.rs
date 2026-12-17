@@ -5,3 +5,5 @@
 
 pub mod adapter;
 pub mod hash;
+pub mod model;
+pub mod pack;

@@ -11,7 +11,3 @@ authors = ["oldeeey"]
 [profile.release]
 lto = "thin"
 codegen-units = 1
-
-# The engine runs in the window as WebAssembly; keep it small and fast.
-[profile.release.package.huss-engine]
-opt-level = 3

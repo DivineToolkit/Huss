@@ -6,4 +6,8 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+flate2 = "1.1.11"
+glam = "0.34.3"
 huss-core = { path = "../huss-core" }
+xxhash-rust = { version = "0.8.21", features = ["xxh64"] }
+zstd = "0.14.5"

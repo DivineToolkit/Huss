@@ -32,7 +32,6 @@ pub struct Gpu {
     pub config: wgpu::SurfaceConfiguration,
     pub caps: Caps,
     pub adapter_name: String,
-    test: wgpu::RenderPipeline,
 }
 
 impl Gpu {
@@ -58,13 +57,8 @@ impl Gpu {
             .map_err(|e| format!("GPU device: {e}"))?;
 
         let surface_caps = surface.get_capabilities(&adapter);
-        // Post-processing writes sRGB itself (like 1.2.7), so present to a non-sRGB format.
-        let format = surface_caps
-            .formats
-            .iter()
-            .copied()
-            .find(|f| !f.has_srgb_suffix())
-            .unwrap_or(surface_caps.formats[0]);
+        // The shaders write sRGB themselves (like 1.2.7), so present to a non-sRGB format.
+        let format = surface_caps.formats.iter().copied().find(|f| !f.has_srgb_suffix()).unwrap_or(surface_caps.formats[0]);
         let config = wgpu::SurfaceConfiguration {
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
             format,
@@ -77,17 +71,7 @@ impl Gpu {
             desired_maximum_frame_latency: 2,
         };
         surface.configure(&device, &config);
-
-        let test = test_pipeline(&device, format);
-        Ok(Self {
-            caps: Caps::from(device.features()),
-            adapter_name: adapter.get_info().name,
-            device,
-            queue,
-            surface,
-            config,
-            test,
-        })
+        Ok(Self { caps: Caps::from(device.features()), adapter_name: adapter.get_info().name, device, queue, surface, config })
     }
 
     pub fn resize(&mut self, width: u32, height: u32) {
@@ -99,65 +83,18 @@ impl Gpu {
         self.surface.configure(&self.device, &self.config);
     }
 
-    /// M0 test frame: the app background with a gradient triangle.
-    pub fn render_test(&mut self) -> Result<(), String> {
+    /// The next window image to draw into; None when the window is hidden or the surface was just rebuilt.
+    pub fn frame(&mut self) -> Result<Option<wgpu::SurfaceTexture>, String> {
         use wgpu::CurrentSurfaceTexture as Cst;
-        let frame = match self.surface.get_current_texture() {
-            Cst::Success(f) | Cst::Suboptimal(f) => f,
-            // Hidden or minimised: skip this frame.
-            Cst::Timeout | Cst::Occluded => return Ok(()),
+        match self.surface.get_current_texture() {
+            Cst::Success(f) | Cst::Suboptimal(f) => Ok(Some(f)),
+            Cst::Timeout | Cst::Occluded => Ok(None),
             Cst::Outdated | Cst::Lost => {
                 self.surface.configure(&self.device, &self.config);
-                return Ok(());
+                Ok(None)
             }
             #[allow(unreachable_patterns)]
-            other => return Err(format!("surface: {other:?}")),
-        };
-        let view = frame.texture.create_view(&Default::default());
-        let mut enc = self.device.create_command_encoder(&Default::default());
-        {
-            let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("test"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &view,
-                    resolve_target: None,
-                    depth_slice: None,
-                    ops: wgpu::Operations {
-                        // #0b0912, the 1.2.7 window background.
-                        load: wgpu::LoadOp::Clear(wgpu::Color { r: 0.043, g: 0.035, b: 0.071, a: 1.0 }),
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                ..Default::default()
-            });
-            pass.set_pipeline(&self.test);
-            pass.draw(0..3, 0..1);
+            other => Err(format!("surface: {other:?}")),
         }
-        self.queue.submit([enc.finish()]);
-        self.queue.present(frame);
-        Ok(())
     }
-}
-
-fn test_pipeline(device: &wgpu::Device, format: wgpu::TextureFormat) -> wgpu::RenderPipeline {
-    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-        label: Some("test"),
-        source: wgpu::ShaderSource::Wgsl(include_str!("shaders/test.wgsl").into()),
-    });
-    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-        label: Some("test"),
-        layout: None,
-        vertex: wgpu::VertexState { module: &shader, entry_point: Some("vs"), buffers: &[], compilation_options: Default::default() },
-        fragment: Some(wgpu::FragmentState {
-            module: &shader,
-            entry_point: Some("fs"),
-            targets: &[Some(format.into())],
-            compilation_options: Default::default(),
-        }),
-        primitive: Default::default(),
-        depth_stencil: None,
-        multisample: Default::default(),
-        multiview_mask: None,
-        cache: None,
-    })
 }

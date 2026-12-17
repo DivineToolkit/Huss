@@ -27,8 +27,8 @@ Huss/
 
 **Where things run**
 - **Native (src-tauri):** everything that touches the disk, other programs or the network: opening archives and game installs, the Deadlock decode, ffmpeg, After Effects, the Deadlock console, updates, settings.
-- **Engine (WASM in the window, WebGPU):** parsing model data handed over by the backend, posing, rendering the viewport, and rendering stills, video frames and thumbnails. One engine instance, so the preview and the export are the same pixels. Frames go to the backend as binary IPC, and the backend feeds them to ffmpeg.
-- Parsers live in the adapter crates and compile for both targets, so the backend can use them too (icons, map lists) and a native headless renderer can be added later without new code.
+- **Engine (WASM in the window, WebGPU):** posing, rendering the viewport, and rendering stills, video frames and thumbnails. One engine instance, so the preview and the export are the same pixels. Frames go to the backend as binary IPC, and the backend feeds them to ffmpeg.
+- **Parsing runs in the backend** (native, fast, and the skin files never enter the window). Adapters turn game files into a `huss_core::Model`; `huss_core::pack` sends it to the engine as one binary buffer (`load_model` → `Engine.setModel`).
 - WebView2 (Chromium 159 here) has WebGPU. Required features: `float32-blendable` (accumulation; falls back to Rgba16Float), `texture-compression-bc` (falls back to CPU BC decode).
 
 **Game adapter interface (built for League + Deadlock now, ready for more games later)**
@@ -50,8 +50,8 @@ Rules: no League/Deadlock types outside their adapter crate. The renderer and ev
 
 | # | Milestone | Done when |
 |---|---|---|
-| M0 | Scaffold: workspace, Tauri window, WASM engine boots WebGPU in the webview, IPC round trip, drag-drop path | an empty viewport renders and a dropped file path reaches Rust |
-| M1 | League open: WAD/modpkg/zip/folder, bin skin info, skn, skl, tex/dds; character in bind pose, orbit camera, painted material | a `.fantome` shows its champion with textures |
+| M0 ✅ | Scaffold: workspace, Tauri window, WASM engine boots WebGPU in the webview, IPC round trip, drag-drop path | an empty viewport renders and a dropped file path reaches Rust |
+| M1 ✅ | League open: WAD/modpkg/zip/folder, bin skin info, skn, skl, tex/dds; character in bind pose, orbit camera, painted material | a `.fantome` shows its champion with textures |
 | M2 | League animation: anm (compressed, v5, v4, legacy), clip list, timeline, best frame, pose ranking, adjust + joint gizmo | animations match the Electron app frame for frame |
 | M3 | Picture: accumulation renderer (AA, DOF, soft shadows, sky AO), lights, post chain + all tone curves, presets tables, autoexposure, PNG export with trim, settings store + per-skin settings, undo | a PNG with the same settings looks the same as 1.2.7's |
 | M4 | Deadlock heroes: s2v download/run (pinned 21.2), VPK, KV3 parse of the DATA block (replaces text scraping), glb hero, constraints, sway, PBR + room env | Deadlock `.vpk` skins open, pose and export |

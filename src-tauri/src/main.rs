@@ -4,10 +4,13 @@
 use huss_core::adapter::{self, GameAdapter};
 use serde::Serialize;
 use std::path::PathBuf;
+use std::sync::Mutex;
 use tauri::{Emitter, Manager, WindowEvent};
 
 struct App {
     adapters: Vec<Box<dyn GameAdapter>>,
+    /// The open League skin.
+    league: Mutex<Option<huss_league::skin::Library>>,
 }
 
 #[derive(Serialize, Clone)]
@@ -26,7 +29,7 @@ fn identify_path(app: &App, path: PathBuf) -> Identified {
     }
 }
 
-/// Which game a path belongs to (the start of opening a skin).
+/// Which game a path belongs to.
 #[tauri::command]
 fn identify(path: String, app: tauri::State<'_, App>) -> Identified {
     identify_path(&app, PathBuf::from(path))
@@ -35,6 +38,92 @@ fn identify(path: String, app: tauri::State<'_, App>) -> Identified {
 #[tauri::command]
 fn version(app: tauri::AppHandle) -> String {
     app.package_info().version.to_string()
+}
+
+#[derive(Serialize)]
+struct ModelInfo {
+    id: usize,
+    label: String,
+    duplicates: u32,
+}
+
+#[derive(Serialize)]
+struct Opened {
+    game: &'static str,
+    root: String,
+    name: String,
+    models: Vec<ModelInfo>,
+}
+
+/// Opens a skin package and lists the models in it.
+#[tauri::command]
+async fn open_skin(path: String, app: tauri::AppHandle) -> Result<Opened, String> {
+    let p = PathBuf::from(&path);
+    let game = {
+        let st = app.state::<App>();
+        adapter::pick(&st.adapters, &p).map(|a| a.id())
+    };
+    match game {
+        Some("league") => {}
+        Some("deadlock") => return Err("Deadlock skins come in a later milestone (M4).".into()),
+        _ => return Err("Huss can't open this kind of file.".into()),
+    }
+    let lib = tauri::async_runtime::spawn_blocking(move || huss_league::skin::Library::open(&p))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())?;
+    let opened = Opened {
+        game: "league",
+        root: path.clone(),
+        name: PathBuf::from(&path).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default(),
+        models: lib.models.iter().map(|m| ModelInfo { id: m.id, label: m.label.clone(), duplicates: m.duplicates }).collect(),
+    };
+    *app.state::<App>().league.lock().unwrap() = Some(lib);
+    Ok(opened)
+}
+
+/// Reads one model of the open skin; the reply is the packed model (huss_core::pack).
+/// Warnings (missing textures, repaired normals) arrive as `huss://warn` events.
+#[tauri::command]
+async fn load_model(id: usize, app: tauri::AppHandle) -> Result<tauri::ipc::Response, String> {
+    let app2 = app.clone();
+    let (bytes, warnings) = tauri::async_runtime::spawn_blocking(move || {
+        let st = app2.state::<App>();
+        let guard = st.league.lock().unwrap();
+        let lib = guard.as_ref().ok_or("No skin is open.")?;
+        let (model, warnings) = lib.load(id).map_err(|e| e.to_string())?;
+        Ok::<_, String>((huss_core::pack::pack(&model), warnings))
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    for w in warnings {
+        let _ = app.emit("huss://warn", w);
+    }
+    Ok(tauri::ipc::Response::new(bytes))
+}
+
+/// A skin to open at startup: the first command-line argument, or HUSS_OPEN (for tests).
+#[tauri::command]
+fn startup_open() -> Option<String> {
+    std::env::args().nth(1).filter(|a| !a.starts_with('-')).or_else(|| std::env::var("HUSS_OPEN").ok()).filter(|p| !p.is_empty())
+}
+
+/// Open dialog for a skin file, or a folder when `folder` is true. None when cancelled.
+#[tauri::command]
+async fn pick_skin(folder: bool, app: tauri::AppHandle) -> Option<String> {
+    use tauri_plugin_dialog::DialogExt;
+    let d = app.dialog().file().set_title(if folder { "Open unpacked skin folder" } else { "Open a skin" });
+    let picked = tauri::async_runtime::spawn_blocking(move || {
+        if folder {
+            d.blocking_pick_folder()
+        } else {
+            d.add_filter("Skins", &["fantome", "modpkg", "zip", "client", "wad", "vpk"]).blocking_pick_file()
+        }
+    })
+    .await
+    .ok()
+    .flatten()?;
+    picked.into_path().ok().map(|p| p.to_string_lossy().into_owned())
 }
 
 fn main() {
@@ -49,6 +138,7 @@ fn main() {
         .plugin(tauri_plugin_opener::init())
         .manage(App {
             adapters: vec![Box::new(huss_league::League), Box::new(huss_deadlock::Deadlock)],
+            league: Mutex::new(None),
         })
         .on_window_event(|window, event| {
             // Dropped files arrive here with real paths; tell the page which game each is.
@@ -58,7 +148,7 @@ fn main() {
                 let _ = window.emit("huss://dropped", found);
             }
         })
-        .invoke_handler(tauri::generate_handler![identify, version])
+        .invoke_handler(tauri::generate_handler![identify, version, open_skin, load_model, pick_skin, startup_open])
         .run(tauri::generate_context!())
         .expect("Huss failed to start");
 }
