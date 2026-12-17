@@ -1,0 +1,7 @@
+//! Huss shared, game-agnostic types.
+//!
+//! Every game is a [`adapter::GameAdapter`]. The renderer and every export only
+//! ever see the types in this crate, never a game's own formats.
+
+pub mod adapter;
+pub mod hash;

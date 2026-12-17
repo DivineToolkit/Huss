@@ -11,3 +11,8 @@ design/
 .claude/
 *.bat
 *.log
+
+# Tauri + Rust build
+target/
+ui/pkg/
+src-tauri/gen/
