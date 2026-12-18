@@ -16,6 +16,8 @@ pub mod native;
 pub mod resource;
 pub mod s2v;
 pub mod skin;
+pub mod labels;
+pub mod surfaces;
 pub mod vpk;
 pub mod vpkfs;
 mod vanim;

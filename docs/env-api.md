@@ -34,9 +34,24 @@ Errors answer 500 with the message as text. Progress: `huss://map-progress` even
 Conversion (`huss_deadlock::map_scene`): the 1.2.7 cache (`maps.rs prepare_map`, unchanged layout) -> glb nodes with
 the teleporter doors opened, helper surfaces dropped, positions x75, normals, lightmap UV channel, vertex colours,
 game materials (shading, alpha, tint, roughness/metal map, self-illum glow; layered `environment_*` shaders as layer 1
-with its tint); textures capped and BC1/BC3-encoded with mips (RGBA8 when the GPU has no BC). Baked light: dc EXR
+with its tint, plus, with baked light, the whole surface as gamesurfaces.js draws it: `SceneMaterial::surface` with its
+texture slots and parameters, `huss_deadlock::surfaces`, drawn by `env/surface.rs` + `shaders/env/surface.wgsl`);
+the pickups' and effects' props (`Scene::props` JSON + `prop_meshes`: effect definitions, sprite pictures, effect
+models, the sewer base, name labels, spawners, info_particle_system); textures capped and BC1/BC3-encoded with mips (RGBA8 when the GPU has no BC). Baked light: dc EXR
 (streamed, box-shrunk, Rgb9e5), lum and shadow PNGs (streamed, RGBA8), probe grid + shadows, 16 probe volumes, the
-moon, live lamps, the reflection panorama with mips + its SH, the sky panorama.
+moon, live lamps, the reflection panorama with mips + its SH, the sky panorama, and the spot it was made for
+(`Baked::near`, where the pickups are picked).
+
+Kept conversions: `load_packed` keeps the packed scene (`scene-<detail>-<bc|rgba>.husc`) and the lightmaps
+(`lightmaps-<detail>.husb`) in `<map>/huss2/` of the Deadlock cache, with `tag.txt` (the map cache's tags, the .glb's
+size and date, the shared assets' tag, the scene/baked format versions, `CONVERTER_VERSION`); any change wipes the
+folder. Bump `CONVERTER_VERSION` when the converter changes what it makes. A second load reads the files (about 2 s
+for the Tutorial in a debug build, against 80-160 s converting).
+
+Pickups and effects (`env/pickups.rs`, `particles.rs`, `shaders/env/sprite.wgsl`, `fs_crystal`): built when baked
+light is set, around `Baked::near` (spawners within 1600 units, kinds gun then movement; map effects within 2500,
+left out when they use unsupported classes). `Env::set_time(t)` plays them (video poses call it); their lights come
+before the map's lamps (8 at most) on the map and on the character's key light.
 
 ## Engine (web_env.rs)
 
@@ -68,5 +83,6 @@ minimap placement, turn / sun / scene light / edge blending / background blur, m
 
 ## Not ported
 
-Particles and pickups (vpcf effects, powerup, sewer beast); Valve's layered surfaces beyond layer 1; normal maps on
-map surfaces; the minimap skips the Deadlock fog.
+Nothing of 1.2.7's Deadlock map look. Differences: the pickups' name labels are drawn with the sprites (1.2.7 drew
+them just before the crystals) and without fog; the sewer base stands in its bind pose; effects whose models are
+missing are skipped silently.

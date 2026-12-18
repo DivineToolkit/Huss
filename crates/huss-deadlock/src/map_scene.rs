@@ -4,6 +4,7 @@
 //! bakedlight.js loadBakedLight / loadReflections / loadSky, decoded here instead of in the page).
 
 use crate::maps::{self, PreparedMap};
+use crate::surfaces;
 use glam::{Mat3, Mat4, Quat, Vec3, Vec4};
 use huss_core::baked::{Baked, BakedFormat, BakedTex, Moon, PointLight, ProbeVolume, Reflection};
 use huss_core::model::Alpha;
@@ -30,15 +31,39 @@ pub fn detail_caps(detail: &str) -> (u32, u32, u32) {
     }
 }
 
+/// The converter's own version: bump it when build_scene / build_baked change what they make, so the scenes kept in
+/// the maps' cache folders are made again.
+pub const CONVERTER_VERSION: u32 = 2;
+
 /// Loads a Deadlock map ("hero_testing", "new_player_basics"): its scene and, where the map has lightmaps, its baked
 /// light. `near` is the shot's spot in game units (x, y): the reflections and live lamps around it are picked.
 pub fn load(name: &str, near: Option<[f32; 2]>, bc: bool, detail: &str, progress: &dyn Fn(&str)) -> Result<(Scene, Option<Baked>), String> {
+    let (bytes, baked) = load_packed(name, near, bc, detail, progress)?;
+    Ok((huss_core::scene::unpack_scene(&bytes)?, baked))
+}
+
+/// [`load`] with the scene as packed bytes (huss_core::scene::pack_scene), kept in the map's cache folder
+/// (`huss2/`) so the next load only reads them: made again when the map's cache or the converter changes.
+pub fn load_packed(name: &str, near: Option<[f32; 2]>, bc: bool, detail: &str, progress: &dyn Fn(&str)) -> Result<(Vec<u8>, Option<Baked>), String> {
     let prepared = maps::prepare_map(name, progress)?;
-    progress(&format!("Building the {} map", prepared.label));
-    let scene = build_scene(&prepared, bc, detail, progress)?;
+    let kept = Kept::of(&prepared);
+    let file = format!("scene-{detail}-{}.husc", if bc { "bc" } else { "rgba" });
+    let bytes = match kept.as_ref().and_then(|k| k.read(&file)) {
+        Some(b) => b,
+        None => {
+            progress(&format!("Building the {} map", prepared.label));
+            let scene = build_scene(&prepared, bc, detail, progress)?;
+            let b = huss_core::scene::pack_scene(&scene);
+            drop(scene);
+            if let Some(k) = &kept {
+                k.write(&file, &b);
+            }
+            b
+        }
+    };
     let baked = if prepared.lightmaps.is_some() {
         progress(&format!("Loading the {} light", prepared.label));
-        match build_baked(&prepared, near.unwrap_or([0.0, 0.0]), detail) {
+        match baked_for(&prepared, kept.as_ref(), near.unwrap_or([0.0, 0.0]), detail) {
             Ok(b) => Some(b),
             Err(e) => {
                 eprintln!("baked light not loaded: {e}");
@@ -48,7 +73,7 @@ pub fn load(name: &str, near: Option<[f32; 2]>, bc: bool, detail: &str, progress
     } else {
         None
     };
-    Ok((scene, baked))
+    Ok((bytes, baked))
 }
 
 /// Only the baked light (another spot on the same map picks other reflections and lamps).
@@ -57,7 +82,77 @@ pub fn load_baked(name: &str, near: Option<[f32; 2]>, detail: &str, progress: &d
     if prepared.lightmaps.is_none() {
         return Ok(None);
     }
-    build_baked(&prepared, near.unwrap_or([0.0, 0.0]), detail).map(Some)
+    let kept = Kept::of(&prepared);
+    baked_for(&prepared, kept.as_ref(), near.unwrap_or([0.0, 0.0]), detail).map(Some)
+}
+
+/// The baked light around a spot; its lightmaps (the slow part, the same for every spot) come from the kept copy.
+fn baked_for(p: &PreparedMap, kept: Option<&Kept>, near: [f32; 2], detail: &str) -> Result<Baked, String> {
+    let file = format!("lightmaps-{detail}.husb");
+    let maps = match kept.and_then(|k| k.read(&file)).and_then(|b| huss_core::baked::unpack_baked(&b).ok()) {
+        Some(m) => m,
+        None => {
+            let m = lightmaps(p, detail)?;
+            if let Some(k) = kept {
+                k.write(&file, &huss_core::baked::pack_baked(&m));
+            }
+            m
+        }
+    };
+    build_baked(p, maps, near)
+}
+
+/// The folder of a map's converted scenes and light (`<map>/huss2/`) and what they were made from: the map cache's
+/// own tags (ready, light, entities, env, textures; the shared assets), the formats and the converter.
+struct Kept {
+    dir: PathBuf,
+    tag: String,
+}
+
+impl Kept {
+    fn of(p: &PreparedMap) -> Option<Kept> {
+        let map_dir = path_of(&p.glb).ok()?.parent()?.to_path_buf();
+        let mut tag = format!("converter {CONVERTER_VERSION} scene {} baked {}\n", huss_core::scene::VERSION, huss_core::baked::VERSION);
+        let glb = std::fs::metadata(path_of(&p.glb).ok()?).ok()?;
+        let modified = glb.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs());
+        tag += &format!("glb {} {modified}\n", glb.len());
+        for f in ["ready.txt", "light.txt", "entities.txt", "env.txt", "textures.txt"] {
+            let t = std::fs::read_to_string(map_dir.join(f)).unwrap_or_default();
+            tag += &format!("{f} {}\n", t.trim());
+        }
+        let assets = std::fs::read_to_string(crate::game::cache_dir().join("assets").join("ready.txt")).unwrap_or_default();
+        tag += &format!("assets {}\n", assets.trim());
+        let k = Kept { dir: map_dir.join("huss2"), tag };
+        // anything made from another cache or by another converter goes
+        if std::fs::read_to_string(k.dir.join("tag.txt")).ok().as_deref() != Some(k.tag.as_str()) && k.dir.exists() {
+            let _ = std::fs::remove_dir_all(&k.dir);
+        }
+        Some(k)
+    }
+
+    fn read(&self, file: &str) -> Option<Vec<u8>> {
+        if std::fs::read_to_string(self.dir.join("tag.txt")).ok()? != self.tag {
+            return None;
+        }
+        std::fs::read(self.dir.join(file)).ok()
+    }
+
+    fn write(&self, file: &str, bytes: &[u8]) {
+        let tmp = self.dir.join(format!("{file}.tmp"));
+        let ok = std::fs::create_dir_all(&self.dir).is_ok()
+            && std::fs::write(self.dir.join("tag.txt"), &self.tag).is_ok()
+            && std::fs::write(&tmp, bytes).is_ok()
+            && std::fs::rename(&tmp, self.dir.join(file)).is_ok();
+        if !ok {
+            let _ = std::fs::remove_file(&tmp);
+            eprintln!("could not keep {file} in {}", self.dir.display());
+        }
+    }
+}
+
+/// A folder of the cache by its relative path (prepareMap's folders end in /).
+fn cache_dir_of(rel: &str) -> Option<PathBuf> {
+    (!rel.is_empty() && !rel.split(['/', '\\']).any(|c| c == "..")).then(|| crate::game::cache_dir().join(rel.trim_end_matches('/')))
 }
 
 fn path_of(rel: &str) -> Result<PathBuf, String> {
@@ -193,31 +288,47 @@ fn arr(v: &Value, d: &[f32]) -> Vec<f32> {
 /// Which pictures the scene needs, and how they are used (colour, or data like roughness).
 #[derive(Default)]
 struct Images {
-    /// glb image index -> scene texture index
-    map: HashMap<usize, u32>,
-    /// scene texture -> (image index, is colour)
-    list: Vec<(usize, bool)>,
+    /// (file, colour for the layered surfaces' own textures / None for the glb's) -> scene texture index
+    map: HashMap<(PathBuf, Option<bool>), u32>,
+    /// scene texture -> (file, is colour)
+    list: Vec<(PathBuf, bool)>,
 }
 
 impl Images {
-    fn add(&mut self, j: &Value, texture: &Value, colour: bool) -> Option<u32> {
+    /// A picture of the glb (its colour use wins when it is used both ways, like three.js's shared texture).
+    fn add(&mut self, j: &Value, dir: &Path, texture: &Value, colour: bool) -> Option<u32> {
         let ti = texture["index"].as_u64()? as usize;
         let img = j["textures"][ti]["source"].as_u64()? as usize;
-        if let Some(&k) = self.map.get(&img) {
+        let file = dir.join(j["images"][img]["uri"].as_str()?);
+        if let Some(&k) = self.map.get(&(file.clone(), None)) {
             if colour {
                 self.list[k as usize].1 = true;
             }
             return Some(k);
         }
         let k = self.list.len() as u32;
-        self.list.push((img, colour));
-        self.map.insert(img, k);
+        self.list.push((file.clone(), colour));
+        self.map.insert((file, None), k);
+        Some(k)
+    }
+    /// A picture by file, kept apart per use (gamesurfaces.js caches colour and data copies separately).
+    fn file(&mut self, file: PathBuf, colour: bool) -> Option<u32> {
+        if !file.exists() {
+            return None;
+        }
+        if let Some(&k) = self.map.get(&(file.clone(), Some(colour))) {
+            return Some(k);
+        }
+        let k = self.list.len() as u32;
+        self.list.push((file.clone(), colour));
+        self.map.insert((file, Some(colour)), k);
         Some(k)
     }
 }
 
 /// The scene material of a glb material (bakedlight.js gameMaterial / veilMaterial / glowOf, gamesurfaces.js layer 1).
-fn material(j: &Value, mi: usize, vertex_colors: bool, images: &mut Images) -> SceneMaterial {
+#[allow(clippy::too_many_arguments)]
+fn material(j: &Value, dir: &Path, mi: usize, vertex_colors: bool, images: &mut Images, mat_dir: Option<&Path>, index: usize, pending: &mut Vec<surfaces::PendingCorrect>) -> SceneMaterial {
     let m = &j["materials"][mi];
     let vm = &m["extras"]["vmat"];
     let shader = vm["ShaderName"].as_str().unwrap_or("");
@@ -228,9 +339,17 @@ fn material(j: &Value, mi: usize, vertex_colors: bool, images: &mut Images) -> S
         _ => Alpha::Opaque,
     };
     let veil = Regex::new(r"(?i)cosmic_veil|refract").unwrap().is_match(shader);
-    let layered = Regex::new(r"^environment_(blend|layer|simple|parallax_layered)\.vfx$").unwrap().is_match(shader);
-    let texture = images.add(j, &pbr["baseColorTexture"], true);
+    let layered = surfaces::is_layered(shader);
+    let texture = images.add(j, dir, &pbr["baseColorTexture"], true);
     let mut color = arr(&pbr["baseColorFactor"], &[1.0, 1.0, 1.0, 1.0]);
+    // Valve's layered world surfaces drawn in full where the map's material textures are there (with baked light)
+    let surface = match mat_dir {
+        Some(md) if layered => {
+            let mut tex = |r: &str, colour: bool| images.file(md.join(Regex::new(r"(?i)\.vtex$").unwrap().replace(r, ".png").as_ref()), colour);
+            surfaces::surface(vm, [color[0], color[1], color[2]], index, &mut tex, pending)
+        }
+        _ => None,
+    };
     if layered {
         // Valve's layered world surfaces: 1.2.7 blends the layers in the shader (gamesurfaces.js); here layer 1 with
         // its tint (MatrixColorTint3 modes 0 and 2) stands for the surface
@@ -238,7 +357,7 @@ fn material(j: &Value, mi: usize, vertex_colors: bool, images: &mut Images) -> S
         let k = if vm["IntParams"]["g_nTextureColorTintMode1"].as_i64() == Some(2) { 2.0 } else { 1.0 };
         color = vec![srgb_to_linear(t[0]) * k, srgb_to_linear(t[1]) * k, srgb_to_linear(t[2]) * k, 1.0];
     }
-    let orm = images.add(j, &pbr["metallicRoughnessTexture"], false);
+    let orm = images.add(j, dir, &pbr["metallicRoughnessTexture"], false);
     let glow = (|| {
         let et = &m["emissiveTexture"];
         if !et.is_object() || !vm.is_object() {
@@ -258,7 +377,7 @@ fn material(j: &Value, mi: usize, vertex_colors: bool, images: &mut Images) -> S
         if !(scale > 0.0) {
             return None;
         }
-        Some(Glow { texture: images.add(j, et, false), tint: [t[0] * e[0], t[1] * e[1], t[2] * e[2]], scale, albedo })
+        Some(Glow { texture: images.add(j, dir, et, false), tint: [t[0] * e[0], t[1] * e[1], t[2] * e[2]], scale, albedo })
     })();
     SceneMaterial {
         name: m["name"].as_str().unwrap_or("").to_string(),
@@ -274,6 +393,7 @@ fn material(j: &Value, mi: usize, vertex_colors: bool, images: &mut Images) -> S
         metalness: f(&pbr["metallicFactor"], 1.0),
         orm: orm.filter(|_| texture.is_some()),
         glow,
+        surface,
     }
 }
 
@@ -298,7 +418,7 @@ fn half_rgba(src: &[u8], w: u32, h: u32) -> (Vec<u8>, u32, u32) {
 }
 
 /// A map picture: capped to the detail, sized to whole 4x4 blocks, BC1/BC3 with every mip when `bc`.
-fn scene_texture(file: &Path, cap: u32, bc: bool) -> Result<SceneTexture, String> {
+fn scene_texture(file: &Path, cap: u32, bc: bool) -> Result<(SceneTexture, [f32; 3]), String> {
     let img = image::open(file).map_err(|e| format!("{}: {e}", file.display()))?;
     let mut img = img.to_rgba8();
     let (w, h) = img.dimensions();
@@ -313,9 +433,10 @@ fn scene_texture(file: &Path, cap: u32, bc: bool) -> Result<SceneTexture, String
         img = image::imageops::resize(&img, nw, nh, image::imageops::FilterType::Triangle);
     }
     let rgba = img.into_raw();
+    let avg = surfaces::average_linear(&rgba, nw, nh);
     let has_alpha = rgba.chunks_exact(4).any(|p| p[3] < 250);
     if !bc {
-        return Ok(SceneTexture { format: TexFormat::Rgba8, has_alpha, levels: vec![TexLevel { width: nw, height: nh, data: rgba }] });
+        return Ok((SceneTexture { format: TexFormat::Rgba8, has_alpha, levels: vec![TexLevel { width: nw, height: nh, data: rgba }] }, avg));
     }
     let mut levels = Vec::new();
     let (mut cur, mut cw, mut ch) = (rgba, nw, nh);
@@ -329,7 +450,7 @@ fn scene_texture(file: &Path, cap: u32, bc: bool) -> Result<SceneTexture, String
         cw = a;
         ch = b;
     }
-    Ok(SceneTexture { format: if has_alpha { TexFormat::Bc3 } else { TexFormat::Bc1 }, has_alpha, levels })
+    Ok((SceneTexture { format: if has_alpha { TexFormat::Bc3 } else { TexFormat::Bc1 }, has_alpha, levels }, avg))
 }
 
 /// Runs `job` over `items` on a few threads, keeping the order of the results.
@@ -406,6 +527,9 @@ fn build_scene(p: &PreparedMap, bc: bool, detail: &str, progress: &dyn Fn(&str))
     }
     let drop = Regex::new(r"(?i)^(reflectivity_\d+|black_unlit|tools|nodraw)").unwrap();
     let mut images = Images::default();
+    // the layered surfaces' own textures (1.2.7 draws them only with the map's baked light)
+    let mat_dir = if p.lightmaps.is_some() { cache_dir_of(&p.material_textures).filter(|d| d.is_dir()) } else { None };
+    let mut pending: Vec<surfaces::PendingCorrect> = Vec::new();
     let mut mat_of: HashMap<(usize, bool), u32> = HashMap::new();
     let mut materials: Vec<SceneMaterial> = Vec::new();
     let mut meshes: Vec<SceneMesh> = Vec::new();
@@ -468,8 +592,9 @@ fn build_scene(p: &PreparedMap, bc: bool, detail: &str, progress: &dyn Fn(&str))
                 let mi = pr["material"].as_u64().unwrap_or(0) as usize;
                 let key = (mi, has_color);
                 let material = *mat_of.entry(key).or_insert_with(|| {
-                    materials.push(material(&j, mi, has_color, &mut images));
-                    (materials.len() - 1) as u32
+                    let index = materials.len();
+                    materials.push(material(&j, &dir, mi, has_color, &mut images, mat_dir.as_deref(), index, &mut pending));
+                    index as u32
                 });
                 submeshes.push(SceneSubmesh { material, start, count: indices.len() as u32 - start });
             }
@@ -510,6 +635,32 @@ fn build_scene(p: &PreparedMap, bc: bool, detail: &str, progress: &dyn Fn(&str))
                     })
                     .collect();
             }
+            // the layered surfaces' streams (gamesurfaces.js surfaceAttributes): the second UV set, the blend paint, tangents
+            if m.submeshes.iter().any(|sm| materials[sm.material as usize].surface.is_some()) {
+                let w3 = Mat3::from_mat4(w);
+                let read = |name: &str| attrs[name].as_u64().and_then(|a| g.layout(a as usize).ok());
+                m.uv1 = match read("TEXCOORD_1") {
+                    Some(l) => used.iter().map(|&i| [g.get(&l, i as usize, 0), g.get(&l, i as usize, 1)]).collect(),
+                    None => m.uvs.clone(),
+                };
+                m.blend = match read("_TEXCOORD_4") {
+                    Some(l) => used.iter().map(|&i| std::array::from_fn(|k| if k < l.1 { g.get(&l, i as usize, k) } else { 0.0 })).collect(),
+                    None => vec![[0.0; 4]; used.len()],
+                };
+                m.tangents = match read("TANGENT") {
+                    Some(l) => used
+                        .iter()
+                        .map(|&i| {
+                            let t = (w3 * Vec3::new(g.get(&l, i as usize, 0), g.get(&l, i as usize, 1), g.get(&l, i as usize, 2))).normalize_or_zero();
+                            [t.x, t.y, t.z, if l.1 > 3 { g.get(&l, i as usize, 3) } else { 1.0 }]
+                        })
+                        .collect(),
+                    None => {
+                        let t = (w3 * Vec3::X).normalize_or_zero();
+                        vec![[t.x, t.y, t.z, 1.0]; used.len()]
+                    }
+                };
+            }
             // the lightmap coordinates: the last extra channel that stays inside the atlas (bakedlight.js lightmapChannel)
             for name in ["TEXCOORD_3", "TEXCOORD_2", "TEXCOORD_1"] {
                 let Some(a) = attrs[name].as_u64() else { continue };
@@ -537,18 +688,40 @@ fn build_scene(p: &PreparedMap, bc: bool, detail: &str, progress: &dyn Fn(&str))
     if meshes.is_empty() {
         return Err("this map has no geometry this app can show".into());
     }
+    // the pickups and the map's own effects (1.2.7 draws them with the map's baked light only)
+    let props = match (&p.assets, p.lightmaps.is_some()) {
+        (Some(a), true) => match props(p, a, &mut images, &mut materials, &mut pending) {
+            Ok(pr) => Some(pr),
+            Err(e) => {
+                eprintln!("pickups and effects left out: {e}");
+                None
+            }
+        },
+        _ => None,
+    };
     let (ccap, ocap, _) = detail_caps(detail);
     progress(&format!("Preparing the {} textures ({})", p.label, images.list.len()));
-    let files: Vec<(PathBuf, bool)> = images
-        .list
-        .iter()
-        .map(|&(img, colour)| (dir.join(j["images"][img]["uri"].as_str().unwrap_or("")), colour))
-        .collect();
-    let textures: Vec<SceneTexture> = parallel(&files, |(file, colour)| {
-        scene_texture(file, if *colour { ccap } else { ocap }, bc).unwrap_or_else(|e| {
+    let files = images.list.clone();
+    let made: Vec<(SceneTexture, Option<[f32; 3]>)> = parallel(&files, |(file, colour)| match scene_texture(file, if *colour { ccap } else { ocap }, bc) {
+        Ok((t, avg)) => (t, Some(avg)),
+        Err(e) => {
             eprintln!("map texture skipped: {e}");
-            SceneTexture { format: TexFormat::Rgba8, has_alpha: false, levels: vec![TexLevel { width: 1, height: 1, data: vec![255; 4] }] }
-        })
+            (SceneTexture { format: TexFormat::Rgba8, has_alpha: false, levels: vec![TexLevel { width: 1, height: 1, data: vec![255; 4] }] }, None)
+        }
+    });
+    let (mut textures, averages): (Vec<SceneTexture>, Vec<Option<[f32; 3]>>) = made.into_iter().unzip();
+    surfaces::finish_correct(&pending, &averages, &mut materials);
+    let props = props.map(|mut pr| {
+        // the pickups' names, drawn here (1.2.7 drew them on a canvas)
+        let mut labels = serde_json::Map::new();
+        for name in ["Gun", "Movement", "Spirit", "Vitality"] {
+            if let Some((w, h, data)) = crate::labels::label(name) {
+                labels.insert(name.into(), textures.len().into());
+                textures.push(SceneTexture { format: TexFormat::Rgba8, has_alpha: true, levels: vec![TexLevel { width: w, height: h, data }] });
+            }
+        }
+        pr.json["labels"] = Value::Object(labels);
+        pr
     });
     if dropped > 0 {
         eprintln!("{}: {dropped} helper surfaces left out", p.name);
@@ -566,6 +739,178 @@ fn build_scene(p: &PreparedMap, bc: bool, detail: &str, progress: &dyn Fn(&str))
         view: [(lo.x + hi.x) / 2.0, (lo.z + hi.z) / 2.0, (hi.x - lo.x).max(hi.z - lo.z) / 2.0],
         typical_y: 0.0,
         layer: 0,
+        props: props.as_ref().map(|p| p.json.to_string()).unwrap_or_default(),
+        prop_meshes: props.map(|p| p.meshes).unwrap_or_default(),
+    })
+}
+
+// ------------------------------------------------------------------ pickups and effects
+
+/// What the renderer needs for the map's pickups and effects (1.2.7 pickups.js / particles.js effectAssets): see
+/// `Scene::props`.
+struct Props {
+    json: Value,
+    meshes: Vec<SceneMesh>,
+}
+
+/// A small .glb (an effect's model, the pickups' base) as meshes in its own file axes and metres, with materials.
+fn prop_glb(file: &Path, images: &mut Images, materials: &mut Vec<SceneMaterial>, pending: &mut Vec<surfaces::PendingCorrect>, out: &mut Vec<SceneMesh>) -> Result<Vec<u32>, String> {
+    let buf = std::fs::read(file).map_err(|e| format!("{}: {e}", file.display()))?;
+    if buf.len() < 20 || &buf[0..4] != b"glTF" {
+        return Err(format!("{} is not a .glb", file.display()));
+    }
+    let mut o = 12usize;
+    let (mut json, mut bin) = (None, (0usize, 0usize));
+    while o + 8 <= buf.len() {
+        let len = u32::from_le_bytes(buf[o..o + 4].try_into().unwrap()) as usize;
+        let ty = u32::from_le_bytes(buf[o + 4..o + 8].try_into().unwrap());
+        let end = (o + 8 + len).min(buf.len());
+        if ty == 0x4e4f_534a {
+            json = serde_json::from_slice::<Value>(&buf[o + 8..end]).ok();
+        } else if ty == 0x004e_4942 {
+            bin = (o + 8, end);
+        }
+        o += 8 + len;
+    }
+    let j = json.ok_or("a model without JSON")?;
+    let g = Bin { json: &j, bin: &buf[bin.0..bin.1] };
+    let dir = file.parent().unwrap_or(Path::new("."));
+    let nodes = j["nodes"].as_array().cloned().unwrap_or_default();
+    let mut parent = vec![usize::MAX; nodes.len()];
+    for (i, n) in nodes.iter().enumerate() {
+        for c in n["children"].as_array().map(Vec::as_slice).unwrap_or(&[]) {
+            if let Some(c) = c.as_u64() {
+                parent[c as usize] = i;
+            }
+        }
+    }
+    let world = |mut i: usize| {
+        let mut m = Mat4::IDENTITY;
+        while i != usize::MAX {
+            m = node_local(&nodes[i]) * m;
+            i = parent[i];
+        }
+        m
+    };
+    let mut made = Vec::new();
+    let mut mat_of: HashMap<usize, u32> = HashMap::new();
+    for (ni, n) in nodes.iter().enumerate() {
+        let Some(mesh) = n["mesh"].as_u64() else { continue };
+        // a rigged model stands in its bind pose (its vertices as they are)
+        let w = if n["skin"].is_u64() { Mat4::IDENTITY } else { world(ni) };
+        let nm = Mat3::from_mat4(w).inverse().transpose();
+        for pr in j["meshes"][mesh as usize]["primitives"].as_array().cloned().unwrap_or_default() {
+            let (Some(pos), Some(ind)) = (pr["attributes"]["POSITION"].as_u64(), pr["indices"].as_u64()) else { continue };
+            let pl = g.layout(pos as usize)?;
+            let il = g.layout(ind as usize)?;
+            let mi = pr["material"].as_u64().unwrap_or(0) as usize;
+            let material = *mat_of.entry(mi).or_insert_with(|| {
+                let index = materials.len();
+                materials.push(material(&j, dir, mi, false, images, None, index, pending));
+                index as u32
+            });
+            let mut m = SceneMesh::default();
+            m.positions = (0..pl.0).map(|i| w.transform_point3(Vec3::new(g.get(&pl, i, 0), g.get(&pl, i, 1), g.get(&pl, i, 2))).to_array()).collect();
+            if let Some(a) = pr["attributes"]["NORMAL"].as_u64() {
+                let l = g.layout(a as usize)?;
+                m.normals = (0..l.0).map(|i| (nm * Vec3::new(g.get(&l, i, 0), g.get(&l, i, 1), g.get(&l, i, 2))).normalize_or_zero().to_array()).collect();
+            }
+            if let Some(a) = pr["attributes"]["TEXCOORD_0"].as_u64() {
+                let l = g.layout(a as usize)?;
+                m.uvs = (0..l.0).map(|i| [g.get(&l, i, 0), g.get(&l, i, 1)]).collect();
+            }
+            m.indices = (0..il.0).map(|i| g.index(&il, i)).filter(|&i| (i as usize) < pl.0).collect();
+            m.indices.truncate(m.indices.len() / 3 * 3);
+            m.submeshes = vec![SceneSubmesh { material, start: 0, count: m.indices.len() as u32 }];
+            let (mut lo, mut hi) = (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY));
+            for p in &m.positions {
+                lo = lo.min(Vec3::from(*p));
+                hi = hi.max(Vec3::from(*p));
+            }
+            m.bounds_min = lo.to_array();
+            m.bounds_max = hi.to_array();
+            made.push(out.len() as u32);
+            out.push(m);
+        }
+    }
+    Ok(made)
+}
+
+/// The effects' definitions and pictures, the models they draw, the pickups' base, the spawners and the map's own
+/// effects (info_particle_system), as `Scene::props`.
+fn props(p: &PreparedMap, a: &maps::Assets, images: &mut Images, materials: &mut Vec<SceneMaterial>, pending: &mut Vec<surfaces::PendingCorrect>) -> Result<Props, String> {
+    let base_dir = cache_dir_of(&a.effects).filter(|d| d.is_dir()).ok_or("the effects are not prepared")?;
+    let mut files = Vec::new();
+    fn walk(d: &Path, out: &mut Vec<PathBuf>) {
+        for e in std::fs::read_dir(d).into_iter().flatten().flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                walk(&p, out);
+            } else {
+                out.push(p);
+            }
+        }
+    }
+    walk(&base_dir, &mut files);
+    files.sort();
+    let rel = |f: &Path| f.strip_prefix(&base_dir).ok().map(|r| r.to_string_lossy().replace('\\', "/"));
+    let mut effects = serde_json::Map::new();
+    let mut textures = serde_json::Map::new();
+    for f in &files {
+        let Some(r) = rel(f) else { continue };
+        if let Some(stem) = r.strip_suffix(".vpcf.json") {
+            if let Ok(def) = std::fs::read(f).map_err(|e| e.to_string()).and_then(|b| serde_json::from_slice::<Value>(&b).map_err(|e| e.to_string())) {
+                effects.insert(format!("{stem}.vpcf"), def);
+            }
+        } else if let (Some(stem), true) = (r.strip_suffix(".png"), r.starts_with("materials/")) {
+            if let Some(i) = images.file(f.clone(), true) {
+                textures.insert(stem.to_string(), i.into());
+            }
+        }
+    }
+    // the models the effects draw (m_ModelList)
+    let model_ref = Regex::new(r#""(models/[^"]+\.vmdl)""#).unwrap();
+    let mut refs: Vec<String> = effects.values().flat_map(|d| model_ref.captures_iter(&d.to_string()).map(|c| c[1].to_string()).collect::<Vec<_>>()).collect();
+    refs.sort();
+    refs.dedup();
+    let mut meshes = Vec::new();
+    let mut models = serde_json::Map::new();
+    for r in refs {
+        let file = base_dir.join(r.trim_end_matches(".vmdl").to_string() + ".glb");
+        if file.exists() {
+            match prop_glb(&file, images, materials, pending, &mut meshes) {
+                Ok(m) => {
+                    models.insert(r, m.into());
+                }
+                Err(e) => eprintln!("effect model left out: {e}"),
+            }
+        }
+    }
+    let base = match path_of(&a.base).and_then(|f| prop_glb(&f, images, materials, pending, &mut meshes)) {
+        Ok(m) => m,
+        Err(e) => {
+            eprintln!("pickup base left out: {e}");
+            Vec::new()
+        }
+    };
+    let things = p.entities["things"].as_array().cloned().unwrap_or_default();
+    let pick = |cls: &str| -> Vec<Value> {
+        things
+            .iter()
+            .filter(|t| t["cls"] == cls && (cls != "info_particle_system" || t["effect"].as_str().is_some_and(|e| !e.is_empty())))
+            .map(|t| serde_json::json!({ "origin": t["origin"], "angles": t["angles"], "effect": t["effect"] }))
+            .collect()
+    };
+    Ok(Props {
+        json: serde_json::json!({
+            "effects": effects,
+            "textures": textures,
+            "models": models,
+            "base": base,
+            "spawners": pick("citadel_item_powerup_spawner"),
+            "mapEffects": pick("info_particle_system"),
+        }),
+        meshes,
     })
 }
 
@@ -794,7 +1139,8 @@ fn read_png_shrunk(file: &Path, cap: u32) -> Result<(u32, u32, Vec<u8>), String>
     Ok((a, b, d.iter().map(|v| v.round().clamp(0.0, 255.0) as u8).collect()))
 }
 
-fn build_baked(p: &PreparedMap, near: [f32; 2], detail: &str) -> Result<Baked, String> {
+/// The map's lightmaps at a detail (the same for every spot).
+fn lightmaps(p: &PreparedMap, detail: &str) -> Result<Baked, String> {
     let lm = p.lightmaps.as_ref().ok_or("no lightmaps")?;
     let (_, _, cap) = detail_caps(detail);
     let mut k = Baked { gain: IRRADIANCE_SCALE, scale: DEADLOCK_SCALE, sky_scale: [1.0; 3], ..Default::default() };
@@ -815,6 +1161,14 @@ fn build_baked(p: &PreparedMap, near: [f32; 2], detail: &str) -> Result<Baked, S
         Some(s) => png8(s).map_err(|e| eprintln!("lightmap shadows not loaded: {e}")).ok(),
         None => None,
     };
+    Ok(k)
+}
+
+/// The baked light around a spot: the lightmaps (from [`lightmaps`]), the probe grid, the sky light, the live lamps
+/// and the reflection near it, the sky.
+fn build_baked(p: &PreparedMap, mut k: Baked, near: [f32; 2]) -> Result<Baked, String> {
+    let lm = p.lightmaps.as_ref().ok_or("no lightmaps")?;
+    k.near = near;
     // the probe grid and its shadows
     let entities = &p.entities;
     let probe_volumes = entities["probeVolumes"].as_array().cloned().unwrap_or_default();
