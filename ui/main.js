@@ -15,12 +15,19 @@ function fit() {
 fit();
 
 let engine;
-let dirty = true;
-const redraw = () => { dirty = true; };
-function loop() {
-  if (dirty && engine) {
-    dirty = false;
-    try { engine.render(); } catch (e) { log(`Render: ${e.message || e}`); }
+// The engine keeps sampling until the picture converges; changes just restart it.
+const redraw = () => { engine?.invalidate(); };
+let lastFrame = 0;
+function loop(now) {
+  if (engine) {
+    try {
+      if (engine.render(!!drag, false)) {
+        engine.tuneBatch(now - lastFrame);
+        const s = engine.samples();
+        $('samples').textContent = `${s.samples} / ${s.target} samples`;
+      }
+      lastFrame = now;
+    } catch (e) { log(`Render: ${e.message || e}`); }
   }
   requestAnimationFrame(loop);
 }
@@ -30,6 +37,11 @@ try {
   engine = await Engine.create(canvas);
   const i = engine.info();
   $('gpu').textContent = `GPU: ${i.adapter || '(name hidden)'} · f32 blend ${i.float32Blendable} · BC ${i.bc}`;
+  const tables = JSON.parse(Engine.settingsTables());
+  const fill = (id, names) => $(id).replaceChildren(...names.map((n) => { const o = document.createElement('option'); o.textContent = n; return o; }));
+  fill('look', Object.keys(tables.looks));
+  fill('angle', Object.keys(tables.angles));
+  $('look').value = engine.currentLook() || 'Cinematic';
   requestAnimationFrame(loop);
 } catch (e) {
   $('gpu').textContent = `Renderer failed: ${e.message || e}`;
@@ -107,6 +119,7 @@ async function loadModel(id) {
       return l;
     }));
     $('double-sided').checked = false;
+    await engine.autoExposure();
     redraw();
   } catch (e) {
     log(`Could not load the model: ${e.message || e}`);
@@ -118,6 +131,27 @@ async function loadModel(id) {
 $('models').onchange = (e) => loadModel(e.target.value);
 $('double-sided').onchange = (e) => { engine.setDoubleSided(e.target.checked); redraw(); };
 $('reset-camera').onclick = () => { engine.resetCamera(); redraw(); };
+$('look').onchange = async (e) => { engine.applyLook(e.target.value); await engine.autoExposure(); };
+$('framing').onchange = (e) => engine.frameShot(e.target.value, false);
+$('angle').onchange = (e) => engine.setAngle(e.target.value);
+$('save-still').onclick = async () => {
+  const s = JSON.parse(engine.getSettings());
+  const [w, h] = String(s.export.size).split('x').map(Number);
+  const t0 = performance.now();
+  try {
+    const pic = await engine.renderStill(w, h, s.export.samples, (p) => busy(`Rendering ${Math.round(p * 100)}%`), s.export.trim);
+    const png = Engine.encodePng(pic.pixels, pic.width, pic.height);
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([png], { type: 'image/png' }));
+    a.download = `huss-${Date.now()}.png`;
+    a.click();
+    log(`Still ${pic.width}x${pic.height} in ${Math.round(performance.now() - t0)} ms (${(png.length / 1024).toFixed(0)} KB)`);
+  } catch (e) {
+    log(`Still failed: ${e.message || e}`);
+  } finally {
+    busy('');
+  }
+};
 $('open-file').onclick = async () => { const p = await invoke('pick_skin', { folder: false }); if (p) openSkin(p); };
 $('open-folder').onclick = async () => { const p = await invoke('pick_skin', { folder: true }); if (p) openSkin(p); };
 

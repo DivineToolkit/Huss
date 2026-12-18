@@ -18,7 +18,14 @@ pub struct Orbit {
 
 impl Default for Orbit {
     fn default() -> Self {
-        Self { target: Vec3::ZERO, yaw: 0.0, pitch: 0.05, distance: 500.0, focal: 70.0, radius: 100.0 }
+        Self {
+            target: Vec3::ZERO,
+            yaw: 0.0,
+            pitch: 0.05,
+            distance: 500.0,
+            focal: 70.0,
+            radius: 100.0,
+        }
     }
 }
 
@@ -97,5 +104,18 @@ pub fn perspective(fov_y: f32, aspect: f32, near: f32, far: f32) -> Mat4 {
         glam::Vec4::new(0.0, h, 0.0, 0.0),
         glam::Vec4::new(0.0, 0.0, r, -1.0),
         glam::Vec4::new(0.0, 0.0, r * near, 0.0),
+    )
+}
+
+/// Right-handed orthographic projection with WebGPU's 0..1 depth (near -> 0, far -> 1).
+pub fn orthographic(left: f32, right: f32, bottom: f32, top: f32, near: f32, far: f32) -> Mat4 {
+    let rl = 1.0 / (right - left);
+    let tb = 1.0 / (top - bottom);
+    let r = 1.0 / (near - far);
+    Mat4::from_cols(
+        glam::Vec4::new(2.0 * rl, 0.0, 0.0, 0.0),
+        glam::Vec4::new(0.0, 2.0 * tb, 0.0, 0.0),
+        glam::Vec4::new(0.0, 0.0, r, 0.0),
+        glam::Vec4::new(-(right + left) * rl, -(top + bottom) * tb, r * near, 1.0),
     )
 }

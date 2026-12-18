@@ -1712,6 +1712,7 @@ dependencies = [
  "huss-core",
  "huss-league",
  "js-sys",
+ "png",
  "regex-lite",
  "serde_json",
  "wasm-bindgen",
