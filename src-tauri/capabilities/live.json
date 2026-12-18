@@ -1,0 +1,9 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "live",
+  "description": "The Deadlock live panel: the app's own commands and its events (live-state, live-toast)",
+  "windows": ["live"],
+  "permissions": [
+    "core:default"
+  ]
+}
