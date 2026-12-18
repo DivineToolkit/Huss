@@ -330,6 +330,7 @@ pub async fn render_frame(c: &RefCell<Cine>, rig: &mut Rig, v: &VideoRender, f: 
     v.pose(rig, v.frame_time(f));
     let (buf, w, h) = {
         let mut cine = c.borrow_mut();
+        cine.backdrop.set_time(v.frame_time(f));
         push_pose(&mut cine, rig, v.opts.smooth);
         v.encode_frame(&mut cine, f)
     };
