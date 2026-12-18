@@ -1,0 +1,166 @@
+// Small DOM helpers for the panels (a plain port of 1.2.7's ui.js controls). Every control reads its value from
+// an object key and is redrawn by refreshAll(), so changing settings anywhere keeps the panels right.
+
+const refreshers = new Set();
+export const onRefresh = (fn) => { refreshers.add(fn); return fn; };
+export function refreshAll() { for (const f of refreshers) { try { f(); } catch (e) { console.error(e); } } }
+
+export function el(tag, attrs = {}, children = []) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (v == null || v === false) continue;
+    if (k === 'text') e.textContent = v;
+    else if (k === 'class') e.className = v;
+    else if (k.startsWith('on') && typeof v === 'function') e.addEventListener(k.slice(2), v);
+    else if (k === 'hidden') e.hidden = !!v;
+    else e.setAttribute(k, v === true ? '' : v);
+  }
+  for (const c of [].concat(children)) if (c != null) e.append(c);
+  return e;
+}
+
+export function header(host, title, { count, action } = {}) {
+  const t = el('span', { text: title });
+  const h = el('h2', {}, [t, count != null ? el('small', { text: String(count) }) : null, action || null]);
+  host.append(h);
+  return { el: h, setTitle: (s) => { t.textContent = s; } };
+}
+
+export function group(host, title) {
+  const g = el('div', { class: 'group' }, title ? [el('h3', { text: title })] : []);
+  host.append(g);
+  g.section = g;
+  return g;
+}
+
+export function more(host, title) {
+  const d = el('details', {}, [el('summary', { text: title })]);
+  host.append(d);
+  return d;
+}
+
+export function note(host, text) {
+  const n = el('div', { class: 'note', text });
+  host.append(n);
+  return n;
+}
+
+/** Shows `node` only while `test()` is true (checked on every refresh). */
+export function showWhen(node, test) {
+  onRefresh(() => { node.hidden = !test(); });
+  return node;
+}
+
+const fmt = (v, o) => (o.format ? o.format(v) : (Math.round(v * 100) / 100) + (o.unit || ''));
+export const pct = { format: (v) => Math.round(v * 100) + '%' };
+
+/** A slider bound to obj[key]. Options: min, max, step, unit, format, log, onChange, title. */
+export function slider(host, label, obj, key, o = {}) {
+  const input = el('input', { type: 'range' });
+  const val = el('span', { class: 'val' });
+  const toPos = (v) => (o.log ? Math.log(v / o.min) / Math.log(o.max / o.min) : v);
+  const fromPos = (p) => (o.log ? Math.round(o.min * Math.pow(o.max / o.min, p)) : p);
+  if (o.log) { input.min = 0; input.max = 1; input.step = 0.001; } else { input.min = o.min; input.max = o.max; input.step = o.step ?? 0.01; }
+  const row = el('label', { class: 'ctl', title: o.title || null }, [el('span', { text: label }), input, val]);
+  input.addEventListener('input', () => {
+    obj[key] = Number(fromPos(Number(input.value)));
+    val.textContent = fmt(obj[key], o);
+    o.onChange?.(obj[key]);
+  });
+  // double-click the value: type a number
+  val.addEventListener('dblclick', () => {
+    const v = prompt(label, obj[key]);
+    if (v != null && v.trim() !== '' && Number.isFinite(Number(v))) { obj[key] = Math.min(o.max, Math.max(o.min, Number(v))); refreshAll(); o.onChange?.(obj[key]); }
+  });
+  onRefresh(() => { if (document.activeElement !== input) input.value = toPos(obj[key]); val.textContent = fmt(obj[key], o); });
+  input.value = toPos(obj[key]); val.textContent = fmt(obj[key], o);
+  host.append(row);
+  return row;
+}
+
+export function toggle(host, label, obj, key, o = {}) {
+  const cb = el('input', { type: 'checkbox' });
+  cb.checked = !!obj[key];
+  cb.addEventListener('change', () => { obj[key] = cb.checked; o.onChange?.(obj[key]); });
+  onRefresh(() => { cb.checked = !!obj[key]; });
+  const row = el('div', { class: 'ctl check', title: o.title || null }, [el('label', {}, [cb, el('span', { text: label })])]);
+  host.append(row);
+  return row;
+}
+
+/** opts: [[value, label, hint?], ...] or '-' separators. Values keep their type (numbers stay numbers). */
+export function select(host, label, obj, key, opts, o = {}) {
+  const s = el('select');
+  const values = [];
+  for (const op of opts) {
+    if (op === '-') { s.append(el('option', { disabled: true, text: '──────' })); values.push(undefined); continue; }
+    const [v, text, hint] = op;
+    s.append(el('option', { value: String(values.length), text: hint ? `${text}  ·  ${hint}` : text }));
+    values.push(v);
+  }
+  const sync = () => { const i = values.findIndex((v) => v === obj[key]); s.value = i >= 0 ? String(i) : ''; };
+  s.addEventListener('change', () => { obj[key] = values[Number(s.value)]; o.onChange?.(obj[key]); });
+  onRefresh(sync); sync();
+  const row = label ? el('label', { class: 'ctl wide', title: o.title || null }, [el('span', { text: label }), s]) : s;
+  host.append(row);
+  return row;
+}
+
+export function color(host, label, obj, key, o = {}) {
+  const c = el('input', { type: 'color' });
+  c.value = obj[key];
+  c.addEventListener('input', () => { obj[key] = c.value; o.onChange?.(obj[key]); });
+  onRefresh(() => { c.value = obj[key]; });
+  const row = el('label', { class: 'ctl wide' }, [el('span', { text: label }), el('span', {}, [c])]);
+  host.append(row);
+  return row;
+}
+
+export function buttons(host, list) {
+  const b = el('div', { class: 'btns' });
+  for (const it of list) {
+    const btn = el('button', { type: 'button', text: it.label, title: it.title || null, onclick: it.onClick });
+    if (it.ref) it.ref(btn);
+    if (it.isOn) onRefresh(() => btn.classList.toggle('on', !!it.isOn()));
+    b.append(btn);
+  }
+  host.append(b);
+  return b;
+}
+
+/** A row of buttons where one is "on": items [{ value, label, key? }], get(), set(v). */
+export function seg(host, items, { get, set }) {
+  host.replaceChildren();
+  host.classList.add('seg');
+  for (const it of items) {
+    const b = el('button', { type: 'button', 'data-v': it.value }, [it.label, it.key ? el('kbd', { text: it.key }) : null]);
+    b.addEventListener('click', () => set(it.value));
+    onRefresh(() => b.classList.toggle('on', get() === it.value));
+    host.append(b);
+  }
+  refreshAll();
+}
+
+/** Picture tiles: items [{ name, desc?, media }], onPick(name), isActive(name). */
+export function tiles(host, items, { onPick, isActive, cls = 'wide' }) {
+  const grid = el('div', { class: 'tiles' });
+  for (const it of items) {
+    const t = el('button', { class: 'tile ' + cls, type: 'button', title: it.desc || it.name, onclick: () => onPick(it.name) }, [
+      el('span', { class: 'img' }, [it.media]),
+      el('span', { class: 'n' }, [el('span', { text: it.name })]),
+    ]);
+    onRefresh(() => t.classList.toggle('on', !!isActive(it.name)));
+    grid.append(t);
+  }
+  host.append(grid);
+  return grid;
+}
+
+export function toast(text, kind = '', action = null, ms = 5000) {
+  const t = el('div', { class: 'toast ' + kind }, [el('span', { text })]);
+  if (action) t.append(el('button', { type: 'button', text: action.label, onclick: () => { action.run(); t.remove(); } }));
+  t.append(el('button', { type: 'button', text: '×', title: 'Close', onclick: () => t.remove() }));
+  document.getElementById('toasts').append(t);
+  if (ms) setTimeout(() => t.remove(), kind === 'error' ? ms * 2 : ms);
+  return t;
+}
