@@ -85,6 +85,33 @@ pub fn templates_from(env: Option<String>, paths_json: Option<&str>, home: &Path
     home.join("Templates")
 }
 
+/// Saves the templates root into paths.json (keeps any other keys there), the file 1.2.7 used too.
+pub fn set_templates(root: &Path) -> std::io::Result<()> {
+    let file = paths_file();
+    let mut v = std::fs::read_to_string(&file)
+        .ok()
+        .and_then(|s| serde_json::from_str::<serde_json::Value>(s.trim_start_matches('\u{feff}')).ok())
+        .filter(|v| v.is_object())
+        .unwrap_or_else(|| serde_json::json!({}));
+    v["templates"] = serde_json::Value::String(root.to_string_lossy().into_owned());
+    if let Some(dir) = file.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let tmp = file.with_extension("json.tmp");
+    std::fs::write(&tmp, serde_json::to_string_pretty(&v).unwrap_or_default())?;
+    std::fs::rename(&tmp, &file)
+}
+
+/// The templates root a picked folder stands for: the folder itself, or its parent when the user picked one of the
+/// template folders (Spotlight Template / Deadlock Template). None when neither project is there.
+pub fn templates_root_of(picked: &Path) -> Option<PathBuf> {
+    let has = |r: &Path| ae_league(r).project.exists() || ae_deadlock(r).project.exists();
+    if has(picked) {
+        return Some(picked.to_path_buf());
+    }
+    picked.parent().filter(|p| has(p)).map(Path::to_path_buf)
+}
+
 /// An After Effects template: its Footages folder, its project and the script that loads a skin into it.
 #[derive(Clone, Debug)]
 pub struct AeTemplate {
@@ -176,6 +203,19 @@ pub fn safe_name(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn templates_root_from_pick() {
+        let d = std::env::temp_dir().join(format!("huss-tpl-{}", std::process::id()));
+        let spot = d.join("Spotlight Template");
+        std::fs::create_dir_all(&spot).unwrap();
+        std::fs::write(spot.join("Spotlight Template.aep"), b"x").unwrap();
+        assert_eq!(templates_root_of(&d), Some(d.clone()));
+        assert_eq!(templates_root_of(&spot), Some(d.clone()));
+        assert_eq!(templates_root_of(&d.join("nope")), None);
+        assert_eq!(templates_root_of(&std::env::temp_dir()), None);
+        std::fs::remove_dir_all(&d).unwrap();
+    }
 
     #[test]
     fn templates_order() {

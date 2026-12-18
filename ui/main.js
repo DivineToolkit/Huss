@@ -22,8 +22,6 @@ const S = ctx.state;
 ctx.Engine = Engine;
 
 async function boot() {
-  const theme = await getKey('theme').catch(() => null);
-  if (theme === 'light' || theme === 'dark') document.documentElement.dataset.theme = theme;
   try {
     await init();
     const canvas = $('view');

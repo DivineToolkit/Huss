@@ -254,7 +254,7 @@ ctx.setAngle = setAngle;
 
 ui.seg($('frame-seg'), FRAMINGS.map(([value, label]) => ({ value, label })), { get: () => S.framing, set: (v) => frameShot(v) });
 $('btn-thirds').addEventListener('click', () => { settings.view.guides = settings.view.guides === 'none' ? 'thirds' : 'none'; ctx.changed(); });
-ui.onRefresh(() => { if (!settings.view) return; $('btn-thirds').classList.toggle('on', settings.view.guides !== 'none'); $('backdrop').value = settings.view.backdrop; });
+ui.onRefresh(() => { if (!settings.view) return; if (settings.view.backdrop === 'light') settings.view.backdrop = 'dark'; $('btn-thirds').classList.toggle('on', settings.view.guides !== 'none'); $('backdrop').value = settings.view.backdrop; });
 $('backdrop').addEventListener('change', (e) => { settings.view.backdrop = e.target.value; ctx.changed(); });
 
 ctx.updateReadout = () => {
