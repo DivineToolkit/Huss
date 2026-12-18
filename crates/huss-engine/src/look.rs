@@ -278,7 +278,8 @@ mod tests {
         assert!((l.rim_a.2 - 3.6).abs() < 1e-6);
         assert_eq!(l.target_samples, 192);
         assert!((l.sharpen - 0.315).abs() < 1e-6 && (l.clarity - 0.105).abs() < 1e-6);
-        assert!((l.mist - 0.099).abs() < 1e-6);
+        // 2.0 defaults have no glow/mist (1.2.7: mist 0.18 -> 0.099)
+        assert!(l.mist.abs() < 1e-6);
         assert!((l.grain - 0.056).abs() < 1e-6);
         assert!(l.soft);
         assert_eq!(l.backdrop, Vec3::new(12.0, 12.0, 16.0) / 255.0);

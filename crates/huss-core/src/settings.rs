@@ -460,8 +460,9 @@ mod tests {
         let s = Settings::default();
         assert_eq!(s.camera.focal, 70.0);
         assert_eq!(s.light.key_color, "#fff4ea");
-        assert_eq!(s.fx.bloom, 0.25);
-        assert_eq!(s.fx.mist, 0.18);
+        // no glow on the model by default (user choice for 2.0; 1.2.7 had bloom 0.25, mist 0.18)
+        assert_eq!(s.fx.bloom, 0.0);
+        assert_eq!(s.fx.mist, 0.0);
         assert_eq!(s.quality.samples, 192.0);
         assert_eq!(s.export_size(), (1920, 1080));
         assert_eq!(looks().len(), 38);
@@ -494,7 +495,7 @@ mod tests {
         apply_look(&mut s, "Noir");
         assert_eq!(s["grade"]["saturation"], 0.06);
         assert_eq!(s["fx"]["grain"], 0.6);
-        assert_eq!(s["fx"]["mist"], 0.18); // Noir keeps the default film finish
+        assert_eq!(s["fx"]["mist"], 0); // Noir keeps the default finish (no glow)
         assert!(is_look(&s, "Noir"));
         assert!(!is_look(&s, "Cinematic"));
         apply_look(&mut s, "Cinematic");
