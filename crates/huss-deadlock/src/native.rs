@@ -2,6 +2,11 @@
 //! like Source 2 Viewer does) and written as the same .glb + PNG textures + meshes.json + constraints.json that
 //! the Source 2 Viewer path leaves in the cache, so hero.rs loads either one.
 //!
+//! Covers every hero model in the game's packages: embedded meshes in both the MVTX/MIDX and the older binary VBIB
+//! layout, models without meshes, procedural cloth roots (pinned to their anchor bones like the exporter does),
+//! animation groups and included models, AnimGraph 1 additive flags. Left to Source 2 Viewer: meshes in separate
+//! .vmesh files (m_refMeshes) and AnimGraph 2 secondary animations (extra skeletons Source 2 Viewer adds beside the hero; none in the heroes compared).
+//!
 //! The formats and the export conventions follow ValveResourceFormat / Source 2 Viewer (MIT,
 //! https://github.com/ValveResourceFormat/ValveResourceFormat); this is a port of the parts heroes need.
 
