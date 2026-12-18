@@ -13,6 +13,7 @@
     "windows": [
       {
         "label": "main",
+        "create": false,
         "title": "Huss",
         "width": 1680,
         "height": 980,
@@ -29,10 +30,32 @@
   "bundle": {
     "active": true,
     "targets": ["nsis"],
+    "publisher": "oldeeey",
+    "copyright": "Copyright © 2026 oldeeey",
+    "homepage": "https://github.com/oldeeey/Huss",
+    "shortDescription": "Huss",
+    "longDescription": "Pose and render League of Legends and Deadlock custom skins into pictures, videos and thumbnails.",
     "icon": ["icons/32x32.png", "icons/128x128.png", "icons/icon.ico"],
+    "resources": {
+      "../ae/Deadlock Loader.jsx": "ae/Deadlock Loader.jsx"
+    },
+    "createUpdaterArtifacts": false,
     "windows": {
       "nsis": {
-        "installMode": "currentUser"
+        "installMode": "currentUser",
+        "installerIcon": "icons/icon.ico",
+        "displayLanguageSelector": false,
+        "languages": ["English"]
+      }
+    }
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "",
+      "endpoints": ["https://github.com/oldeeey/Huss/releases/latest/download/latest.json"],
+      "requireSignedVersion": true,
+      "windows": {
+        "installMode": "passive"
       }
     }
   }
