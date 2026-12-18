@@ -582,6 +582,7 @@ impl Game {
                 submeshes: subs,
                 bounds_min: lo.to_array(),
                 bounds_max: hi.to_array(),
+                uvs2: Vec::new(),
             });
         }
         if meshes.is_empty() {

@@ -308,6 +308,17 @@ impl Cine {
         self.dirty = true;
     }
 
+    /// Every part's visibility (to hide the character for a background-only picture and put it back).
+    pub fn parts_visible(&self) -> Vec<bool> {
+        self.scene.parts_visible()
+    }
+
+    pub fn set_parts_visible(&mut self, v: &[bool]) {
+        for (i, &on) in v.iter().enumerate() {
+            self.scene.set_part_visible(i, on);
+        }
+    }
+
     pub fn set_part_visible(&mut self, part: usize, visible: bool) {
         self.scene.set_part_visible(part, visible);
         self.dirty = true;

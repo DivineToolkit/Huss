@@ -68,6 +68,11 @@ fn main() {
         let (scene, baked) = huss_deadlock::map_scene::load(name, near, caps.bc, "balanced", &|m| println!("  {m}")).expect("deadlock map");
         let bytes = huss_core::scene::pack_scene(&scene).len() + baked.as_ref().map_or(0, |b| huss_core::baked::pack_baked(b).len());
         println!("deadlock map: {} meshes, {} materials, {} textures, {:.1} MB packed, baked light: {}", scene.meshes.len(), scene.materials.len(), scene.textures.len(), bytes as f64 / 1e6, baked.is_some());
+        let tex: usize = scene.textures.iter().flat_map(|t| t.levels.iter()).map(|l| l.data.len()).sum();
+        let verts: usize = scene.meshes.iter().map(|m| m.positions.len()).sum();
+        let idx: usize = scene.meshes.iter().map(|m| m.indices.len()).sum();
+        let bk = baked.as_ref().map_or(0, |b| huss_core::baked::pack_baked(b).len());
+        println!("  textures {:.1} MB, {} vertices, {} indices, baked {:.1} MB", tex as f64 / 1e6, verts, idx, bk as f64 / 1e6);
         cine.borrow_mut().backdrop.set_deadlock(name, &scene, baked).expect("set map");
     } else if bg_id != "none" {
         let game = huss_league::game::Game::find(None).expect("League not found");
@@ -112,7 +117,7 @@ fn main() {
             bg.spot_x, y, bg.spot_z, bg.turn, b.ground.typical_y, b.ground.view, c.env_light.is_some(), t.elapsed()
         );
         if let Some(l) = &c.env_light {
-            println!("  sun {:?} x{:.2}, ambient {:.2}, sky tint {:?}, fill {:?}", l.sun_color, l.sun, l.ambient, l.sky_tint, l.fill.map(|f| f.power));
+            println!("  sun {:?} x{:.2}, ambient {:.2}, sky tint {:?}, fill {:?}, probe up {:?} down {:?} side {:?}", l.sun_color, l.sun, l.ambient, l.sky_tint, l.fill.map(|f| f.power), l.probe.sample(glam::Vec3::Y), l.probe.sample(-glam::Vec3::Y), l.probe.sample(glam::Vec3::X));
         }
     }
     if let Ok(p) = std::env::var("HUSS_MINIMAP") {

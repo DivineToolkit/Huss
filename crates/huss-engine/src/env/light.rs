@@ -145,10 +145,10 @@ mod tests {
 
     #[test]
     fn basis_matches_three() {
-        // three.js lookAt from the origin toward +x with up +y: back = -x, right = -z... (x = up × z)
+        // three.js lookAt from the origin toward +x with up +y: back = -x, right = up × back = +z
         let (r, u, b) = face_basis(Vec3::X, Vec3::Y);
         assert!((b - Vec3::NEG_X).length() < 1e-6);
         assert!((u - Vec3::Y).length() < 1e-6);
-        assert!((r - Vec3::NEG_Z).length() < 1e-6);
+        assert!((r - Vec3::Z).length() < 1e-6);
     }
 }

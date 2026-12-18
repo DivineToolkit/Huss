@@ -14,6 +14,7 @@ mod league;
 mod thumb;
 mod deadlock;
 mod live;
+mod scene;
 
 use huss_core::adapter::{self, GameAdapter};
 use serde::Serialize;
@@ -193,6 +194,7 @@ fn main() {
                 let _ = window.emit("huss://dropped", found);
             }
         })
+        .register_asynchronous_uri_scheme_protocol("huss-scene", |ctx, request, responder| scene::protocol(ctx.app_handle(), request, responder))
         .invoke_handler(tauri::generate_handler![
             identify,
             version,
@@ -252,6 +254,8 @@ fn main() {
             deadlock::deadlock_maps,
             deadlock::deadlock_prepare_map,
             deadlock::deadlock_map_file,
+            scene::deadlock_map_scene,
+            scene::deadlock_map_light,
             live::live_open,
             live::live_call,
             live::live_copy_launch,
