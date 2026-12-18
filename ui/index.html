@@ -1,61 +1,112 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-theme="dark">
 <head>
   <meta charset="utf-8">
   <title>Huss</title>
-  <!-- Functional shell only. The real UI comes in the UI/UX rework (docs/port/PLAN.md). -->
-  <style>
-    :root { color-scheme: dark; }
-    html, body { margin: 0; height: 100%; background: #0b0912; color: #d9d6e0; font: 13px/1.4 system-ui, sans-serif; }
-    body { display: grid; grid-template-columns: 280px 1fr; }
-    aside { border-right: 1px solid #222; padding: 12px; display: flex; flex-direction: column; gap: 10px; overflow: auto; }
-    main { position: relative; min-width: 0; }
-    canvas { width: 100%; height: 100%; display: block; cursor: grab; touch-action: none; }
-    canvas:active { cursor: grabbing; }
-    #drop { position: absolute; inset: 0; display: grid; place-items: center; pointer-events: none; color: #8a8794; }
-    #busy { position: absolute; left: 12px; top: 12px; color: #a6a39d; }
-    pre { margin: 0; white-space: pre-wrap; font: 12px ui-monospace, monospace; color: #a6a39d; }
-    h1 { font-size: 15px; margin: 0; }
-    h2 { font-size: 12px; margin: 4px 0 0; color: #8a8794; text-transform: uppercase; letter-spacing: .04em; }
-    button, select { background: #1b1a22; color: inherit; border: 1px solid #2c2a36; border-radius: 6px; padding: 6px 10px; font: inherit; }
-    button:hover { background: #24222d; }
-    .row { display: flex; gap: 6px; flex-wrap: wrap; }
-    label { display: flex; gap: 6px; align-items: center; }
-    #parts label.effect span::after { content: " (effect)"; color: #8a8794; }
-    [hidden] { display: none !important; }
-  </style>
+  <!-- Functional shell (2.0 wave 2): every 1.2.7 feature, plain layout. The real look comes in the UI/UX rework. -->
+  <link rel="stylesheet" href="styles.css">
 </head>
-<body>
-  <aside>
-    <h1>Huss <span id="version"></span></h1>
-    <div class="row">
-      <button id="open-file">Open file</button>
-      <button id="open-folder">Open folder</button>
+<body class="empty" data-mode="picture">
+  <header id="topbar">
+    <div class="grp">
+      <b class="brand">Huss</b>
+      <div class="menu-wrap" id="skin-menu-wrap">
+        <button id="btn-skin" type="button" title="Open a skin">Skin ▾</button>
+        <div class="menu" id="skin-menu"></div>
+      </div>
+      <span id="skin-name" class="skin-name"></span>
+      <span id="model-row" hidden></span>
+      <span id="form-row" hidden></span>
     </div>
-    <section id="skin" hidden>
-      <h2>Model</h2>
-      <select id="models"></select>
-      <pre id="stats"></pre>
-      <h2>Parts</h2>
-      <div id="parts"></div>
-      <label><input type="checkbox" id="double-sided"> Double sided</label>
-      <button id="reset-camera">Reset camera</button>
-      <h2>Picture</h2>
-      <select id="look"></select>
-      <select id="framing"><option>Thumbnail</option><option>Full body</option><option>Waist up</option><option>Bust</option><option>Close-up</option></select>
-      <select id="angle"></select>
-      <button id="save-still">Save still</button>
-      <pre id="samples"></pre>
+    <div class="grp" id="mode"></div>
+    <div class="grp">
+      <button id="btn-live" type="button" hidden title="Open the Deadlock live panel beside the game">Deadlock live</button>
+      <button id="btn-undo" type="button" title="Undo (Ctrl Z)" disabled>Undo</button>
+      <button id="btn-redo" type="button" title="Redo (Ctrl Y)" disabled>Redo</button>
+    </div>
+  </header>
+
+  <div id="recovered" class="banner" hidden></div>
+
+  <main id="main">
+    <aside id="left">
+      <nav id="tools" class="tabs"></nav>
+      <div id="left-body" class="body"></div>
+    </aside>
+
+    <section id="center">
+      <div id="viewbar">
+        <div id="frame-seg" class="seg picture-only"></div>
+        <div class="viewtools picture-only">
+          <button id="btn-thirds" type="button" title="Rule of thirds (G)">Thirds</button>
+          <label class="inline">Preview
+            <select id="backdrop" title="Preview background (not in the PNG)">
+              <option value="dark">Dark</option><option value="grey">Grey</option><option value="light">Light</option><option value="checker">See-through</option>
+            </select>
+          </label>
+        </div>
+        <div id="readout"><span id="ro-left"></span><span id="ro-right"></span></div>
+      </div>
+      <div id="viewport">
+        <div id="frame">
+          <canvas id="view"></canvas>
+          <canvas id="overlay"></canvas>
+          <div id="progress"><div id="progress-bar"></div></div>
+        </div>
+        <!-- W4 mounts the thumbnail editor here (Thumbnail mode replaces the 3D view) -->
+        <div id="thumb-host" hidden></div>
+        <div id="empty">
+          <h1>Open a skin</h1>
+          <p>Drop a .fantome, .modpkg, .zip, .wad.client or Deadlock .vpk / .zip here, or a folder.</p>
+          <div class="row">
+            <button id="btn-open-file" type="button">Open skin file…</button>
+            <button id="btn-open-folder" type="button">Open unpacked folder…</button>
+          </div>
+          <div id="recent"></div>
+        </div>
+        <div id="hint" hidden></div>
+        <div id="busy" hidden><span class="spin"></span><span id="busy-text"></span></div>
+      </div>
+      <div id="timeline">
+        <div class="tl-row">
+          <button id="btn-prev" type="button" title="Previous frame (←)">◀︎</button>
+          <button id="btn-play" type="button" title="Play (Space)">Play</button>
+          <button id="btn-next" type="button" title="Next frame (→)">▶︎</button>
+          <button id="btn-best" type="button" title="Best frame (B)" disabled>Best</button>
+          <span id="clip-name"></span>
+          <span id="clip-meta" class="dim"></span>
+          <span class="grow"></span>
+          <span id="time-label" class="mono"></span>
+          <span id="clip-rate" class="dim"></span>
+        </div>
+        <div id="track" class="off">
+          <div id="strip"></div>
+          <div id="past"></div>
+          <div id="best-mark" hidden title="Best frame"></div>
+          <div id="phl"></div>
+        </div>
+      </div>
     </section>
-    <h2>Log</h2>
-    <pre id="log"></pre>
-    <pre id="gpu">Starting the renderer…</pre>
-  </aside>
-  <main>
-    <canvas id="view"></canvas>
-    <div id="drop">Drop a skin (.fantome, .modpkg, .zip, .wad.client) or a folder</div>
-    <div id="busy" hidden></div>
+
+    <aside id="right">
+      <div id="right-body" class="body"></div>
+      <div id="export-bar" class="exportbar picture-only"></div>
+      <!-- W2 mounts the video export bar (Export video, Send to After Effects) here -->
+      <div id="export-bar-video" class="exportbar video-only"></div>
+    </aside>
   </main>
+
+  <footer id="statusbar">
+    <span id="st-skin"></span>
+    <span class="grow"></span>
+    <span id="st-samples" class="mono"></span>
+    <span id="st-ae"></span>
+    <span id="st-gpu" class="dim">Starting the renderer…</span>
+    <span id="st-version" class="dim"></span>
+  </footer>
+
+  <div id="drop" hidden><div>Drop the skin to open it</div></div>
+  <div id="toasts"></div>
   <script type="module" src="main.js"></script>
 </body>
 </html>
