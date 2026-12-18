@@ -262,6 +262,14 @@ impl Engine {
             .set_settings(Settings::from_value(&self.settings));
     }
 
+    /// The video studio for the loaded model (web_video.rs; ui/video.js drives it). `deadlock`: the
+    /// hero's moves use the game's metre.
+    #[wasm_bindgen(js_name = videoStudio)]
+    pub fn video_studio(&self, deadlock: bool) -> Result<crate::web_video::VideoStudio, JsError> {
+        let m = self.model.as_ref().ok_or_else(|| JsError::new("No model is loaded."))?;
+        Ok(crate::web_video::VideoStudio::new(self.cine.clone(), m, deadlock))
+    }
+
     // ------------------------------------------------------------ settings
 
     /// The whole settings object as JSON (1.2.7's shape). Missing keys keep their defaults,
