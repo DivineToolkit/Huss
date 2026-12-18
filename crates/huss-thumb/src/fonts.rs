@@ -19,7 +19,8 @@ pub struct FontData {
 pub struct FontBook {
     dirs: Vec<PathBuf>,
     loaded: Arc<Mutex<HashMap<String, Option<Arc<FontData>>>>>,
-    names: Arc<Mutex<Option<Vec<(String, PathBuf)>>>>,
+    /// (normalised name, the name as written, its name-table id, file) for every font file found.
+    names: Arc<Mutex<Option<Vec<(String, String, u16, PathBuf)>>>>,
 }
 
 fn norm(s: &str) -> String {
@@ -91,7 +92,7 @@ impl FontBook {
                     for n in face.names() {
                         if matches!(n.name_id, 1 | 4 | 6 | 16 | 21) {
                             if let Some(s) = n.to_string() {
-                                list.push((norm(&s), p.clone()));
+                                list.push((norm(&s), s, n.name_id, p.clone()));
                             }
                         }
                     }
@@ -100,7 +101,17 @@ impl FontBook {
             *names = Some(list);
         }
         // a full name first, then the family (regular style)
-        names.as_ref().unwrap().iter().find(|(n, _)| *n == want).map(|(_, p)| p.clone())
+        names.as_ref().unwrap().iter().find(|(n, ..)| *n == want).map(|(.., p)| p.clone())
+    }
+
+    /// Every installed font by its full name ("Arial Bold Italic"), sorted, for the editor's font list.
+    pub fn installed(&self) -> Vec<String> {
+        self.system_font(""); // reads the font folders once
+        let names = self.names.lock().unwrap();
+        let mut out: Vec<String> = names.iter().flatten().filter(|(_, s, id, _)| *id == 4 && !s.starts_with(['.', '@'])).map(|(_, s, ..)| s.clone()).collect();
+        out.sort_by_key(|s| s.to_lowercase());
+        out.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
+        out
     }
 
     /// The font for a PostScript name: its file, else a system font of that name; None when neither is there

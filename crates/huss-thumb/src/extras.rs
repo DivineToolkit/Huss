@@ -166,7 +166,7 @@ impl Extra {
     }
     pub fn draw(&self, e: &LayerEdit, shift: &Shift, res: &Resources) -> Drawn {
         if let Some(t) = &self.text {
-            if let Some(f) = res.fonts.get_or_fallback(t.font.as_deref()) {
+            if let Some(f) = res.fonts.get_or_fallback(e.font.as_deref().or(t.font.as_deref())) {
                 return draw_text(t, &fitted(t, e, &f), &f, shift);
             }
             return Drawn { canvas: canvas(1, 1), x: 0.0, y: 0.0, bounds: Box2::default() };

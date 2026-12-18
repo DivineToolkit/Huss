@@ -251,7 +251,9 @@ impl Compositor {
         self.units.get(id)
     }
 
-    fn unit(&mut self, item: Item, clipped: &[&Layer], edits: &Edits, res: &Resources, shift: &Shift, accent_key: &str) -> Unit {
+    /// The layer's kept picture, drawn again only when its settings changed. Returned by reference: a clone
+    /// would copy a frame-sized canvas for every layer on every render.
+    fn unit(&mut self, item: Item, clipped: &[&Layer], edits: &Edits, res: &Resources, shift: &Shift, accent_key: &str) -> &Unit {
         let id = item.id().to_string();
         let e = edits.get(&id);
         let made = res.made_for(&id);
@@ -276,26 +278,28 @@ impl Compositor {
             key_of,
         ));
         let mask_sig = made.map(|m| m.2.clone()).unwrap_or_default();
-        if let Some(old) = self.units.get(&id) {
-            if old.sig == sig && old.mask_sig == mask_sig {
-                return old.clone();
-            }
-            // the colour work is kept apart from the made mask: moving the character only puts a new mask on
-            if old.sig == sig {
-                if let (Some(content), Some(m)) = (&old.content, made) {
-                    let mut u = old.clone();
-                    u.canvas = with_mask(content, &m.1);
-                    u.mask_sig = mask_sig;
-                    self.units.insert(id, u.clone());
-                    return u;
-                }
+        let hit = self.units.get(&id).map(|o| (o.sig == sig, o.mask_sig == mask_sig));
+        if hit == Some((true, true)) {
+            return &self.units[&id];
+        }
+        // the colour work is kept apart from the made mask: moving the character only puts a new mask on
+        if hit.is_some_and(|h| h.0) {
+            let remasked = match (&self.units[&id].content, made) {
+                (Some(content), Some(m)) => Some(with_mask(content, &m.1)),
+                _ => None,
+            };
+            if let Some(c) = remasked {
+                let u = self.units.get_mut(&id).unwrap();
+                u.canvas = c;
+                u.mask_sig = mask_sig;
+                return &self.units[&id];
             }
         }
         let (w, h) = (self.w as f64, self.h as f64);
         let mut u = match item {
             Item::Layer(l) if l.text().is_some() => {
                 let t = l.text().unwrap();
-                let font = res.fonts.get_or_fallback(t.font.as_deref());
+                let font = res.fonts.get_or_fallback(e0.font.as_deref().or(t.font.as_deref()));
                 match font {
                     Some(f) => {
                         let et = fitted(t, &e0, &f);
@@ -372,8 +376,8 @@ impl Compositor {
         u.sig = sig;
         u.mask_sig = mask_sig;
         u.fixed = fixed;
-        self.units.insert(id, u.clone());
-        u
+        self.units.insert(id.clone(), u);
+        &self.units[&id]
     }
 
     /// The whole picture (thumbcomp.js render): template layers, then the added things on top.
@@ -468,7 +472,7 @@ impl Compositor {
             b = match item {
                 Item::Layer(l) => match l.text() {
                     Some(t) => {
-                        let f = res.fonts.get_or_fallback(t.font.as_deref())?;
+                        let f = res.fonts.get_or_fallback(e0.font.as_deref().or(t.font.as_deref()))?;
                         Some(text_box(t, &fitted(t, &e0, &f), &f))
                     }
                     None => picture_rect(l, res, &e0, self.w as f64, self.h as f64).map(|r| Box2 { x: r.x, y: r.y, w: r.w, h: r.h }),

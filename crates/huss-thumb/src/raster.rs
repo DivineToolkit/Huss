@@ -39,8 +39,68 @@ pub fn draw(dst: &mut Canvas, src: &Canvas, x: i32, y: i32, op: BlendMode, alpha
     if alpha <= 0.0 {
         return;
     }
+    if matches!(op, BlendMode::SourceOver | BlendMode::Plus) {
+        blend_fast(dst, src, x, y, op == BlendMode::Plus, alpha.min(1.0));
+        return;
+    }
     let paint = PixmapPaint { opacity: alpha.min(1.0), blend_mode: op, quality: FilterQuality::Nearest };
     dst.draw_pixmap(x, y, src.as_ref(), &paint, Transform::identity(), None);
+}
+
+/// x / 255, rounded.
+#[inline(always)]
+fn div255(v: u32) -> u32 {
+    (v + 128 + ((v + 128) >> 8)) >> 8
+}
+
+/// Source-over or plus at a whole-pixel offset, straight on the premultiplied bytes. Most layers of a thumbnail are
+/// drawn this way every frame, and tiny-skia's general path (a pattern shader) took 7-8 ms per 1920x1080 layer.
+fn blend_fast(dst: &mut Canvas, src: &Canvas, x: i32, y: i32, plus: bool, alpha: f32) {
+    let (dw, dh, sw, sh) = (dst.width() as i64, dst.height() as i64, src.width() as i64, src.height() as i64);
+    let (x, y) = (x as i64, y as i64);
+    let (x0, y0, x1, y1) = (x.max(0), y.max(0), (x + sw).min(dw), (y + sh).min(dh));
+    if x0 >= x1 || y0 >= y1 {
+        return;
+    }
+    let c = (alpha * 255.0 + 0.5) as u32;
+    let n = ((x1 - x0) * 4) as usize;
+    let sd = src.data();
+    let dd = dst.data_mut();
+    for row in y0..y1 {
+        let so = (((row - y) * sw + (x0 - x)) * 4) as usize;
+        let d0 = ((row * dw + x0) * 4) as usize;
+        let (s, d) = (&sd[so..so + n], &mut dd[d0..d0 + n]);
+        for (sp, dp) in s.chunks_exact(4).zip(d.chunks_exact_mut(4)) {
+            let mut sa = sp[3] as u32;
+            if sa == 0 && !plus {
+                continue;
+            }
+            let mut sv = [sp[0] as u32, sp[1] as u32, sp[2] as u32];
+            if c < 255 {
+                for v in &mut sv {
+                    *v = div255(*v * c);
+                }
+                sa = div255(sa * c);
+            }
+            if plus {
+                for i in 0..3 {
+                    dp[i] = (sv[i] + dp[i] as u32).min(255) as u8;
+                }
+                dp[3] = (sa + dp[3] as u32).min(255) as u8;
+            } else if sa == 255 {
+                dp[0] = sv[0] as u8;
+                dp[1] = sv[1] as u8;
+                dp[2] = sv[2] as u8;
+                dp[3] = 255;
+            } else {
+                let k = 255 - sa;
+                for i in 0..3 {
+                    dp[i] = (sv[i] + div255(dp[i] as u32 * k)) as u8;
+                }
+                dp[3] = (sa + div255(dp[3] as u32 * k)) as u8;
+            }
+        }
+    }
 }
 
 /// drawImage(src, x, y) where x, y may have fractions (then it is sampled bilinearly, as a canvas does).

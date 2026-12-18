@@ -195,7 +195,7 @@ export async function setMode(mode) {
   if (mode === 'thumbnail') {
     // W4: ui/thumb/index.js exports openThumbnailEditor(host, ctx, { left, right }) → { leave(), exportPng() }
     const m = await addon('./thumb/index.js');
-    if (m?.openThumbnailEditor) ctx.thumb = await m.openThumbnailEditor($('thumb-host'), ctx, { left: L.thumb, right: R.thumb });
+    if (m?.openThumbnailEditor) ctx.thumb = await m.openThumbnailEditor($('thumb-host'), ctx, { left: L.thumb, right: R.thumb, bar: $('export-bar-thumb') });
     else { missing($('thumb-host'), 'Thumbnail editor: ui/thumb/index.js (wave 2, W4) is not installed yet.'); missing(L.thumb, 'Layers come with the thumbnail editor.'); }
   }
   ui.refreshAll();

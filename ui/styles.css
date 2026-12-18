@@ -165,6 +165,7 @@ body:not(.empty) #empty { display: none; }
 #btn-export { font-weight: 600; }
 body[data-mode=picture] .video-only, body[data-mode=thumbnail] .video-only { display: none !important; }
 body[data-mode=video] .picture-only, body[data-mode=thumbnail] .picture-only { display: none !important; }
+body:not([data-mode=thumbnail]) .thumb-only, .thumb-only:empty { display: none !important; }
 
 /* status */
 #statusbar { display: flex; gap: 14px; align-items: center; padding: 0 10px; border-top: 1px solid var(--line); background: var(--bg-1); color: var(--text-2); font-size: 11.5px; white-space: nowrap; overflow: hidden; }
