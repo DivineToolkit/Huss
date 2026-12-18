@@ -102,6 +102,39 @@ function setFrame(ctx, t) {
 
 /* ------------------------------------------------------------------ the export */
 
+/** Yields to the page (clicks, Cancel) without setTimeout's 4 ms clamp. */
+const yieldNow = () => new Promise((r) => { const c = new MessageChannel(); c.port1.onmessage = () => r(); c.port2.postMessage(0); });
+
+/**
+ * Two WebView2 shared buffers of `bytes` for export `id` (src-tauri framebuf.rs), as Uint8Arrays; null when the
+ * webview cannot share memory (then frames go as the invoke body).
+ */
+async function sharedSlots(ctx, id, bytes, count = 2) {
+  const wv = window.chrome?.webview;
+  if (!wv?.addEventListener) return null;
+  const slots = new Array(count).fill(null);
+  let on = null;
+  const got = new Promise((resolve) => {
+    on = (e) => {
+      const d = e.additionalData;
+      if (d?.huss !== 'frame' || d.id !== id) return;
+      slots[d.slot] = new Uint8Array(e.getBuffer());
+      if (slots.every(Boolean)) resolve(slots);
+    };
+    wv.addEventListener('sharedbufferreceived', on);
+    setTimeout(() => resolve(null), 5000);
+  });
+  try {
+    await ctx.invoke('video_shared', { id, bytes, slots: count });
+    const r = await got;
+    if (!r) ctx.invoke('video_shared_release').catch(() => {});
+    return r;
+  } catch (err) {
+    console.info('shared frame buffers unavailable:', err);
+    return null;
+  } finally { wv.removeEventListener('sharedbufferreceived', on); }
+}
+
 /**
  * Renders the move on screen into a video (video.js exportVideo). Resolves with the saved path, or null when it was
  * cancelled, the save dialog was closed, or it failed (onProgress then gets { error }).
@@ -129,7 +162,7 @@ export async function renderVideo(ctx, opts = {}, onProgress = () => {}) {
   }
   st.exporting = true; st.playing = false;
   ctx.state.exporting = true;
-  let id = null, result = null, began = false;
+  let id = null, result = null, began = false, shared = null, sending = null;
   const cancelled = () => !!opts.signal?.aborted;
   try {
     onProgress({ text: 'Starting the video', frame: 0, frames, fraction: 0 });
@@ -141,16 +174,28 @@ export async function renderVideo(ctx, opts = {}, onProgress = () => {}) {
     const from = Math.min(frames, Math.max(0, job.resumeFrom | 0));
     if (from) onProgress({ resumed: from, frames, text: `Carrying on where the last render stopped: frame ${from + 1} of ${frames}.` });
     const t0 = performance.now();
-    // one frame in flight to the encoder while the next renders (a send resolves once ffmpeg took the frame)
-    let sending = null;
+    // Frames go to the encoder through two shared buffers when WebView2 has them (an 8 MB frame through the invoke
+    // body took ~100 ms); otherwise as the invoke body. Either way one frame is in flight to the encoder while the
+    // next renders, and the sends stay in order (a send resolves once ffmpeg took the frame).
+    shared = await sharedSlots(ctx, id, w * h * 4);
+    sending = null;
+    const free = [null, null];
     for (let f = from; f < frames && !cancelled(); f++) {
-      const raw = await engine.videoRenderFrame(f);
-      if (sending) await sending;
-      sending = ctx.invoke('video_frame', raw, { headers: { 'x-id': id } });
+      if (shared) {
+        const k = f % shared.length;
+        if (free[k]) await free[k];
+        await engine.videoRenderFrameInto(f, shared[k]);
+        const prev = sending;
+        sending = free[k] = (async () => { if (prev) await prev; await ctx.invoke('video_frame_slot', { id, slot: k }); })();
+      } else {
+        const raw = await engine.videoRenderFrame(f);
+        if (sending) await sending;
+        sending = ctx.invoke('video_frame', raw, { headers: { 'x-id': id } });
+      }
       const left = (performance.now() - t0) / (f + 1 - from) * (frames - f - 1) / 1000;
       const eta = f - from > 4 ? ` · about ${left < 90 ? Math.ceil(left) + ' s' : Math.ceil(left / 60) + ' min'} left` : '';
       onProgress({ frame: f + 1, frames, from, secondsLeft: f - from > 4 ? left : null, fraction: (f + 1) / frames, text: `Rendering frame ${f + 1} of ${frames}${eta}` });
-      await new Promise((r) => setTimeout(r, 0)); // lets Cancel work
+      await yieldNow(); // lets Cancel work
     }
     if (sending) await sending;
     const done = await ctx.invoke('video_end', { id, cancel: cancelled() });
@@ -163,6 +208,7 @@ export async function renderVideo(ctx, opts = {}, onProgress = () => {}) {
     onProgress({ error: msg, text: 'Video export failed: ' + msg });
     if (id) ctx.invoke('video_end', { id, cancel: true }).catch(() => {});
   } finally {
+    if (shared) { await Promise.allSettled([sending]); ctx.invoke('video_shared_release').catch(() => {}); }
     if (began) engine.videoEnd();
     v.format = formatWas;
     pushQuiet(ctx);

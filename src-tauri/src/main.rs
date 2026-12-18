@@ -3,6 +3,7 @@
 
 mod aftereffects;
 mod encoder;
+mod framebuf;
 mod export;
 mod paths;
 mod procs;
@@ -169,6 +170,7 @@ fn main() {
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .manage(settings_store::Store::open(paths::settings_dir()))
         .manage::<encoder::EncoderState>(encoder::Encoder::new(paths::resume_root()))
+        .manage(framebuf::Shared::default())
         .manage(export::Session::default())
         .manage(aftereffects::AeSession::default())
         .manage(updater::Updates::default())
@@ -214,6 +216,9 @@ fn main() {
             encoder::video_start,
             encoder::video_frame,
             encoder::video_end,
+            framebuf::video_shared,
+            framebuf::video_frame_slot,
+            framebuf::video_shared_release,
             export::save_png,
             export::pick_export_folder,
             export::write_png,

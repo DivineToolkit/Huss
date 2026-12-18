@@ -66,6 +66,23 @@ pub async fn read_buffer(device: &wgpu::Device, buf: &wgpu::Buffer) -> Result<Ve
     Ok(data)
 }
 
+/// Like read_buffer, but hands the mapped bytes to `f` instead of copying them out first (one copy less for big
+/// read-backs such as video frames).
+pub async fn read_mapped<T>(device: &wgpu::Device, buf: &wgpu::Buffer, f: impl FnOnce(&[u8]) -> T) -> Result<T, String> {
+    let (s, done) = slot::<Result<(), String>>();
+    buf.slice(..).map_async(wgpu::MapMode::Read, move |r| {
+        done(r.map_err(|e| e.to_string()))
+    });
+    pump(device);
+    Wait(s).await?;
+    let out = {
+        let view = buf.slice(..).get_mapped_range().map_err(|e| format!("{e:?}"))?;
+        f(&view)
+    };
+    buf.unmap();
+    Ok(out)
+}
+
 /// Resolves when everything submitted so far has run (lets the page breathe between batches).
 pub async fn work_done(device: &wgpu::Device, queue: &wgpu::Queue) {
     let (s, done) = slot::<()>();
