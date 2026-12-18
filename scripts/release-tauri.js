@@ -6,6 +6,9 @@
 //   3. commit and push, then:  node scripts/release-tauri.js            build + sign, print the gh command
 //                              node scripts/release-tauri.js --dry      build without signing (no updater files)
 //                              node scripts/release-tauri.js --publish  build + sign + run the gh command
+//   add --prerelease to publish it as a GitHub pre-release: neither 1.x nor 2.x copies update to a pre-release
+//   (both look at /releases/latest); promote it later with  gh release edit v<version> --prerelease=false --latest
+//   A version with a "-" (2.0.0-beta.1) is always a pre-release. See docs/port/RELEASING.md.
 //
 // Signing (needed for updates; one time): `cargo tauri signer generate -w %USERPROFILE%\.tauri\huss.key`
 //   - put the PUBLIC key (the .pub file's text) into src-tauri/tauri.conf.json -> plugins.updater.pubkey
@@ -29,6 +32,7 @@ const OWNER = 'oldeeey', REPO = 'Huss';
 const conf = JSON.parse(fs.readFileSync(path.join(root, 'src-tauri', 'tauri.conf.json'), 'utf8'));
 const dry = process.argv.includes('--dry');
 const publish = process.argv.includes('--publish');
+const asPrerelease = process.argv.includes('--prerelease');
 const version = conf.version, tag = 'v' + version;
 const run = (cmd, env = {}) => { console.log('> ' + cmd); execSync(cmd, { cwd: root, stdio: 'inherit', env: { ...process.env, ...env } }); };
 const quiet = (cmd) => { try { return execSync(cmd, { cwd: root, stdio: ['ignore', 'pipe', 'ignore'] }).toString(); } catch { return null; } };
@@ -44,8 +48,12 @@ if (!entry) stop(`${rel} has no entry for ${version}. Add one at the top first.`
 if (log[0].version !== version) stop(`The newest entry in ${rel} is ${log[0].version}, not ${version}.`);
 const pubkey = (conf.plugins?.updater?.pubkey || '').trim();
 if (!dry) {
-  if (!pubkey) stop('src-tauri/tauri.conf.json has no plugins.updater.pubkey. Make a key with: cargo tauri signer generate -w %USERPROFILE%\\.tauri\\huss.key');
-  if (!process.env.TAURI_SIGNING_PRIVATE_KEY) stop('Set TAURI_SIGNING_PRIVATE_KEY (and TAURI_SIGNING_PRIVATE_KEY_PASSWORD) to the private update key first.');
+  if (!pubkey) stop('No update signing key yet: src-tauri/tauri.conf.json has an empty plugins.updater.pubkey.\n'
+    + 'Make one (docs/port/RELEASING.md, step 1), or build an unsigned installer with --dry (2.x copies will not see it).');
+  if (!/^[A-Za-z0-9+/=\s]+$/.test(pubkey)) stop('plugins.updater.pubkey in src-tauri/tauri.conf.json should be the base64 text of the .pub file.');
+  if (!process.env.TAURI_SIGNING_PRIVATE_KEY) stop('TAURI_SIGNING_PRIVATE_KEY is not set. Set it to the private key (its text or its path) and\n'
+    + 'TAURI_SIGNING_PRIVATE_KEY_PASSWORD to its password; see docs/port/RELEASING.md, step 3.');
+  if (process.env.TAURI_SIGNING_PRIVATE_KEY_PASSWORD === undefined) console.warn('TAURI_SIGNING_PRIVATE_KEY_PASSWORD is not set: fine only if the key has no password.');
 }
 if (publish && quiet('gh --version') === null) stop('The GitHub CLI (gh) is not installed.');
 if (publish && quiet(`gh release view ${tag} -R ${OWNER}/${REPO}`) !== null) stop(`${tag} is already released. Raise the version first.`);
@@ -105,7 +113,7 @@ const notesFile = path.join(dist, 'notes.md');
 fs.writeFileSync(notesFile, notes + `\n\nDownload **${exe}** below and run it. If you already have Huss 1.1.0 or newer, it updates itself.`);
 
 // ---- publish ----
-const prerelease = /-/.test(version) ? ' --prerelease' : ''; // pre-releases are not offered as updates
+const prerelease = asPrerelease || /-/.test(version) ? ' --prerelease --latest=false' : ''; // pre-releases are not offered as updates
 const branch = process.env.HUSS_RELEASE_BRANCH || (quiet('git rev-parse --abbrev-ref HEAD') || 'main').trim();
 const gh = `gh release create ${tag} ${files.map((f) => `"${path.join(dist, f)}"`).join(' ')} -R ${OWNER}/${REPO} --title "Huss ${version}" --notes-file "${notesFile}" --target ${branch}${prerelease}`;
 fs.writeFileSync(path.join(dist, 'publish.cmd'), gh + '\r\n');
@@ -113,4 +121,6 @@ console.log(`\nBuilt ${tag} in ${dist} (${(bytes.length / 1048576).toFixed(1)} M
 if (dry) { console.log('Not signed (--dry): no latest.json, so 2.x copies would not see it.'); process.exit(0); }
 if (!publish) { console.log(`To publish:\n  ${gh}\n(also saved as ${path.join(dist, 'publish.cmd')})`); process.exit(0); }
 run(gh);
-console.log(`\nPublished ${tag}. Installed copies pick it up within a few hours, or on their next start.`);
+console.log(prerelease
+  ? `\nPublished ${tag} as a pre-release: no installed copy updates to it. Promote it with\n  gh release edit ${tag} -R ${OWNER}/${REPO} --prerelease=false --latest`
+  : `\nPublished ${tag}. Installed copies pick it up within a few hours, or on their next start.`);
