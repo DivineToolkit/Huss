@@ -164,6 +164,17 @@ pub fn prepare(file: &Path, on_step: &dyn Fn(&str)) -> Result<Prepared, String> 
         let glb = out.join(format!("{hero}.glb"));
         if !glb.exists() {
             on_step(&format!("Decoding {}", game::hero_name(hero)));
+            // the native reader first (HUSS_DEADLOCK_S2V=1 skips it); Source 2 Viewer for anything it can't do
+            let forced = std::env::var("HUSS_DEADLOCK_S2V").is_ok_and(|v| v.trim() == "1");
+            let native = if forced { Err("forced".to_string()) } else { crate::native::load_hero(&vpk, game, vmdl, &out, hero) };
+            if let Err(e) = &native {
+                if !forced {
+                    eprintln!("native decode of {hero} failed, using Source 2 Viewer: {e}");
+                }
+                let _ = std::fs::remove_dir_all(&out);
+            }
+        }
+        if !glb.exists() {
             s2v::run(
                 &["-i", &s(&vpk), "-f", vmdl, "-o", &s(&out), "--gltf_export_format", "glb", "--gltf_export_materials", "--gltf_textures_adapt", "--gltf_export_animations", "--game", &s(game), "-q"],
                 Duration::from_secs(300),
@@ -217,17 +228,25 @@ fn default_meshes(cache: &Path, dump: &mut dyn FnMut() -> Result<String, String>
     flags
 }
 
+/// `mesh_flags` for a model's DATA block already read.
+pub(crate) fn mesh_flags_of(v: &Value) -> Option<Vec<bool>> {
+    let (masks, lods, def) = masks_of(v);
+    flags_from(masks, lods, def)
+}
+
+fn masks_of(v: &Value) -> (Option<Vec<u64>>, Vec<u64>, Option<u64>) {
+    let list = |k: &str| v.find(k).and_then(|x| x.as_array()).map(|a| a.iter().filter_map(|n| n.as_u64()).collect::<Vec<u64>>());
+    let def = match v.find("m_nDefaultMeshGroupMask") {
+        Some(Value::Int(i)) if *i >= 0 => Some(*i as u64),
+        Some(Value::UInt(u)) => Some(*u),
+        _ => None,
+    };
+    (list("m_refMeshGroupMasks"), list("m_refLODGroupMasks").unwrap_or_default(), def)
+}
+
 pub fn mesh_flags(text: &str) -> Option<Vec<bool>> {
     let (masks, lods, def) = match data_block(text) {
-        Some(v) => {
-            let list = |k: &str| v.find(k).and_then(|x| x.as_array()).map(|a| a.iter().filter_map(|n| n.as_u64()).collect::<Vec<u64>>());
-            let def = match v.find("m_nDefaultMeshGroupMask") {
-                Some(Value::Int(i)) if *i >= 0 => Some(*i as u64),
-                Some(Value::UInt(u)) => Some(*u),
-                _ => None,
-            };
-            (list("m_refMeshGroupMasks"), list("m_refLODGroupMasks").unwrap_or_default(), def)
-        }
+        Some(v) => masks_of(&v),
         None => {
             // not readable as KV3: 1.2.7's text search
             let list = |k: &str| -> Option<Vec<u64>> {
@@ -238,6 +257,10 @@ pub fn mesh_flags(text: &str) -> Option<Vec<bool>> {
             (list("m_refMeshGroupMasks"), list("m_refLODGroupMasks").unwrap_or_default(), def)
         }
     };
+    flags_from(masks, lods, def)
+}
+
+fn flags_from(masks: Option<Vec<u64>>, lods: Vec<u64>, def: Option<u64>) -> Option<Vec<bool>> {
     let masks = masks.filter(|m| !m.is_empty())?;
     let on = def?;
     let flags: Vec<bool> = masks.iter().enumerate().filter(|(i, _)| lods.len() != masks.len() || lods[*i] & 1 != 0).map(|(_, m)| m & on != 0).collect();
@@ -301,6 +324,10 @@ pub fn constraints_of(text: &str) -> Vec<ConstraintDef> {
         Some(v) => constraints_kv3(&v),
         None => constraints_regex(text),
     }
+}
+
+pub(crate) fn constraints_of_kv3(v: &Value) -> Vec<ConstraintDef> {
+    constraints_kv3(v)
 }
 
 fn constraints_kv3(v: &Value) -> Vec<ConstraintDef> {

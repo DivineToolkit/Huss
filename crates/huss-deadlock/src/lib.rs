@@ -1,16 +1,29 @@
 //! Deadlock adapter: VPK, KV3, Source 2 Viewer, glb heroes with their bone constraints, and maps.
 
+pub mod bkv3;
 pub mod game;
 pub mod glb;
+mod gltfw;
 pub mod hero;
 pub mod kv3;
+mod lz4;
+mod meshopt;
 mod m4;
 pub mod maps;
 pub mod map_scene;
 mod bc;
+pub mod native;
+pub mod resource;
 pub mod s2v;
 pub mod skin;
 pub mod vpk;
+pub mod vpkfs;
+mod vanim;
+mod vdecode;
+mod vmat;
+mod vmdl;
+mod vmesh;
+pub mod vtex;
 pub mod zip;
 
 use huss_core::adapter::{Claim, GameAdapter};

@@ -18,3 +18,7 @@ image = { version = "0.25.10", default-features = false, features = ["png", "exr
 ureq = "3.5.0"
 exr = { version = "1.74.3", default-features = false }
 png = "0.18.1"
+zstd = "0.14.5"
+xxhash-rust = { version = "0.8.21", features = ["xxh32"] }
+texture2ddecoder = "0.1.2"
+half = "2.4.1"
