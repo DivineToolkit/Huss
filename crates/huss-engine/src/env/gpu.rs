@@ -95,6 +95,8 @@ pub enum Prog {
     Probes,
     Veil,
     Lit,
+    /// A pickup's crystal (premultiplied, no depth write).
+    Crystal,
 }
 
 impl Prog {
@@ -108,6 +110,7 @@ impl Prog {
             Prog::Probes => "fs_probes",
             Prog::Veil => "fs_veil",
             Prog::Lit => "fs_lit",
+            Prog::Crystal => "fs_crystal",
         }
     }
     fn plain(self) -> bool {
@@ -126,8 +129,15 @@ pub struct PipeKey {
     pub format: wgpu::TextureFormat,
 }
 
+/// A layered surface's own bind group (group 2 of env/surface.rs) and which program it needs.
+pub struct SurfMat {
+    pub bind: wgpu::BindGroup,
+    pub surface: huss_core::scene::Surface,
+}
+
 pub struct GpuMaterial {
     pub bind: wgpu::BindGroup,
+    pub surf: Option<SurfMat>,
     pub alpha: Alpha,
     pub double_sided: bool,
     pub shading: Shading,
@@ -135,7 +145,7 @@ pub struct GpuMaterial {
 
 /// A run of meshes sharing vertex and index buffers.
 pub struct Chunk {
-    /// plain: [pos, uv]; lit: [pos, normal, uv, lm uv, colour]
+    /// plain: [pos, uv]; lit: [pos, normal, uv, lm uv, colour] (+ [uv1, blend, tangent] with layered surfaces)
     pub vbs: Vec<wgpu::Buffer>,
     pub ib: wgpu::Buffer,
 }
@@ -155,6 +165,8 @@ pub struct GpuScene {
     pub chunks: Vec<Chunk>,
     pub draws: Vec<Draw>,
     pub materials: Vec<GpuMaterial>,
+    /// The scene's textures (the effects' sprites draw with them).
+    pub textures: Vec<Option<wgpu::TextureView>>,
     pub bytes: u64,
 }
 
@@ -175,7 +187,7 @@ pub struct Shared {
     pub zero_3d8: wgpu::TextureView,
 }
 
-fn tex_entry(binding: u32, dim: wgpu::TextureViewDimension) -> wgpu::BindGroupLayoutEntry {
+pub(crate) fn tex_entry(binding: u32, dim: wgpu::TextureViewDimension) -> wgpu::BindGroupLayoutEntry {
     wgpu::BindGroupLayoutEntry {
         binding,
         visibility: wgpu::ShaderStages::FRAGMENT,
@@ -188,7 +200,7 @@ fn tex_entry(binding: u32, dim: wgpu::TextureViewDimension) -> wgpu::BindGroupLa
     }
 }
 
-fn uniform_entry(binding: u32, dynamic: bool) -> wgpu::BindGroupLayoutEntry {
+pub(crate) fn uniform_entry(binding: u32, dynamic: bool) -> wgpu::BindGroupLayoutEntry {
     wgpu::BindGroupLayoutEntry {
         binding,
         visibility: wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::FRAGMENT,
@@ -360,7 +372,9 @@ impl Shared {
         } else {
             ("vs_lit", &lit)
         };
-        let blend = if key.blend {
+        let blend = if key.prog == Prog::Crystal {
+            Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING)
+        } else if key.blend {
             Some(wgpu::BlendState::ALPHA_BLENDING)
         } else {
             None
@@ -380,7 +394,7 @@ impl Shared {
                 depth_compare: Some(wgpu::CompareFunction::LessEqual),
                 stencil: Default::default(),
                 // decals sit on walls (polygonOffset -1, -4)
-                bias: if key.blend {
+                bias: if key.blend && key.prog != Prog::Crystal {
                     wgpu::DepthBiasState { constant: -4, slope_scale: -1.0, clamp: 0.0 }
                 } else {
                     Default::default()
@@ -464,7 +478,7 @@ pub fn upload_scene_texture(device: &wgpu::Device, queue: &wgpu::Queue, t: &Scen
     Some(texture(device, queue, "map", (first.width, first.height, 1), wgpu::TextureDimension::D2, wgpu::TextureFormat::Rgba8Unorm, &levels))
 }
 
-fn buffer(device: &wgpu::Device, queue: &wgpu::Queue, label: &str, usage: wgpu::BufferUsages, data: &[u8]) -> wgpu::Buffer {
+pub(crate) fn buffer(device: &wgpu::Device, queue: &wgpu::Queue, label: &str, usage: wgpu::BufferUsages, data: &[u8]) -> wgpu::Buffer {
     let size = (data.len() as u64).div_ceil(4) * 4;
     let b = device.create_buffer(&wgpu::BufferDescriptor { label: Some(label), size: size.max(4), usage: usage | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
     if !data.is_empty() {
@@ -484,7 +498,8 @@ const CHUNK_BYTES: usize = 96 << 20;
 
 impl GpuScene {
     /// Uploads a scene. `lit`: the Deadlock vertex layout (normals, lightmap UVs, colours); else positions + UVs.
-    pub fn upload(device: &wgpu::Device, queue: &wgpu::Queue, shared: &Shared, s: &Scene, lit: bool, bc_ok: bool) -> GpuScene {
+    /// `surf_layout`: group 2 of the layered surfaces (lit scenes), else they are drawn by their first layer.
+    pub fn upload(device: &wgpu::Device, queue: &wgpu::Queue, shared: &Shared, s: &Scene, lit: bool, bc_ok: bool, surf_layout: Option<&wgpu::BindGroupLayout>) -> GpuScene {
         let mut bytes = 0u64;
         let textures: Vec<Option<wgpu::TextureView>> = s
             .textures
@@ -531,14 +546,38 @@ impl GpuScene {
                         wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&orm) },
                     ],
                 });
-                GpuMaterial { bind, alpha: m.alpha, double_sided: m.double_sided, shading: m.shading }
+                let surf = m.surface.as_ref().zip(surf_layout).map(|(sf, layout)| {
+                    let mut p = [[0f32; 4]; huss_core::scene::SURFACE_PARAMS];
+                    for (d, v) in p.iter_mut().zip(&sf.params) {
+                        *d = *v;
+                    }
+                    // the engine's own: alpha test and opacity (MeshBasicMaterial opacity, no map)
+                    p[62] = [cutoff, m.color[3], 0.0, 0.0];
+                    let ub = buffer(device, queue, "env surface", wgpu::BufferUsages::UNIFORM, bytemuck::cast_slice(&p));
+                    let views: Vec<wgpu::TextureView> = sf
+                        .textures
+                        .iter()
+                        .map(|&t| match t {
+                            huss_core::scene::SURFACE_BLACK => shared.black.clone(),
+                            t if t >= 0 => view_of(Some(t as u32), &shared.white),
+                            _ => shared.white.clone(),
+                        })
+                        .collect();
+                    let mut entries = vec![wgpu::BindGroupEntry { binding: 0, resource: ub.as_entire_binding() }];
+                    for (i, v) in views.iter().enumerate() {
+                        entries.push(wgpu::BindGroupEntry { binding: 1 + i as u32, resource: wgpu::BindingResource::TextureView(v) });
+                    }
+                    SurfMat { bind: device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("env surface"), layout, entries: &entries }), surface: sf.clone() }
+                });
+                GpuMaterial { bind, surf, alpha: m.alpha, double_sided: m.double_sided, shading: m.shading }
             })
             .collect();
 
         // vertex data in chunks
         let mut chunks = Vec::new();
         let mut draws = Vec::new();
-        let per_vertex = if lit { 44 } else { 20 };
+        let streams = lit && materials.iter().any(|m| m.surf.is_some());
+        let per_vertex = if streams { 84 } else if lit { 44 } else { 20 };
         let mut i = 0;
         while i < s.meshes.len() {
             let mut pos: Vec<u8> = Vec::new();
@@ -546,6 +585,9 @@ impl GpuScene {
             let mut uv: Vec<u8> = Vec::new();
             let mut lm: Vec<u8> = Vec::new();
             let mut col: Vec<u8> = Vec::new();
+            let mut uv1: Vec<u8> = Vec::new();
+            let mut gb: Vec<u8> = Vec::new();
+            let mut tan: Vec<u8> = Vec::new();
             let mut idx: Vec<u8> = Vec::new();
             let mut verts = 0usize;
             let chunk = chunks.len() as u32;
@@ -581,6 +623,27 @@ impl GpuScene {
                         col.resize(col.len() + n * 4, 255);
                     }
                 }
+                if streams {
+                    if m.uv1.len() == n {
+                        uv1.extend_from_slice(bytemuck::cast_slice(&m.uv1));
+                    } else if m.uvs.len() == n {
+                        uv1.extend_from_slice(bytemuck::cast_slice(&m.uvs));
+                    } else {
+                        uv1.resize(uv1.len() + n * 8, 0);
+                    }
+                    if m.blend.len() == n {
+                        gb.extend_from_slice(bytemuck::cast_slice(&m.blend));
+                    } else {
+                        gb.resize(gb.len() + n * 16, 0);
+                    }
+                    if m.tangents.len() == n {
+                        tan.extend_from_slice(bytemuck::cast_slice(&m.tangents));
+                    } else {
+                        for _ in 0..n {
+                            tan.extend_from_slice(bytemuck::bytes_of(&[1f32, 0.0, 0.0, 1.0]));
+                        }
+                    }
+                }
                 idx.extend_from_slice(bytemuck::cast_slice(&m.indices));
                 for sm in &m.submeshes {
                     if (sm.material as usize) < materials.len() && sm.count > 0 {
@@ -604,15 +667,20 @@ impl GpuScene {
                 vbs.push(buffer(device, queue, "env uv", usage, &uv));
                 vbs.push(buffer(device, queue, "env lm uv", usage, &lm));
                 vbs.push(buffer(device, queue, "env colour", usage, &col));
+                if streams {
+                    vbs.push(buffer(device, queue, "env uv1", usage, &uv1));
+                    vbs.push(buffer(device, queue, "env blend", usage, &gb));
+                    vbs.push(buffer(device, queue, "env tangent", usage, &tan));
+                }
             } else {
                 vbs.push(buffer(device, queue, "env uv", usage, &uv));
             }
-            bytes += (pos.len() + nrm.len() + uv.len() + lm.len() + col.len() + idx.len()) as u64;
+            bytes += (pos.len() + nrm.len() + uv.len() + lm.len() + col.len() + uv1.len() + gb.len() + tan.len() + idx.len()) as u64;
             let ib = buffer(device, queue, "env index", wgpu::BufferUsages::INDEX, &idx);
             chunks.push(Chunk { vbs, ib });
         }
         // opaque first, see-through after (three.js draws transparent objects last)
         draws.sort_by_key(|d| (materials[d.material as usize].alpha == Alpha::Blend || materials[d.material as usize].shading == Shading::Veil) as u8);
-        GpuScene { lit, chunks, draws, materials, bytes }
+        GpuScene { lit, chunks, draws, materials, textures, bytes }
     }
 }

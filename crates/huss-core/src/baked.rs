@@ -99,10 +99,13 @@ pub struct Baked {
     pub sky_scale: [f32; 3],
     /// Scene units per map file unit (75).
     pub scale: f32,
+    /// The spot (game x, y) the reflections, lamps and pickups were picked around (format 2).
+    pub near: [f32; 2],
 }
 
 const MAGIC: &[u8; 4] = b"HUSB";
-const VERSION: u32 = 1;
+/// 2 adds `near` at the end (version 1 data still reads).
+pub const VERSION: u32 = 2;
 
 fn put_u32(b: &mut Vec<u8>, v: u32) {
     b.extend_from_slice(&v.to_le_bytes());
@@ -173,6 +176,7 @@ pub fn pack_baked(k: &Baked) -> Vec<u8> {
             put_fs(&mut b, &[r.last_mip]);
         }
     }
+    put_fs(&mut b, &k.near);
     b
 }
 
@@ -221,7 +225,7 @@ pub fn unpack_baked(b: &[u8]) -> Result<Baked, String> {
         return Err("not Huss baked light data".into());
     }
     let v = r.u32()?;
-    if v != VERSION {
+    if v != 1 && v != VERSION {
         return Err(format!("baked light data version {v}, expected {VERSION}"));
     }
     let mut k = Baked { dc: r.tex()?, lum: r.tex()?, shadows: r.tex()?, probes: r.tex()?, probe_shadows: r.tex()?, env: r.tex()?, sky: r.tex()?, ..Default::default() };
@@ -247,6 +251,9 @@ pub fn unpack_baked(b: &[u8]) -> Result<Baked, String> {
         let sh = r.f()?;
         let [last_mip] = r.f()?;
         k.reflection = Some(Reflection { to_local, to_world, box_min, box_max, sh, last_mip });
+    }
+    if v >= 2 {
+        k.near = r.f()?;
     }
     Ok(k)
 }

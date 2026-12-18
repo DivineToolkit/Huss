@@ -330,8 +330,9 @@ fn surface(i: LitOut) -> Surface {
     return s;
 }
 
+// also on the minimap: 1.2.7 drew it with the scene's FogExp2 still set (only League's own fog was turned off there)
 fn fog2(col: vec3<f32>, dist: f32) -> vec3<f32> {
-    if (w.fog2.w <= 0.0 || neutral()) {
+    if (w.fog2.w <= 0.0) {
         return col;
     }
     let f = 1.0 - exp(-w.fog2.w * w.fog2.w * dist * dist);
@@ -557,4 +558,47 @@ fn fs_lit(i: LitOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f3
     var col = irr_sun * (diffuse / PI + spec) + hemi * diffuse / PI;
     col += s.glow;
     return vec4(fog2(col, i.dist), s.alpha);
+}
+
+// A pickup's crystal (1.2.7 pickups.js crystalMaterial, rejuv_pyramid_crystal): cut stone in flat facets lit by the
+// light around it and its own pickup light, with the map's reflections; premultiplied, drawn with the see-through
+// things. m.color: ambient rgb, alpha; m.p: key light rgb, gain; m.glow: key light position (game units).
+@fragment
+fn fs_crystal(i: LitOut) -> @location(0) vec4<f32> {
+    let ambient = m.color.rgb;
+    let alpha = m.color.a;
+    let key = m.p.rgb;
+    let gain = m.p.w;
+    var fnn = normalize(cross(dpdx(i.world), dpdy(i.world)));
+    if (dot(fnn, i.normal) < 0.0) {
+        fnn = -fnn;
+    }
+    let n = normalize(game_axes((w.file_rot * vec4(fnn, 0.0)).xyz));
+    let vv = normalize(game_axes((w.file_rot * vec4(v.cam.xyz - i.world, 0.0)).xyz));
+    let p = game_pos(i.world);
+    let nov = clamp(dot(n, vv), 0.0, 1.0);
+    let r_ = reflect(-vv, n);
+    var env = vec3(0.0);
+    if (w.env_box_min.w > 0.5) {
+        let lp = (w.env_to_local * vec4(p, 1.0)).xyz;
+        let to_local = mat3x3<f32>(w.env_to_local[0].xyz, w.env_to_local[1].xyz, w.env_to_local[2].xyz);
+        let to_world = mat3x3<f32>(w.env_to_world[0].xyz, w.env_to_world[1].xyz, w.env_to_world[2].xyz);
+        let hit = cubemap_box(lp, to_local * r_);
+        env = textureSampleLevel(t_env, s_repeat, panorama_uv(to_world * normalize(hit)), 0.15 * w.env_box_max.w).rgb;
+    }
+    let edge = 1.0 - nov;
+    let to_key = m.glow.xyz - p;
+    let dk = length(to_key);
+    let l = to_key / max(dk, 1e-3);
+    let h = normalize(l + vv);
+    let spec = key * pow(max(dot(n, h), 0.0), 60.0) * 0.5;
+    let wrap = pow(dot(n, l) * 0.5 + 0.5, 2.0);
+    let up = n.z * 0.5 + 0.5;
+    let facet = 0.2 + 2.2 * pow(up, 2.5);
+    let stone = vec3(0.16, 0.20, 0.32);
+    let body = stone * ambient * facet * gain + vec3(0.55, 0.6, 0.7) * key * 0.12 * wrap;
+    let refl = 0.12 + 0.88 * pow(edge, 3.0);
+    let rim = vec3(0.7, 0.78, 1.0) * smoothstep(0.7, 0.95, edge) * ambient * 1.2 * gain;
+    let cover = mix(0.94, 1.0, pow(edge, 2.0)) * alpha;
+    return vec4((body + env * refl * gain + rim) * cover + spec * alpha, cover);
 }

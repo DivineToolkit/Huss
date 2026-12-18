@@ -6,6 +6,8 @@
 //! The character always stands at the origin; the map is moved and turned around them (`place`).
 
 pub mod baked;
+pub mod surface;
+pub mod pickups;
 pub mod ground;
 mod gpu;
 pub mod jobs;
@@ -93,6 +95,15 @@ pub struct Env {
     bc: bool,
     shared: Option<Shared>,
     bind0: Option<wgpu::BindGroup>,
+    /// Layered surfaces' programs and their group 0 (lightmap, probes).
+    surf: Option<surface::SurfShared>,
+    bind0_surf: Option<[wgpu::BindGroup; 2]>,
+    /// The map's pickups and effects (pickups.js): what the scene carries, what plays near the spot, its GPU side.
+    props: Option<pickups::Props>,
+    pickups: Option<pickups::Pickups>,
+    pickup_gpu: Option<pickups::PickupGpu>,
+    /// The scene's clock (seconds): the effects play to it (env.js setTime).
+    time: f64,
     scene: Option<GpuScene>,
     pub baked: Option<GpuBaked>,
     pub kind: Kind,
@@ -123,6 +134,12 @@ impl Env {
             bc,
             shared: None,
             bind0: None,
+            surf: None,
+            bind0_surf: None,
+            props: None,
+            pickups: None,
+            pickup_gpu: None,
+            time: 0.0,
             scene: None,
             baked: None,
             kind: Kind::None,
@@ -174,6 +191,14 @@ impl Env {
         self.scene = None;
         self.baked = None;
         self.bind0 = None;
+        self.bind0_surf = None;
+        self.props = None;
+        self.pickups = None;
+        if let Some(g) = &mut self.pickup_gpu {
+            g.models = None;
+            g.labels.clear();
+            g.sprites.clear();
+        }
         self.kind = Kind::None;
         self.ground = Ground::default();
         self.studio = None;
@@ -213,7 +238,7 @@ impl Env {
         }
         self.unload();
         self.shared();
-        let gs = GpuScene::upload(&self.device, &self.queue, self.shared.as_ref().unwrap(), s, false, self.bc);
+        let gs = GpuScene::upload(&self.device, &self.queue, self.shared.as_ref().unwrap(), s, false, self.bc, None);
         self.scene = Some(gs);
         self.ground = Ground {
             meshes: Self::ground_from(s),
@@ -236,7 +261,10 @@ impl Env {
         }
         self.unload();
         self.shared();
-        let gs = GpuScene::upload(&self.device, &self.queue, self.shared.as_ref().unwrap(), s, true, self.bc);
+        if self.surf.is_none() {
+            self.surf = Some(surface::SurfShared::new(&self.device));
+        }
+        let gs = GpuScene::upload(&self.device, &self.queue, self.shared.as_ref().unwrap(), s, true, self.bc, self.surf.as_ref().map(|f| &f.bgl2));
         self.scene = Some(gs);
         self.ground = Ground { meshes: Self::ground_from(s), ..Default::default() };
         // the floor height: the height most spots in the middle stand at; ground probing sees every surface
@@ -248,6 +276,8 @@ impl Env {
         self.ground.layout_by_rays();
         self.baked = baked.map(|k| GpuBaked::new(&self.device, &self.queue, k));
         self.live_lights = self.baked.as_ref().map(|b| b.cpu.lights.clone()).unwrap_or_default();
+        self.props = pickups::Props::from_scene(s);
+        self.build_pickups();
         self.kind = Kind::Deadlock(name.to_string());
         self.place(self.spot.x, self.spot.z, self.spot.turn);
         self.set_mood(self.mood.name);
@@ -263,13 +293,45 @@ impl Env {
         self.baked = baked.map(|k| GpuBaked::new(&self.device, &self.queue, k));
         self.live_lights = self.baked.as_ref().map(|b| b.cpu.lights.clone()).unwrap_or_default();
         self.bind0 = None;
+        self.bind0_surf = None;
+        self.build_pickups();
         self.probe_key.clear();
         self.place(self.spot.x, self.spot.z, self.spot.turn);
         self.set_mood(self.mood.name);
     }
 
-    /// The map's own live lamps near a spot (game units): env.js mapLiveLights. Pickup lights are not drawn
-    /// (pickups are not ported); the lamps light the map like in 1.2.7.
+    /// The pickups and effects around the baked light's spot (pickups.js buildPickups; only with baked light).
+    fn build_pickups(&mut self) {
+        self.pickups = match (&self.props, &self.baked) {
+            (Some(p), Some(b)) => {
+                let mut k = pickups::Pickups::build(p, &b.cpu, &["gun", "movement"]);
+                k.set_time(p, self.time);
+                (!k.is_empty()).then_some(k)
+            }
+            _ => None,
+        };
+        self.world_dirty = true;
+    }
+
+    /// The scene's clock in seconds (env.js setTime): the map's effects and pickups play to it.
+    pub fn set_time(&mut self, time: f64) {
+        self.time = time;
+        if let (Some(k), Some(p)) = (&mut self.pickups, &self.props) {
+            let v = k.version;
+            k.set_time(p, time);
+            if k.version != v {
+                self.world_dirty = true;
+            }
+        }
+    }
+
+    /// The point lights drawn on the map and the character: the pickups' own, then the map's lamps (at most 8,
+    /// env.js setPointLights(pickups.lights + mapLiveLights)).
+    fn point_lights(&self) -> Vec<huss_core::baked::PointLight> {
+        self.pickups.iter().flat_map(|k| k.lights.iter().copied()).chain(self.live_lights.iter().copied()).take(8).collect()
+    }
+
+    /// The map's own live lamps near a spot (game units): env.js mapLiveLights; drawn after the pickups' lights.
     pub fn set_live_lights(&mut self, lights: Vec<huss_core::baked::PointLight>) {
         self.live_lights = lights;
         self.world_dirty = true;
@@ -281,7 +343,7 @@ impl Env {
         self.shared();
         let st = moods::studio(key);
         let s = studio_scene();
-        let gs = GpuScene::upload(&self.device, &self.queue, self.shared.as_ref().unwrap(), &s, false, self.bc);
+        let gs = GpuScene::upload(&self.device, &self.queue, self.shared.as_ref().unwrap(), &s, false, self.bc, None);
         self.scene = Some(gs);
         let r = moods::STUDIO_RADIUS;
         self.ground = Ground {
@@ -417,7 +479,7 @@ impl Env {
                     u.vol_inv_edge[i] = v.inv_edge;
                     u.vol_extend[i] = v.extend;
                 }
-                let lights: Vec<_> = self.live_lights.iter().take(8).collect();
+                let lights = self.point_lights();
                 u.pt = [lights.len() as f32, 0.0, 0.0, 0.0];
                 for (i, l) in lights.iter().enumerate() {
                     u.pt_pos[i] = [l.pos[0], l.pos[1], l.pos[2], l.range];
@@ -473,13 +535,22 @@ impl Env {
         }
         let g = device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("env"), layout: &sh.bgl0, entries: &entries });
         self.bind0 = Some(g.clone());
+        if let Some(sf) = &self.surf {
+            // the same resources, cut to what the layered surfaces' light reads (lightmaps or probes, reflections)
+            let pick = |bindings: &[u32]| -> Vec<wgpu::BindGroupEntry> {
+                entries.iter().filter(|e| e.binding < 4 || bindings.contains(&e.binding)).cloned().collect()
+            };
+            let lm = device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("env lightmap"), layout: &sf.bgl0_lm, entries: &pick(&[4, 5, 6, 10]) });
+            let pr = device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("env probes"), layout: &sf.bgl0_probe, entries: &pick(&[7, 8, 10]) });
+            self.bind0_surf = Some([lm, pr]);
+        }
         g
     }
 
     // ------------------------------------------------------------ drawing
 
     /// Draws the background for a camera into `color` (+ `depth`), cleared first (cine.js renderEnv's draw).
-    /// `slot` picks one of the view uniform slots (several draws can share one submit). `neutral`: no mood tint,
+    /// `slot` picks one of the view uniform slots (several draws can share one submit). `neutral`: no mood tint (Deadlock fog stays, as in 1.2.7),
     /// fog or haze and no sky (the minimap); `sun_disc`: false for the light probe.
     #[allow(clippy::too_many_arguments)]
     pub fn draw(
@@ -525,7 +596,8 @@ impl Env {
         if let Some(p) = sky {
             keys.push(PipeKey { prog: p, blend: false, cull: false, format });
         }
-        let draw_keys: Vec<PipeKey> = match &self.scene {
+        // a layered surface under baked light takes its own program (gamesurfaces.js), else its first layer's
+        let draw_keys: Vec<(PipeKey, Option<surface::SurfKey>)> = match &self.scene {
             Some(s) => s
                 .draws
                 .iter()
@@ -533,17 +605,52 @@ impl Env {
                     let m = &s.materials[d.material as usize];
                     let prog = self.prog_for(s.lit, m.shading, d.lightmapped);
                     let blend = m.alpha == Alpha::Blend || m.shading == Shading::Veil;
-                    PipeKey { prog, blend, cull: !m.double_sided && s.lit, format }
+                    let key = PipeKey { prog, blend, cull: !m.double_sided && s.lit, format };
+                    let sk = match (&m.surf, prog) {
+                        (Some(sm), Prog::Lightmap | Prog::Probes) => Some(surface::SurfKey::new(prog == Prog::Lightmap, &sm.surface, key)),
+                        _ => None,
+                    };
+                    (key, sk)
                 })
                 .collect(),
             None => Vec::new(),
         };
-        keys.extend(draw_keys.iter().copied());
+        keys.extend(draw_keys.iter().filter(|k| k.1.is_none()).map(|k| k.0));
         let shared = self.shared.as_mut().unwrap();
         for k in &keys {
             shared.pipeline(&device, *k);
         }
+        if let Some(sf) = self.surf.as_mut() {
+            for k in draw_keys.iter().filter_map(|k| k.1) {
+                sf.pipeline(&device, k);
+            }
+        }
+        // the pickups' frame, and the pipelines they draw with
+        let mut pickup_keys: Vec<PipeKey> = Vec::new();
+        let model_prog = |sh: Shading| if sh == Shading::Veil { Prog::Veil } else { Prog::Probes };
+        if self.baked.as_ref().is_some_and(|b| b.probes.is_some()) && let (Some(k), Some(props), Some(sc), Some(sf)) = (&self.pickups, &self.props, &self.scene, &self.surf) {
+            let shared = self.shared.as_ref().unwrap();
+            let g = self.pickup_gpu.get_or_insert_with(|| pickups::PickupGpu::new(&device, &shared.bgl0, &sf.bgl_empty));
+            g.update(&device, &self.queue, shared, sc, props, k);
+            g.pipeline(&device, format);
+            if let Some(mg) = &g.models {
+                for &(_, _, mat) in &mg.draws {
+                    let m = &sc.materials[mat as usize];
+                    let blend = m.alpha == Alpha::Blend;
+                    pickup_keys.push(PipeKey { prog: model_prog(m.shading), blend, cull: !m.double_sided, format });
+                }
+                if !mg.crystals.is_empty() {
+                    pickup_keys.push(PipeKey { prog: Prog::Crystal, blend: true, cull: true, format });
+                }
+            }
+        }
+        let shared = self.shared.as_mut().unwrap();
+        for k in &pickup_keys {
+            shared.pipeline(&device, *k);
+        }
         let shared = self.shared.as_ref().unwrap();
+        let surf = self.surf.as_ref();
+        let bind0_surf = self.bind0_surf.as_ref();
         let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("env"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -574,9 +681,31 @@ impl Env {
         let mut last_chunk = u32::MAX;
         let mut last_mat = u32::MAX;
         let mut last_key = None;
+        // which group 0 is bound: 0 the full one, 1 lightmap surfaces, 2 probe surfaces
+        let mut layout = 0u8;
         for (d, key) in s.draws.iter().zip(&draw_keys) {
             if last_key != Some(*key) {
-                pass.set_pipeline(&shared.pipes[key]);
+                let want = match key.1 {
+                    Some(k) if k.lm => 1,
+                    Some(_) => 2,
+                    None => 0,
+                };
+                if want != layout {
+                    match (want, bind0_surf, surf) {
+                        (0, _, _) => pass.set_bind_group(0, &bind0, &[(slot * VIEW_STRIDE) as u32]),
+                        (n, Some(b), Some(sf)) => {
+                            pass.set_bind_group(0, &b[n as usize - 1], &[(slot * VIEW_STRIDE) as u32]);
+                            pass.set_bind_group(1, &sf.empty, &[]);
+                        }
+                        _ => {}
+                    }
+                    layout = want;
+                    last_mat = u32::MAX;
+                }
+                match (key.1, surf) {
+                    (Some(k), Some(sf)) => pass.set_pipeline(&sf.pipes[&k]),
+                    _ => pass.set_pipeline(&shared.pipes[&key.0]),
+                }
                 last_key = Some(*key);
             }
             if d.chunk != last_chunk {
@@ -588,10 +717,43 @@ impl Env {
                 last_chunk = d.chunk;
             }
             if d.material != last_mat {
-                pass.set_bind_group(1, &s.materials[d.material as usize].bind, &[]);
+                let m = &s.materials[d.material as usize];
+                match (&m.surf, layout) {
+                    (Some(sm), 1 | 2) => pass.set_bind_group(2, &sm.bind, &[]),
+                    _ => pass.set_bind_group(1, &m.bind, &[]),
+                }
                 last_mat = d.material;
             }
             pass.draw_indexed(d.first..d.first + d.count, d.base_vertex, 0..1);
+        }
+        // the pickups and effects: their models, the crystals, then the sprites (renderOrder 5, then 10)
+        let (Some(g), true) = (&self.pickup_gpu, self.pickups.is_some()) else { return };
+        if layout != 0 {
+            pass.set_bind_group(0, &bind0, &[(slot * VIEW_STRIDE) as u32]);
+        }
+        if let Some(mg) = &g.models {
+            for (i, vb) in mg.vbs.iter().enumerate() {
+                pass.set_vertex_buffer(i as u32, vb.slice(..));
+            }
+            pass.set_index_buffer(mg.ib.slice(..), wgpu::IndexFormat::Uint32);
+            let mut keys = pickup_keys.iter();
+            for &(first, count, mat) in &mg.draws {
+                let Some(k) = keys.next() else { break };
+                pass.set_pipeline(&shared.pipes[k]);
+                pass.set_bind_group(1, &s.materials[mat as usize].bind, &[]);
+                pass.draw_indexed(first..first + count, 0, 0..1);
+            }
+            if let Some(k) = keys.next() {
+                pass.set_pipeline(&shared.pipes[k]);
+                for (first, count, bind) in &mg.crystals {
+                    pass.set_bind_group(1, bind, &[]);
+                    pass.draw_indexed(*first..*first + *count, 0, 0..1);
+                }
+            }
+        }
+        if let Some(sf) = surf {
+            pass.set_bind_group(1, &sf.empty, &[]);
+            g.draw_sprites(&mut pass, format);
         }
     }
 
@@ -648,7 +810,7 @@ impl Env {
         let lum = |c: Vec3| 0.2126 * c.x + 0.7152 * c.y + 0.0722 * c.z;
         let hero = f.game_position(at);
         let mut best: Option<(Fill, f32)> = None;
-        for l in self.live_lights.iter().take(8) {
+        for l in self.point_lights().iter() {
             let pos = Vec3::from(l.pos);
             let fall = (1.0 - pos.distance(hero) / l.range).clamp(0.0, 1.0);
             let c = Vec3::from(l.color);

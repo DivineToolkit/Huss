@@ -583,6 +583,7 @@ impl Game {
                 bounds_min: lo.to_array(),
                 bounds_max: hi.to_array(),
                 uvs2: Vec::new(),
+                ..Default::default()
             });
         }
         if meshes.is_empty() {
