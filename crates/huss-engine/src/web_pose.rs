@@ -199,7 +199,11 @@ impl Engine {
     /// Returns `[{ name, path, duration, fps, group }]` in the same order; the pose goes back to rest.
     #[wasm_bindgen(js_name = setClips)]
     pub fn set_clips(&mut self, data: &[u8]) -> Result<JsValue, JsError> {
-        let clips = huss_core::pack::unpack_clips(data).map_err(|e| JsError::new(&e))?;
+        let mut clips = huss_core::pack::unpack_clips(data).map_err(|e| JsError::new(&e))?;
+        // Huss 2.0 works with idle animations only; a skin without any idle keeps everything so it still poses.
+        if clips.iter().any(|c| pose::pose_group(&c.name) == pose::PoseGroup::Idle) {
+            clips.retain(|c| pose::pose_group(&c.name) == pose::PoseGroup::Idle);
+        }
         let out = js_sys::Array::new();
         for c in &clips {
             let o = js_sys::Object::new();

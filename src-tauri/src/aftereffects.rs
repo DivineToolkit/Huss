@@ -691,18 +691,45 @@ pub async fn status(app: AppHandle) -> Result<Status, String> {
         let none = std::env::var("SKINSHOT_NO_AE").as_deref() == Ok("1");
         let exe = if none { None } else { after_effects_exe() };
         let project = paths::ae_template("league").project;
-        let template = !none && project.exists();
+        let deadlock = paths::ae_template("deadlock").project;
+        let template = !none && (project.exists() || deadlock.exists());
         let name = exe.as_ref().and_then(|e| e.parent()?.parent()?.file_name()).map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
         Status {
             version,
             ae: AeStatus { found: exe.is_some(), name },
             template: TemplateStatus { found: template, path: project.to_string_lossy().into_owned() },
             ffmpeg: crate::encoder::find_ffmpeg().is_some(),
-            video: exe.is_some() && template,
+            // the Video tab only needs the After Effects templates folder; sending to After Effects checks the rest
+            video: template,
         }
     })
     .await
     .map_err(|e| e.to_string())
+}
+
+/// Folder dialog for the After Effects templates folder (the one holding "Spotlight Template" and/or "Deadlock
+/// Template"); saves it into paths.json. → the new status, or null when cancelled.
+#[tauri::command]
+pub async fn templates_pick(app: AppHandle) -> Result<Option<Status>, String> {
+    use tauri_plugin_dialog::DialogExt;
+    let start = paths::templates();
+    let mut d = app.dialog().file().set_title("Choose your After Effects templates folder");
+    if start.exists() {
+        d = d.set_directory(&start);
+    }
+    let picked = tauri::async_runtime::spawn_blocking(move || d.blocking_pick_folder())
+        .await
+        .map_err(|e| e.to_string())?
+        .and_then(|p| p.into_path().ok());
+    let Some(folder) = picked else { return Ok(None) };
+    let Some(root) = paths::templates_root_of(&folder) else {
+        return Err(format!(
+            "No After Effects template in {}. Pick the folder that holds \"Spotlight Template\" or \"Deadlock Template\".",
+            folder.display()
+        ));
+    };
+    paths::set_templates(&root).map_err(|e| format!("Couldn't save the templates folder: {e}"))?;
+    status(app).await.map(Some)
 }
 
 #[cfg(test)]

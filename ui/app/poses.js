@@ -5,8 +5,9 @@ import * as ui from './ui.js';
 
 const S = ctx.state;
 const POSE_W = 176, POSE_H = 208;
-export const POSE_FILTERS = [['best', 'Best'], ['all', 'All'], ['idle', 'Idle'], ['emote', 'Emote'], ['fight', 'Fight'], ['other', 'Other']];
-const inFilter = (a, f) => f === 'all' || (f === 'best' ? (S.posesRanked ? a.top : true) : f === 'fight' ? a.group === 'attack' || a.group === 'spell' : f === 'other' ? a.group === 'move' || a.group === 'other' : a.group === f);
+// Huss 2.0 keeps idle animations only (the engine drops the rest), so the filter is just Best / All.
+export const POSE_FILTERS = [['best', 'Best'], ['all', 'All']];
+const inFilter = (a, f) => f !== 'best' || (S.posesRanked ? a.top : true);
 
 let grid, search, head, empty;
 

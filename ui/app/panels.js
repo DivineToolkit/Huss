@@ -113,7 +113,7 @@ const missing = (host, text) => { if (!host.querySelector('.mount-missing')) hos
 
 export async function setMode(mode) {
   if (S.exporting) { ctx.toast('Wait for the export to finish, or cancel it first.'); return; }
-  if (mode === 'video' && !S.access.video) { ctx.toast(lockedText(), 'info'); return; }
+  if (mode === 'video' && !S.access.video) { askTemplates(); return; }
   if (mode === 'thumbnail' && !S.loaded) { ctx.toast('Open a skin first: the thumbnail uses its character.'); return; }
   const was = S.mode;
   if (was === mode) return;
@@ -179,17 +179,49 @@ function fallbackVideoBar(m) {
 }
 
 function lockedText() {
-  const s = S.access;
-  const missingWhat = [!s.ae?.found && 'After Effects', !s.template?.found && 'the Spotlight template'].filter(Boolean).join(' and ');
-  return `Video needs ${missingWhat || 'After Effects and the Spotlight template'} on this PC.`;
+  return 'Video needs your After Effects templates folder (the one with "Spotlight Template" or "Deadlock Template").';
 }
+
+/** Video is locked until the After Effects templates folder is known: ask for it, then open Video. */
+let askVeil = null;
+function askTemplates() {
+  if (!askVeil) {
+    const msg = ui.el('p', { text: lockedText() });
+    const err = ui.el('p', { class: 'err', hidden: true });
+    const pick = ui.el('button', { type: 'button', class: 'on', text: 'Choose folder…' });
+    const cancel = ui.el('button', { type: 'button', text: 'Not now' });
+    const sheet = ui.el('div', { class: 'wn-sheet', role: 'dialog', 'aria-label': 'After Effects templates folder' }, [
+      ui.el('div', { class: 'wn-head' }, [ui.el('small', { text: 'Video' }), ui.el('b', { text: 'Set the After Effects source folder' })]),
+      msg, err,
+      ui.el('div', { class: 'wn-foot' }, [cancel, pick]),
+    ]);
+    askVeil = ui.el('div', { class: 'wn-veil', hidden: true }, [sheet]);
+    document.body.append(askVeil);
+    const hide = () => { askVeil.hidden = true; };
+    cancel.addEventListener('click', hide);
+    askVeil.addEventListener('pointerdown', (e) => { if (e.target === askVeil) hide(); });
+    pick.addEventListener('click', async () => {
+      err.hidden = true;
+      try {
+        const s = await ctx.invoke('templates_pick');
+        if (!s) return;
+        await ctx.readStatus();
+        if (S.access.video) { hide(); setMode('video'); }
+      } catch (e) { err.textContent = String(e.message || e); err.hidden = false; }
+    });
+    askVeil.err = err;
+  }
+  askVeil.err.hidden = true;
+  askVeil.hidden = false;
+}
+ctx.askTemplates = askTemplates;
 
 export function buildModeSwitch() {
   const items = [{ value: 'picture', label: 'Picture' }, { value: 'video', label: 'Video' }, { value: 'thumbnail', label: 'Thumbnail' }];
   ui.seg($('mode'), items, { get: () => S.mode, set: (v) => setMode(v) });
   ui.onRefresh(() => {
     const b = document.querySelector('#mode button[data-v=video]');
-    if (b) { b.hidden = !S.access.video; b.title = S.access.video ? '' : lockedText(); }
+    if (b) { b.hidden = false; b.classList.toggle('locked', !S.access.video); b.title = S.access.video ? '' : lockedText(); }
   });
 }
 

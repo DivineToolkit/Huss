@@ -220,7 +220,6 @@ function buildRecent() {
 
 function buildSkinMenu() {
   const menu = $('skin-menu');
-  const light = document.documentElement.dataset.theme === 'light';
   const row = (text, side, run, title) => {
     const b = ui.el('button', { type: 'button', title: title || null }, [ui.el('span', { text }), side ? ui.el('small', { text: side }) : null]);
     b.addEventListener('click', (e) => { e.stopPropagation(); menu.classList.remove('open'); run(); });
@@ -231,12 +230,6 @@ function buildSkinMenu() {
     menu.append(ui.el('hr'), ui.el('div', { class: 'mh', text: 'Recent' }));
     for (const r of recent) menu.append(row(skinTitle(r), '', () => openSkin(r), r));
   }
-  menu.append(ui.el('hr'), row(light ? 'Dark theme' : 'Light theme', '', () => applyTheme(light ? 'dark' : 'light')));
-}
-export function applyTheme(theme) {
-  document.documentElement.dataset.theme = theme;
-  setKey('theme', theme);
-  buildSkinMenu();
 }
 $('btn-skin').addEventListener('click', (e) => { e.stopPropagation(); $('skin-menu').classList.toggle('open'); });
 document.addEventListener('click', () => $('skin-menu').classList.remove('open'));

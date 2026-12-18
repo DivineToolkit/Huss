@@ -239,6 +239,7 @@ fn main() {
             aftereffects::ae_open,
             aftereffects::ae_show,
             aftereffects::ae_save_thumbnail,
+            aftereffects::templates_pick,
             updater::update_get,
             updater::update_install,
             league::list_animations,
