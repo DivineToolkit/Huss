@@ -28,9 +28,8 @@ fn make_scene(name: &str, near: Option<[f32; 2]>, compressed: bool, detail: &str
         let _ = app.emit("huss://map-progress", m.to_string());
     };
     let t = std::time::Instant::now();
-    let (scene, baked) = huss_deadlock::map_scene::load(name, near, compressed, detail, &progress).map_err(|e| format!("The map could not be loaded: {e}"))?;
-    let bytes = huss_core::scene::pack_scene(&scene);
-    drop(scene);
+    // the converted scene is kept in the map's cache folder: only the first load converts it
+    let (bytes, baked) = huss_deadlock::map_scene::load_packed(name, near, compressed, detail, &progress).map_err(|e| format!("The map could not be loaded: {e}"))?;
     let light = baked.map(|b| huss_core::baked::pack_baked(&b)).unwrap_or_default();
     eprintln!("deadlock map {name}: scene {:.1} MB, light {:.1} MB in {:.1?}", bytes.len() as f64 / 1e6, light.len() as f64 / 1e6, t.elapsed());
     *LIGHT.lock().unwrap() = Some(Kept { key: light_key(name, near, detail), bytes: light });

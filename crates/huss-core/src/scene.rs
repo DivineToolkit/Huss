@@ -67,6 +67,28 @@ pub struct SceneMaterial {
     pub orm: Option<u32>,
     /// Self illumination: mask texture (R), tint, scale and how much the albedo colours it (bakedlight.js glowOf).
     pub glow: Option<Glow>,
+    /// One of Valve's layered world surfaces, drawn in full (gamesurfaces.js; format version 3).
+    pub surface: Option<Surface>,
+}
+
+/// Texture slot value of a [`Surface`] without a picture: plain white.
+pub const SURFACE_WHITE: i32 = -1;
+/// Texture slot value of a [`Surface`] without a picture: black (masks).
+pub const SURFACE_BLACK: i32 = -2;
+/// How many vec4 parameters a [`Surface`] carries (the engine's `Surf` uniform block).
+pub const SURFACE_PARAMS: usize = 64;
+
+/// A layered surface (environment_blend / _layer / _simple / _parallax_layered): which program, its texture slots and
+/// its parameters. The slot and parameter layouts are shared with the engine (env/surface.rs).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Surface {
+    /// 0 blend or layer, 1 simple, 2 parallax.
+    pub kind: u8,
+    /// bit 0 layer 2, bit 1 layer 3, bit 2 UV overlay, bit 3 world overlay.
+    pub flags: u32,
+    /// Scene texture per slot, or SURFACE_WHITE / SURFACE_BLACK.
+    pub textures: [i32; 12],
+    pub params: Vec<[f32; 4]>,
 }
 
 /// How a [`SceneMaterial`] is drawn.
@@ -113,6 +135,11 @@ pub struct SceneMesh {
     pub bounds_max: [f32; 3],
     /// Lightmap coordinates (Deadlock: the last extra UV set inside the atlas); empty when the mesh has none.
     pub uvs2: Vec<[f32; 2]>,
+    /// The layered surfaces' streams (format version 3; empty when the mesh has none): the second UV set
+    /// (TEXCOORD_1), the blend paint (_TEXCOORD_4) and tangents (xyz, w handedness).
+    pub uv1: Vec<[f32; 2]>,
+    pub blend: Vec<[f32; 4]>,
+    pub tangents: Vec<[f32; 4]>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -133,11 +160,18 @@ pub struct Scene {
     pub typical_y: f32,
     /// Which visibility layer of the map file was loaded (League: bit 0-7).
     pub layer: u8,
+    /// What the game spawns on the map (pickups) and the effects it plays, as JSON (format version 3):
+    /// `{ effects: { <vpcf path>: def }, sprites: { <vtex ref or ref#seq>: texture }, models: { <ref>: prop mesh },
+    /// spawners: [{ origin, angles }], mapEffects: [{ effect, origin, angles }], base: prop mesh }`. Empty when none.
+    pub props: String,
+    /// The models those use, in the map file's axes (metres), not part of the map's ground.
+    pub prop_meshes: Vec<SceneMesh>,
 }
 
 const MAGIC: &[u8; 4] = b"HUSC";
-/// 2 adds a trailer with the game material fields and lightmap UVs (version 1 data still reads).
-const VERSION: u32 = 2;
+/// 2 adds a trailer with the game material fields and lightmap UVs, 3 the layered surfaces and the props
+/// (older data still reads).
+pub const VERSION: u32 = 3;
 
 fn put_u32(b: &mut Vec<u8>, v: u32) {
     b.extend_from_slice(&v.to_le_bytes());
@@ -198,20 +232,7 @@ pub fn pack_scene(s: &Scene) -> Vec<u8> {
     }
     put_u32(&mut b, s.meshes.len() as u32);
     for m in &s.meshes {
-        put_pod(&mut b, &m.positions);
-        put_pod(&mut b, &m.normals);
-        put_pod(&mut b, &m.uvs);
-        put_pod(&mut b, &m.colors);
-        put_pod(&mut b, &m.indices);
-        put_u32(&mut b, m.submeshes.len() as u32);
-        for sm in &m.submeshes {
-            put_u32(&mut b, sm.material);
-            put_u32(&mut b, sm.start);
-            put_u32(&mut b, sm.count);
-        }
-        for v in m.bounds_min.iter().chain(&m.bounds_max) {
-            put_f32(&mut b, *v);
-        }
+        put_mesh(&mut b, m);
     }
     // version 2 trailer: per material { u8 shading, f32x4 color, u8 vertex_colors, f32 roughness, f32 metalness,
     // i32 orm, u8 has_glow, [i32 texture, f32x3 tint, f32 scale, f32 albedo] }, per mesh { [f32;2] uvs2 }
@@ -240,7 +261,51 @@ pub fn pack_scene(s: &Scene) -> Vec<u8> {
     for m in &s.meshes {
         put_pod(&mut b, &m.uvs2);
     }
+    // version 3 trailer: per material { u8 has_surface, [u8 kind, u32 flags, i32 x12 textures, [f32;4] params] },
+    // per mesh { uv1, blend, tangents }, str props, u32 prop meshes x mesh
+    for m in &s.materials {
+        match &m.surface {
+            None => b.push(0),
+            Some(sf) => {
+                b.push(1);
+                b.push(sf.kind);
+                put_u32(&mut b, sf.flags);
+                for t in sf.textures {
+                    b.extend_from_slice(&t.to_le_bytes());
+                }
+                put_pod(&mut b, &sf.params);
+            }
+        }
+    }
+    for m in &s.meshes {
+        put_pod(&mut b, &m.uv1);
+        put_pod(&mut b, &m.blend);
+        put_pod(&mut b, &m.tangents);
+    }
+    put_str(&mut b, &s.props);
+    put_u32(&mut b, s.prop_meshes.len() as u32);
+    for m in &s.prop_meshes {
+        put_mesh(&mut b, m);
+        put_pod(&mut b, &m.uvs2);
+    }
     b
+}
+
+fn put_mesh(b: &mut Vec<u8>, m: &SceneMesh) {
+    put_pod(b, &m.positions);
+    put_pod(b, &m.normals);
+    put_pod(b, &m.uvs);
+    put_pod(b, &m.colors);
+    put_pod(b, &m.indices);
+    put_u32(b, m.submeshes.len() as u32);
+    for sm in &m.submeshes {
+        put_u32(b, sm.material);
+        put_u32(b, sm.start);
+        put_u32(b, sm.count);
+    }
+    for v in m.bounds_min.iter().chain(&m.bounds_max) {
+        put_f32(b, *v);
+    }
 }
 
 struct R<'a> {
@@ -270,6 +335,15 @@ impl<'a> R<'a> {
         let n = self.u32()? as usize;
         Ok(String::from_utf8_lossy(self.take(n)?).into_owned())
     }
+    fn mesh(&mut self) -> Result<SceneMesh, String> {
+        let mut m = SceneMesh { positions: self.pod()?, normals: self.pod()?, uvs: self.pod()?, colors: self.pod()?, indices: self.pod()?, ..Default::default() };
+        for _ in 0..self.u32()? {
+            m.submeshes.push(SceneSubmesh { material: self.u32()?, start: self.u32()?, count: self.u32()? });
+        }
+        m.bounds_min = self.f3()?;
+        m.bounds_max = self.f3()?;
+        Ok(m)
+    }
     fn pod<T: bytemuck::Pod>(&mut self) -> Result<Vec<T>, String> {
         let n = self.u32()? as usize;
         let bytes = self.take(n.checked_mul(std::mem::size_of::<T>()).ok_or("bad length")?)?;
@@ -283,7 +357,7 @@ pub fn unpack_scene(b: &[u8]) -> Result<Scene, String> {
         return Err("not Huss scene data".into());
     }
     let v = r.u32()?;
-    if v != 1 && v != VERSION {
+    if !(1..=VERSION).contains(&v) {
         return Err(format!("scene data version {v}, expected {VERSION}"));
     }
     let mut s = Scene { id: r.str()?, name: r.str()?, game: r.str()?, ..Default::default() };
@@ -328,13 +402,7 @@ pub fn unpack_scene(b: &[u8]) -> Result<Scene, String> {
         });
     }
     for _ in 0..r.u32()? {
-        let mut m = SceneMesh { positions: r.pod()?, normals: r.pod()?, uvs: r.pod()?, colors: r.pod()?, indices: r.pod()?, ..Default::default() };
-        for _ in 0..r.u32()? {
-            m.submeshes.push(SceneSubmesh { material: r.u32()?, start: r.u32()?, count: r.u32()? });
-        }
-        m.bounds_min = r.f3()?;
-        m.bounds_max = r.f3()?;
-        s.meshes.push(m);
+        s.meshes.push(r.mesh()?);
     }
     if v >= 2 {
         for m in &mut s.materials {
@@ -355,6 +423,30 @@ pub fn unpack_scene(b: &[u8]) -> Result<Scene, String> {
         }
         for m in &mut s.meshes {
             m.uvs2 = r.pod()?;
+        }
+    }
+    if v >= 3 {
+        for m in &mut s.materials {
+            if r.u8()? != 0 {
+                let kind = r.u8()?;
+                let flags = r.u32()?;
+                let mut textures = [0i32; 12];
+                for t in &mut textures {
+                    *t = i32::from_le_bytes(r.take(4)?.try_into().unwrap());
+                }
+                m.surface = Some(Surface { kind, flags, textures, params: r.pod()? });
+            }
+        }
+        for m in &mut s.meshes {
+            m.uv1 = r.pod()?;
+            m.blend = r.pod()?;
+            m.tangents = r.pod()?;
+        }
+        s.props = r.str()?;
+        for _ in 0..r.u32()? {
+            let mut m = r.mesh()?;
+            m.uvs2 = r.pod()?;
+            s.prop_meshes.push(m);
         }
     }
     Ok(s)
@@ -395,5 +487,33 @@ mod tests {
         assert_eq!(back.textures[0].levels[0].data, vec![7; 8]);
         assert_eq!(back.layer, 2);
         assert_eq!(back.view, [1.0, 2.0, 3.0]);
+    }
+
+    #[test]
+    fn surfaces_and_props_round_trip() {
+        let mesh = SceneMesh {
+            positions: vec![[0.0; 3]; 3],
+            indices: vec![0, 1, 2],
+            submeshes: vec![SceneSubmesh { material: 0, start: 0, count: 3 }],
+            uv1: vec![[0.5; 2]; 3],
+            blend: vec![[0.25; 4]; 3],
+            tangents: vec![[1.0, 0.0, 0.0, -1.0]; 3],
+            ..Default::default()
+        };
+        let sf = Surface { kind: 2, flags: 5, textures: [3; 12], params: vec![[1.0, 2.0, 3.0, 4.0]; SURFACE_PARAMS] };
+        let s = Scene {
+            meshes: vec![mesh.clone()],
+            materials: vec![SceneMaterial { surface: Some(sf.clone()), ..Default::default() }],
+            props: "{\"a\":1}".into(),
+            prop_meshes: vec![mesh],
+            ..Default::default()
+        };
+        let back = unpack_scene(&pack_scene(&s)).unwrap();
+        assert_eq!(back.materials[0].surface.as_ref(), Some(&sf));
+        assert_eq!(back.meshes[0].tangents[0], [1.0, 0.0, 0.0, -1.0]);
+        assert_eq!(back.meshes[0].blend.len(), 3);
+        assert_eq!(back.props, s.props);
+        assert_eq!(back.prop_meshes[0].uv1.len(), 0);
+        assert_eq!(back.prop_meshes[0].indices, vec![0, 1, 2]);
     }
 }
