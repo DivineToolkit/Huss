@@ -55,6 +55,39 @@ pub struct SceneMaterial {
     /// Walkable-looking surface (ground, terrain, floor, lane, road, path, river, bridge, platform):
     /// where the character can stand.
     pub ground: bool,
+    /// How the surface is drawn (format version 2; League maps are all `Painted`).
+    pub shading: Shading,
+    /// Base colour factor (linear RGBA), multiplied with the texture (Deadlock glTF baseColorFactor).
+    pub color: [f32; 4],
+    /// The mesh's vertex colours (sRGB) tint the surface.
+    pub vertex_colors: bool,
+    /// Roughness / metalness factors and an ORM texture (G roughness, B metalness) for reflections.
+    pub roughness: f32,
+    pub metalness: f32,
+    pub orm: Option<u32>,
+    /// Self illumination: mask texture (R), tint, scale and how much the albedo colours it (bakedlight.js glowOf).
+    pub glow: Option<Glow>,
+}
+
+/// How a [`SceneMaterial`] is drawn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[repr(u8)]
+pub enum Shading {
+    /// As painted, graded by the mood (League MAP_FRAG).
+    #[default]
+    Painted = 0,
+    /// A Deadlock surface: the game's baked light where the map has it, else the mood's sun and sky.
+    Game = 1,
+    /// See-through refracting glass (cosmic_veil): clear, a little darkened.
+    Veil = 2,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Glow {
+    pub texture: Option<u32>,
+    pub tint: [f32; 3],
+    pub scale: f32,
+    pub albedo: f32,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -78,6 +111,8 @@ pub struct SceneMesh {
     pub submeshes: Vec<SceneSubmesh>,
     pub bounds_min: [f32; 3],
     pub bounds_max: [f32; 3],
+    /// Lightmap coordinates (Deadlock: the last extra UV set inside the atlas); empty when the mesh has none.
+    pub uvs2: Vec<[f32; 2]>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -101,7 +136,8 @@ pub struct Scene {
 }
 
 const MAGIC: &[u8; 4] = b"HUSC";
-const VERSION: u32 = 1;
+/// 2 adds a trailer with the game material fields and lightmap UVs (version 1 data still reads).
+const VERSION: u32 = 2;
 
 fn put_u32(b: &mut Vec<u8>, v: u32) {
     b.extend_from_slice(&v.to_le_bytes());
@@ -177,6 +213,33 @@ pub fn pack_scene(s: &Scene) -> Vec<u8> {
             put_f32(&mut b, *v);
         }
     }
+    // version 2 trailer: per material { u8 shading, f32x4 color, u8 vertex_colors, f32 roughness, f32 metalness,
+    // i32 orm, u8 has_glow, [i32 texture, f32x3 tint, f32 scale, f32 albedo] }, per mesh { [f32;2] uvs2 }
+    for m in &s.materials {
+        b.push(m.shading as u8);
+        for v in m.color {
+            put_f32(&mut b, v);
+        }
+        b.push(m.vertex_colors as u8);
+        put_f32(&mut b, m.roughness);
+        put_f32(&mut b, m.metalness);
+        b.extend_from_slice(&m.orm.map_or(-1i32, |t| t as i32).to_le_bytes());
+        match &m.glow {
+            Some(g) => {
+                b.push(1);
+                b.extend_from_slice(&g.texture.map_or(-1i32, |t| t as i32).to_le_bytes());
+                for v in g.tint {
+                    put_f32(&mut b, v);
+                }
+                put_f32(&mut b, g.scale);
+                put_f32(&mut b, g.albedo);
+            }
+            None => b.push(0),
+        }
+    }
+    for m in &s.meshes {
+        put_pod(&mut b, &m.uvs2);
+    }
     b
 }
 
@@ -220,7 +283,7 @@ pub fn unpack_scene(b: &[u8]) -> Result<Scene, String> {
         return Err("not Huss scene data".into());
     }
     let v = r.u32()?;
-    if v != VERSION {
+    if v != 1 && v != VERSION {
         return Err(format!("scene data version {v}, expected {VERSION}"));
     }
     let mut s = Scene { id: r.str()?, name: r.str()?, game: r.str()?, ..Default::default() };
@@ -258,6 +321,10 @@ pub fn unpack_scene(b: &[u8]) -> Result<Scene, String> {
             cutoff: r.f32()?,
             double_sided: r.u8()? != 0,
             ground: r.u8()? != 0,
+            color: [1.0; 4],
+            roughness: 1.0,
+            metalness: 0.0,
+            ..Default::default()
         });
     }
     for _ in 0..r.u32()? {
@@ -268,6 +335,27 @@ pub fn unpack_scene(b: &[u8]) -> Result<Scene, String> {
         m.bounds_min = r.f3()?;
         m.bounds_max = r.f3()?;
         s.meshes.push(m);
+    }
+    if v >= 2 {
+        for m in &mut s.materials {
+            m.shading = match r.u8()? {
+                1 => Shading::Game,
+                2 => Shading::Veil,
+                _ => Shading::Painted,
+            };
+            m.color = [r.f32()?, r.f32()?, r.f32()?, r.f32()?];
+            m.vertex_colors = r.u8()? != 0;
+            m.roughness = r.f32()?;
+            m.metalness = r.f32()?;
+            m.orm = u32::try_from(i32::from_le_bytes(r.take(4)?.try_into().unwrap())).ok();
+            if r.u8()? != 0 {
+                let texture = u32::try_from(i32::from_le_bytes(r.take(4)?.try_into().unwrap())).ok();
+                m.glow = Some(Glow { texture, tint: r.f3()?, scale: r.f32()?, albedo: r.f32()? });
+            }
+        }
+        for m in &mut s.meshes {
+            m.uvs2 = r.pod()?;
+        }
     }
     Ok(s)
 }
@@ -291,7 +379,7 @@ mod tests {
                 bounds_max: [1.0, 2.0, 3.0],
                 ..Default::default()
             }],
-            materials: vec![SceneMaterial { name: "Grass".into(), texture: Some(0), alpha: Alpha::Cutout, cutoff: 0.35, double_sided: true, ground: true }],
+            materials: vec![SceneMaterial { name: "Grass".into(), texture: Some(0), alpha: Alpha::Cutout, cutoff: 0.35, double_sided: true, ground: true, ..Default::default() }],
             textures: vec![SceneTexture { format: TexFormat::Bc1, has_alpha: false, levels: vec![TexLevel { width: 4, height: 4, data: vec![7; 8] }] }],
             view: [1.0, 2.0, 3.0],
             typical_y: 5.0,
