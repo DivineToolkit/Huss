@@ -52,11 +52,26 @@ pub struct LayerEdit {
     pub outline: Option<PicOutline>,
     #[serde(rename = "noMask", skip_serializing_if = "Option::is_none")]
     pub no_mask: Option<bool>,
+    /// Another font for the words: a PostScript or full font name (any installed font, as `thumb_fonts` lists).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub font: Option<String>,
+    /// The letters filled with a gradient of the user's own colours (drawn over the style's fill, never recoloured
+    /// by the accent).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gradient: Option<FreeGradient>,
     /// Width the words are fitted into (set from `__text` when drawing).
     #[serde(rename = "fitW", skip_serializing_if = "Option::is_none")]
     pub fit_w: Option<f64>,
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct FreeGradient {
+    /// "#rrggbb" stops, spread evenly (two or more).
+    pub colors: Vec<String>,
+    /// Degrees, as Photoshop: 90 runs bottom to top.
+    pub angle: Option<f64>,
+}
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct PicShadow {

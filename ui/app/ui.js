@@ -2,8 +2,16 @@
 // an object key and is redrawn by refreshAll(), so changing settings anywhere keeps the panels right.
 
 const refreshers = new Set();
-export const onRefresh = (fn) => { refreshers.add(fn); return fn; };
+let into = refreshers;
+export const onRefresh = (fn) => { into.add(fn); return fn; };
 export function refreshAll() { for (const f of refreshers) { try { f(); } catch (e) { console.error(e); } } }
+/** Builds controls whose refreshers go into `set` instead of the app's list: for a panel that is rebuilt often
+ *  (the thumbnail editor's), so the old controls are let go with it. Refresh them with set.forEach(f => f()). */
+export function collect(set, build) {
+  const was = into;
+  into = set;
+  try { return build(); } finally { into = was; }
+}
 
 export function el(tag, attrs = {}, children = []) {
   const e = document.createElement(tag);

@@ -256,6 +256,7 @@ fn main() {
             thumb::thumb_set_image,
             thumb::thumb_render,
             thumb::thumb_layer_bounds,
+            thumb::thumb_fonts,
             thumb::thumb_pick,
             thumb::thumb_previews,
             thumb::thumb_accent_swatches,

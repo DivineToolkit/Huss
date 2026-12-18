@@ -95,6 +95,15 @@ pub struct TemplateInfo {
     catalog: Value,
 }
 
+/// Every installed font by its full name, for the editor's font list (read once, then kept).
+#[tauri::command]
+pub async fn thumb_fonts(app: tauri::AppHandle) -> Result<Vec<String>, String> {
+    let st = app.state::<ThumbState>();
+    let paths = Paths::from_env(app_templates(&app));
+    let fonts = st.fonts.lock().unwrap().get_or_insert_with(|| FontBook::new(paths.fonts())).clone();
+    tauri::async_runtime::spawn_blocking(move || fonts.installed()).await.map_err(|e| e.to_string())
+}
+
 /// The game's template (league | deadlock): its model and what the editor needs to know about it.
 #[tauri::command]
 pub async fn thumb_template(game: String, app: tauri::AppHandle) -> Result<TemplateInfo, String> {
@@ -182,17 +191,38 @@ pub async fn thumb_render(request: Request<'_>, app: tauri::AppHandle) -> Result
     let edits = Edits::from_json(args.get("edits").unwrap_or(&Value::Null));
     let accent = args.get("accent").and_then(|v| v.as_str()).map(String::from);
     let raw = args.get("encoding").and_then(|v| v.as_str()) == Some("rgba");
+    // "half": true with rgba: 960x540, for the editor's view while something is being dragged (a quarter of the
+    // bytes to send; the full picture follows once it settles)
+    let half = raw && args.get("half").and_then(|v| v.as_bool()) == Some(true);
     tauri::async_runtime::spawn_blocking(move || {
         with_session(&app, &game, |s| {
             if let Some(c) = &character {
                 s.set_character(Some(c));
             }
             let img = s.render(&edits, accent.as_deref());
-            Ok(Response::new(if raw { img.data } else { img.to_png() }))
+            Ok(Response::new(if half { half_size(&img) } else if raw { img.data } else { img.to_png() }))
         })
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+/// Half the width and height, each pixel the average of four (straight alpha: fine for a preview).
+fn half_size(img: &Rgba) -> Vec<u8> {
+    let (w, h) = (img.width as usize / 2, img.height as usize / 2);
+    let (src, sw) = (&img.data, img.width as usize * 4);
+    let mut out = vec![0u8; w * h * 4];
+    for y in 0..h {
+        let (r0, r1) = (&src[2 * y * sw..], &src[(2 * y + 1) * sw..]);
+        for x in 0..w {
+            let i = x * 8;
+            for c in 0..4 {
+                let v = r0[i + c] as u32 + r0[i + 4 + c] as u32 + r1[i + c] as u32 + r1[i + 4 + c] as u32;
+                out[(y * w + x) * 4 + c] = ((v + 2) / 4) as u8;
+            }
+        }
+    }
+    out
 }
 
 /// Every layer the editor shows, with its box on the picture (click-to-select, the outline of the picked one)

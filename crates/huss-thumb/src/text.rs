@@ -191,6 +191,19 @@ pub fn draw_text(t: &TextLayer, e: &LayerEdit, font: &FontData, shift: &Shift) -
         draw(&mut g, &shape, 0, 0, BlendMode::DestinationIn, 1.0);
         put(&mut body, &g, go.blend.as_deref(), go.opacity);
     }
+    // the user's own gradient: over the fill and the style's overlays, under the inner glows and shadows
+    if let Some(fg) = e.gradient.as_ref().filter(|g| !g.colors.is_empty()) {
+        let ang = fg.angle.unwrap_or(90.0).to_radians();
+        let (ux, uy) = (ang.cos(), -ang.sin());
+        let half = (ux.abs() * gb.w + uy.abs() * gb.h) / 2.0;
+        let (cx, cy) = (gb.x + gb.w / 2.0, gb.y + gb.h / 2.0);
+        let n = (fg.colors.len() - 1).max(1) as f64;
+        let stops: Vec<(f64, [f64; 3])> = fg.colors.iter().enumerate().map(|(i, c)| (i as f64 / n, hex_to_rgb(c))).collect();
+        let mut g = canvas(rw, rh);
+        fill_gradient(&mut g, (cx - ux * half, cy - uy * half), (cx + ux * half, cy + uy * half), &stops);
+        draw(&mut g, &shape, 0, 0, BlendMode::DestinationIn, 1.0);
+        draw(&mut body, &g, 0, 0, BlendMode::SourceOver, 1.0);
+    }
     // inside the edges: inner glows (from the edge) and inner shadows
     let inv = if fx.inner_glow.is_some() || fx.inner_shadow.is_some() { Some(inverted(&shape)) } else { None };
     for ig in fx.inner_glow.iter().flatten() {

@@ -24,47 +24,21 @@
 // Returns { close(), rerender(), undo(), redo(), exportPng(), saveToFootages(), select(id), get edits, get accent,
 // get ready (a promise) }.
 
+import { icon } from '../app/icons.js';
+import * as ui from '../app/ui.js';
+
 const FRAME_W = 1920, FRAME_H = 1080;
 const PLACED = (kind) => !['group', 'hue', 'levels', 'curves', 'balance', 'adjust-unsupported', 'dark'].includes(kind);
 const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
 const rgbToHex = (c) => '#' + (c || [255, 255, 255]).slice(0, 3).map((v) => Math.round(clamp(v, 0, 255)).toString(16).padStart(2, '0')).join('');
 
-/* ---------- Lucide icons ---------- */
-const ICONS = {
-  eye: '<path d="M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0"/><circle cx="12" cy="12" r="3"/>',
-  'eye-off': '<path d="M10.733 5.076a10.744 10.744 0 0 1 11.205 6.575 1 1 0 0 1 0 .696 10.747 10.747 0 0 1-1.444 2.49"/><path d="M14.084 14.158a3 3 0 0 1-4.242-4.242"/><path d="M17.479 17.499a10.75 10.75 0 0 1-15.417-5.151 1 1 0 0 1 0-.696 10.75 10.75 0 0 1 4.446-5.143"/><path d="m2 2 20 20"/>',
-  undo: '<path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 5.5 5.5a5.5 5.5 0 0 1-5.5 5.5H11"/>',
-  redo: '<path d="m15 14 5-5-5-5"/><path d="M20 9H9.5A5.5 5.5 0 0 0 4 14.5A5.5 5.5 0 0 0 9.5 20H13"/>',
-  reset: '<path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/>',
-  trash: '<path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/><line x1="10" x2="10" y1="11" y2="17"/><line x1="14" x2="14" y1="11" y2="17"/>',
-  download: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" x2="12" y1="15" y2="3"/>',
-  save: '<path d="M15.2 3a2 2 0 0 1 1.4.6l3.8 3.8a2 2 0 0 1 .6 1.4V19a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z"/><path d="M17 21v-7a1 1 0 0 0-1-1H8a1 1 0 0 0-1 1v7"/><path d="M7 3v4a1 1 0 0 0 1 1h7"/>',
-  plus: '<path d="M5 12h14"/><path d="M12 5v14"/>',
-  refresh: '<path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/>',
-  image: '<rect width="18" height="18" x="3" y="3" rx="2" ry="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"/>',
-  sliders: '<line x1="21" x2="14" y1="4" y2="4"/><line x1="10" x2="3" y1="4" y2="4"/><line x1="21" x2="12" y1="12" y2="12"/><line x1="8" x2="3" y1="12" y2="12"/><line x1="21" x2="16" y1="20" y2="20"/><line x1="12" x2="3" y1="20" y2="20"/><line x1="14" x2="14" y1="2" y2="6"/><line x1="8" x2="8" y1="10" y2="14"/><line x1="16" x2="16" y1="18" y2="22"/>',
-  chevron: '<path d="m9 18 6-6-6-6"/>',
-  type: '<polyline points="4 7 4 4 20 4 20 7"/><line x1="9" x2="15" y1="20" y2="20"/><line x1="12" x2="12" y1="4" y2="20"/>',
-  tag: '<path d="M12.586 2.586A2 2 0 0 0 11.172 2H4a2 2 0 0 0-2 2v7.172a2 2 0 0 0 .586 1.414l8.704 8.704a2.426 2.426 0 0 0 3.42 0l6.58-6.58a2.426 2.426 0 0 0 0-3.42z"/><circle cx="7.5" cy="7.5" r=".5" fill="currentColor"/>',
-  user: '<circle cx="12" cy="8" r="5"/><path d="M20 21a8 8 0 0 0-16 0"/>',
-  arrow: '<path d="M7 7h10v10"/><path d="M7 17 17 7"/>',
-  circle: '<circle cx="12" cy="12" r="10"/>',
-  folder: '<path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/>',
-  map: '<path d="M14.106 5.553a2 2 0 0 0 1.788 0l3.659-1.83A1 1 0 0 1 21 4.619v12.764a1 1 0 0 1-.553.894l-4.553 2.277a2 2 0 0 1-1.788 0l-4.212-2.106a2 2 0 0 0-1.788 0l-3.659 1.83A1 1 0 0 1 3 19.381V6.618a1 1 0 0 1 .553-.894l4.553-2.277a2 2 0 0 1 1.788 0z"/><path d="M15 5.764v15"/><path d="M9 3.236v15"/>',
-  shape: '<path d="M12 3c5 0 9 4 9 9s-4 9-9 9-9-4-9-9 4-9 9-9z" stroke-dasharray="3 3"/>',
-};
+/* ---------- icons: the app's Hugeicons (ui/app/icons.js) ---------- */
+const ALIAS = { chevron: 'chevron-right', reset: 'rotate-ccw', download: 'image-down', save: 'folder', undo: 'undo-2', redo: 'redo-2', map: 'scene' };
 const ADD_ICON = { text: 'type', badge: 'tag', icon: 'user', arrow: 'arrow', circle: 'circle' };
 
 function svg(name) {
-  const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-  s.setAttribute('viewBox', '0 0 24 24');
-  s.setAttribute('fill', 'none');
-  s.setAttribute('stroke', 'currentColor');
-  s.setAttribute('stroke-width', '2');
-  s.setAttribute('stroke-linecap', 'round');
-  s.setAttribute('stroke-linejoin', 'round');
-  s.setAttribute('class', 'hi');
-  s.innerHTML = ICONS[name] || '';
+  const s = icon(ALIAS[name] || name, 16) || document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  s.classList.add('hi');
   return s;
 }
 function el(tag, attrs = {}, kids = []) {
@@ -105,10 +79,11 @@ export async function openThumbnailEditor(host, opts = {}) {
   /* ---------- the frame of the editor ---------- */
   const docked = !!(opts.panes?.left && opts.panes?.right);
   host.replaceChildren();
-  const list = el('div', { class: 'ht-scroll' });
-  const addBtn = button('Add', (e) => { e.stopPropagation(); toggleAddMenu(); }, { icon: 'plus', cls: 'quiet', title: 'Add text, a badge, the icon, an arrow or a circle' });
-  const left = el('aside', { class: 'ht-left' }, [el('div', { class: 'ht-head' }, [el('h2', { text: docked ? '' : 'Layers' }), addBtn]), list]);
+  const list = el('div', { class: 'ht-list' });
+  const addBtn = el('button', { type: 'button', class: 'ht-add', title: 'Add\nText, a badge, the icon, an arrow or a circle', onclick: (e) => { e.stopPropagation(); toggleAddMenu(); } }, [svg('plus'), 'Add']);
   const pic = el('canvas', { width: FRAME_W, height: FRAME_H });
+  const picHalf = el('canvas', { width: FRAME_W / 2, height: FRAME_H / 2 }); // the quick picture while dragging
+  let shown = pic;
   const view = el('canvas', { class: 'ht-view' });
   const overlay = el('canvas', { class: 'ht-overlay' });
   const busyBar = el('b');
@@ -116,42 +91,50 @@ export async function openThumbnailEditor(host, opts = {}) {
   const busyBox = el('div', { class: 'ht-busy', hidden: true }, [busyText, el('i', {}, [busyBar])]);
   const frame = el('div', { class: 'ht-frame' }, [view, overlay, busyBox]);
   const fit = el('div', { class: 'ht-fit' }, [frame]);
-  const undoBtn = iconBtn('undo', 'Undo (Ctrl Z)', () => undo(-1));
-  const redoBtn = iconBtn('redo', 'Redo (Ctrl Y)', () => undo(1));
-  const bar = el('div', { class: 'ht-bar' }, [
-    undoBtn, redoBtn,
-    iconBtn('reset', 'Start over: every layer as the template has it', () => resetAll()),
-    el('span', { class: 'sep' }),
-    button('Render character', () => rerender(), { icon: 'refresh', cls: 'quiet', title: 'Renders the character again with the pose, camera and look of the 3D view' }),
-    el('span', { class: 'grow' }),
-    button('Export PNG', () => exportPng(), { icon: 'download', title: 'Saves the thumbnail as a 1920x1080 PNG where you pick' }),
-    button('Save to Footages', () => saveToFootages(), { icon: 'save', cls: 'main', title: "Saves Thumbnail.png in the skin's Footages folder" }),
-  ]);
-  const tip = el('div', { class: 'ht-tip' }, [
-    el('span', { text: 'Click a title or the character to pick it' }), el('span', { text: 'Drag to move' }), el('span', { text: 'Scroll to resize' }),
-    el('span', {}, [el('kbd', { text: 'Ctrl Z' }), ' undo']),
-  ]);
-  const stage = el('section', { class: 'ht-stage' }, [bar, fit, tip]);
-  const props = el('div', { class: 'ht-scroll' });
-  const right = el('aside', { class: 'ht-right' }, [props]);
   const toasts = el('div', { class: 'ht-toasts' });
-  let root_, parts;
+  // undo, redo and export live in the app's own floating bar and export bar when docked; on its own the editor
+  // has a bar of its own for them
+  let undoBtn = null, redoBtn = null, props, root_, exportBar = null;
+  const parts = [];
   if (docked) {
-    // the app's own panels: list left, settings right, the picture where the 3D view was
-    root_ = el('div', { class: 'hthumb ht-app ht-part', tabindex: '-1' }, [stage, toasts]);
-    parts = [el('div', { class: 'hthumb ht-app ht-part' }, [left]), el('div', { class: 'hthumb ht-app ht-part' }, [right])];
-    opts.panes.left.append(parts[0]);
-    opts.panes.right.append(parts[1]);
+    // the app's panels: the layer list and its Add button left, the settings right, export under them, the
+    // picture where the 3D view was
+    root_ = el('div', { class: 'hthumb ht-app', tabindex: '-1' }, [el('section', { class: 'ht-stage' }, [fit]), toasts]);
+    const lh = opts.panes.left.querySelector(':scope > h2');
+    (lh || opts.panes.left).append(addBtn);
+    opts.panes.left.append(list);
+    parts.push(addBtn, list);
+    props = opts.panes.right;
+    if (opts.panes.bar) {
+      exportBar = opts.panes.bar;
+      exportBar.replaceChildren();
+      ui.buttons(exportBar, [{ label: 'Save to Footages', primary: true, icon: 'folder', onClick: () => saveToFootages(), title: "Save to Footages\nSaves Thumbnail.png in the skin's Footages folder (Ctrl E)" }]);
+      ui.buttons(exportBar, [
+        { label: 'Export PNG…', onClick: () => exportPng(), title: 'Export PNG\nSaves the thumbnail as a 1920 × 1080 PNG where you pick' },
+        { label: 'Render character', onClick: () => rerender(), title: 'Render character\nRenders the character again with the pose, camera and look of the 3D view' },
+      ]);
+    }
     host.append(root_);
   } else {
-    root_ = el('div', { class: 'hthumb', tabindex: '-1' }, [left, stage, right, toasts]);
-    parts = [];
+    undoBtn = iconBtn('undo', 'Undo (Ctrl Z)', () => undo(-1));
+    redoBtn = iconBtn('redo', 'Redo (Ctrl Y)', () => undo(1));
+    const bar = el('div', { class: 'ht-bar' }, [
+      undoBtn, redoBtn,
+      iconBtn('reset', 'Start over: every layer as the template has it', () => resetAll()),
+      el('span', { class: 'grow' }),
+      button('Export PNG', () => exportPng(), { icon: 'download' }),
+      button('Save to Footages', () => saveToFootages(), { icon: 'save', cls: 'main' }),
+    ]);
+    props = el('div', { class: 'pane ht-props' });
+    const left = el('aside', { class: 'ht-left' }, [el('h2', {}, [el('span', { text: 'Layers' }), addBtn]), list]);
+    root_ = el('div', { class: 'hthumb', tabindex: '-1' }, [left, el('section', { class: 'ht-stage' }, [bar, fit]), el('aside', { class: 'ht-right' }, [props]), toasts]);
     host.append(root_);
   }
-  const menuHost = docked ? parts[0] : root_;
+  const scroller = () => props.closest('.body') || props.parentElement || props;
   const vctx = view.getContext('2d');
   const octx = overlay.getContext('2d');
   const pctx = pic.getContext('2d');
+  const hctx = picHalf.getContext('2d');
 
   function toast(message, kind = '', action = null) {
     if (opts.toast) return opts.toast(message, kind, action);
@@ -183,7 +166,7 @@ export async function openThumbnailEditor(host, opts = {}) {
   }
   function paintView() {
     vctx.imageSmoothingQuality = 'high';
-    vctx.drawImage(pic, 0, 0, view.width, view.height);
+    vctx.drawImage(shown, 0, 0, view.width, view.height);
     paintOverlay();
   }
 
@@ -231,7 +214,9 @@ export async function openThumbnailEditor(host, opts = {}) {
   const saveSoon = () => { clearTimeout(saveTimer); saveTimer = setTimeout(save, 400); };
 
   /* ---------- drawing: Rust draws, the newest edits win ---------- */
-  let inflight = false, again = false, previewTimer = 0;
+  // While changes come quickly (a slider, a drag) Rust sends a half-size picture: a quarter of the bytes, which is
+  // most of the wait. The sharp one follows once things settle.
+  let inflight = false, again = false, previewTimer = 0, sharpTimer = 0, lastChange = 0, quick = false;
   async function render() {
     if (!T.tpl || T.closed) return;
     if (inflight) { again = true; return; }
@@ -240,9 +225,11 @@ export async function openThumbnailEditor(host, opts = {}) {
       do {
         again = false;
         const edits = T.edits, accent = T.accent;
-        const buf = await invoke('thumb_render', { game, edits, accent, encoding: 'rgba' });
+        const half = !!drag || quick;
+        const buf = await invoke('thumb_render', { game, edits, accent, encoding: 'rgba', half });
         if (T.closed) return;
-        pctx.putImageData(new ImageData(new Uint8ClampedArray(buf), FRAME_W, FRAME_H), 0, 0);
+        shown = half ? picHalf : pic;
+        (half ? hctx : pctx).putImageData(new ImageData(new Uint8ClampedArray(buf), shown.width, shown.height), 0, 0);
         T.layers = await invoke('thumb_layer_bounds', { game, edits });
         paintView();
         fillList();
@@ -250,6 +237,8 @@ export async function openThumbnailEditor(host, opts = {}) {
     } catch (err) {
       toast('The thumbnail could not be drawn: ' + (err?.message || err), 'error');
     } finally { inflight = false; }
+    clearTimeout(sharpTimer);
+    if (shown !== pic) sharpTimer = setTimeout(() => { if (drag) return; quick = false; render(); }, 220);
     clearTimeout(previewTimer);
     previewTimer = setTimeout(previews, drag ? 600 : 250);
   }
@@ -267,6 +256,9 @@ export async function openThumbnailEditor(host, opts = {}) {
   function changed({ picture = true, panel = false } = {}) {
     if (panel) fillProps();
     if (picture) {
+      const now = performance.now();
+      quick = now - lastChange < 200; // the second change in a row onwards
+      lastChange = now;
       if (!raf) raf = requestAnimationFrame(() => { raf = 0; render(); });
       saveSoon();
       scheduleStep();
@@ -306,7 +298,7 @@ export async function openThumbnailEditor(host, opts = {}) {
     hist.restoring = false;
     syncUndo();
   }
-  function syncUndo() { undoBtn.disabled = hist.at <= 0; redoBtn.disabled = hist.at >= hist.list.length - 1; }
+  function syncUndo() { if (undoBtn) { undoBtn.disabled = hist.at <= 0; redoBtn.disabled = hist.at >= hist.list.length - 1; } }
   function resetAll() {
     const keep = {};
     // the words stay (they are the skin's names), everything else goes back to the template
@@ -379,7 +371,7 @@ export async function openThumbnailEditor(host, opts = {}) {
     const h = handleAt(x, y);
     overlay.className = 'ht-overlay ' + (h ? (h[2] % 2 ? 'scale2' : 'scale') : T.selected ? 'move' : '');
   });
-  const stop = () => { if (drag) { drag = null; step(); fillProps(); } };
+  const stop = () => { if (drag) { drag = null; step(); refreshPanel(); if (shown !== pic) { quick = false; render(); } } };
   on(overlay, 'pointerup', stop);
   on(overlay, 'pointercancel', stop);
   on(overlay, 'wheel', (ev) => {
@@ -389,7 +381,7 @@ export async function openThumbnailEditor(host, opts = {}) {
     e.scale = Math.round(clamp((e.scale ?? 1) * Math.exp(-ev.deltaY * 0.0012), 0.1, 5) * 1000) / 1000;
     changed();
     clearTimeout(wheelPanel);
-    wheelPanel = setTimeout(() => fillProps(), 300);
+    wheelPanel = setTimeout(() => refreshPanel(), 300);
   }, { passive: false });
   let wheelPanel = 0;
 
@@ -498,9 +490,12 @@ export async function openThumbnailEditor(host, opts = {}) {
       if (!r.L) continue;
       const L = info(id) || r.L;
       r.nm.textContent = labelOf(L);
-      r.row.classList.toggle('off', !!L.hidden);
-      r.eye.replaceChildren(svg(L.hidden ? 'eye-off' : 'eye'));
-      r.eye.title = L.hidden ? 'Show' : 'Hide';
+      if (r.hid !== !!L.hidden) { // only when it changed: this runs after every redraw
+        r.hid = !!L.hidden;
+        r.row.classList.toggle('off', r.hid);
+        r.eye.replaceChildren(svg(r.hid ? 'eye-off' : 'eye'));
+        r.eye.title = r.hid ? 'Show' : 'Hide';
+      }
     }
   }
   function rowOf(L) {
@@ -537,13 +532,14 @@ export async function openThumbnailEditor(host, opts = {}) {
   function closeMenu() { menu?.remove(); menu = null; }
   function toggleAddMenu() {
     if (menu) { closeMenu(); return; }
+    // the app's dropdown look: a popover under the button, its right edge on the button's
     const adds = T.cat?.adds || {};
-    menu = el('div', { class: 'ht-menu' }, Object.entries(adds).map(([name, a]) =>
-      el('button', { type: 'button', onclick: () => { closeMenu(); add(name); } }, [svg(ADD_ICON[a.make.type] || 'plus'), a.label])));
-    const r = addBtn.getBoundingClientRect(), hr = menuHost.getBoundingClientRect();
-    menu.style.left = Math.max(0, r.right - hr.left - 220) + 'px';
-    menu.style.top = (r.bottom - hr.top + 4) + 'px';
-    menuHost.append(menu);
+    menu = el('div', { class: 'pop ht-addmenu', role: 'menu' }, Object.entries(adds).map(([name, a]) =>
+      el('div', { class: 'pop-option', role: 'menuitem', onclick: () => { closeMenu(); add(name); } }, [svg(ADD_ICON[a.make.type] || 'plus'), el('span', { class: 'pop-option-label', text: a.label })])));
+    document.body.append(menu);
+    const r = addBtn.getBoundingClientRect();
+    menu.style.left = Math.max(8, Math.min(r.left, innerWidth - menu.offsetWidth - 8)) + 'px';
+    menu.style.top = (r.bottom + 6) + 'px';
   }
   async function add(name) {
     const make = T.cat.adds[name]?.make;
@@ -562,106 +558,161 @@ export async function openThumbnailEditor(host, opts = {}) {
     changed({ panel: true });
   }
 
-  /* ---------- controls ---------- */
-  function group(host, title, action = null) {
-    const g = el('div', { class: 'ht-group' }, [el('h3', {}, [el('span', { text: title }), action])]);
-    host.append(g);
-    return g;
-  }
-  function prop(g, label, control, cls = '') {
-    const p = el('div', { class: 'ht-prop ' + cls }, [el('span', { text: label, title: label }), control]);
-    g.append(p);
-    return p;
-  }
-  /** A slider with a typed value. get() -> number, set(number). fmt: 'pct' | unit string. */
+  /* ---------- controls: the app's own boxes (ui/app/ui.js), bound to get / set ---------- */
+  // Their refreshers go into `live`, which is emptied with the panel, never into the app's list.
+  const live = new Set();
+  const refreshPanel = () => { for (const f of live) f(); };
+  const bind = (get, set) => ({ get v() { return get(); }, set v(x) { set(x); } });
+  const fmtOf = (fmt) => (fmt === 'pct' ? (v) => Math.round(v * 100) + '%' : (v) => (Math.round(v * 100) / 100) + (fmt || ''));
+  const group = (host, title) => ui.group(host, title);
+  /** fmt: 'pct' | a unit (' px', '°'). */
   function slider(g, label, get, set, { min, max, step: inc = 1, fmt = '', title } = {}) {
-    const range = el('input', { type: 'range', min, max, step: inc });
-    const val = el('input', { class: 'v', type: 'text', spellcheck: 'false' });
-    const pct = fmt === 'pct';
-    const show = (v) => {
-      range.value = v;
-      range.style.setProperty('--p', ((v - min) / (max - min)) * 100 + '%');
-      if (document.activeElement !== val) val.value = pct ? Math.round(v * 100) + '%' : (Math.round(v * 100) / 100) + (fmt || '');
-    };
-    show(get());
-    range.addEventListener('input', () => { const v = Number(range.value); set(v); show(v); changed(); });
-    range.addEventListener('change', () => step());
-    const typed = () => {
-      let v = parseFloat(val.value);
-      if (!Number.isFinite(v)) { show(get()); return; }
-      if (pct) v /= 100;
-      v = clamp(v, min, max);
-      set(v); show(v); changed();
-    };
-    val.addEventListener('keydown', (e) => { e.stopPropagation(); if (e.key === 'Enter') val.blur(); if (e.key === 'Escape') { show(get()); val.blur(); } });
-    val.addEventListener('blur', typed);
-    const p = prop(g, label, el('div', { class: 'ht-slide' }, [range, val]));
-    if (title) p.title = title;
-    return p;
+    return ui.slider(g, label, bind(get, set), 'v', { min, max, step: inc, format: fmtOf(fmt), title, onChange: () => changed() });
   }
-  function color(g, label, get, set) {
-    const pickr = el('input', { type: 'color' });
-    const sw = el('label', {}, [pickr]);
-    const hex = el('input', { class: 'ht-field', type: 'text', spellcheck: 'false', maxlength: 7 });
-    const show = (c) => { pickr.value = c; sw.style.background = c; if (document.activeElement !== hex) hex.value = c.toUpperCase(); };
-    show(get());
-    pickr.addEventListener('input', () => { set(pickr.value); show(pickr.value); changed(); });
-    pickr.addEventListener('change', () => step());
-    hex.addEventListener('keydown', (e) => { e.stopPropagation(); if (e.key === 'Enter') hex.blur(); });
-    hex.addEventListener('blur', () => {
-      const v = hex.value.trim().replace(/^#?/, '#');
-      if (/^#[0-9a-f]{6}$/i.test(v)) { set(v.toLowerCase()); show(v.toLowerCase()); changed(); } else show(get());
-    });
-    return prop(g, label, el('div', { class: 'ht-color' }, [sw, hex]));
-  }
-  function select_(g, label, options, get, set) {
-    const s = el('select', { class: 'ht-field' }, options.map(([v, l]) => el('option', { value: v, text: l })));
-    s.value = get() ?? options[0][0];
-    s.addEventListener('change', async () => { await set(s.value); changed(); });
-    return prop(g, label, s);
-  }
-  function toggle(g, label, get, set, title) {
-    const b = el('button', { class: 'ht-switch' + (get() ? ' on' : ''), type: 'button', role: 'switch', 'aria-checked': String(!!get()), 'aria-label': label });
-    b.addEventListener('click', () => { const v = !get(); set(v); b.classList.toggle('on', v); b.setAttribute('aria-checked', String(v)); changed(); });
-    const p = prop(g, label, b, 'sw');
-    if (title) p.title = title;
-    return p;
-  }
-  function seg(g, label, options, get, set) {
-    const box = el('div', { class: 'ht-seg' });
-    const paint = () => { for (const b of box.children) b.classList.toggle('on', b.dataset.v === String(get())); };
-    for (const [v, l] of options) box.append(el('button', { type: 'button', 'data-v': v, text: l, onclick: () => { set(v); paint(); changed({ panel: true }); } }));
-    paint();
-    return label ? prop(g, label, box) : (g.append(box), box);
-  }
+  const color = (g, label, get, set) => ui.color(g, label, bind(get, set), 'v', { onChange: () => changed() });
+  const select_ = (g, label, options, get, set) => ui.select(g, label, bind(() => get() ?? options[0]?.[0], set), 'v', options, { onChange: () => changed() });
+  /** picture: false for what only changes the view (the YouTube marks). */
+  const toggle = (g, label, get, set, title, { picture = true } = {}) => ui.toggle(g, label, bind(get, set), 'v', { title, onChange: () => changed({ picture }) });
+  /** A choice of one, edge to edge. */
+  const seg = (g, options, get, set) => ui.buttons(g, options.map(([v, l]) => ({ label: l, isOn: () => String(get()) === String(v), onClick: () => { set(v); changed(); refreshPanel(); } })), { seg: true });
   function words(g, label, get, set) {
-    const input = el('input', { class: 'ht-field', type: 'text', spellcheck: 'false' });
+    const input = el('input', { type: 'text', spellcheck: 'false', 'aria-label': label });
     input.value = get();
     input.addEventListener('input', () => { set(input.value); changed(); });
-    input.addEventListener('keydown', (e) => { e.stopPropagation(); if (e.key === 'Enter') input.blur(); });
-    g.append(el('label', { class: 'ht-words' }, [el('span', { text: label }), input]));
+    input.addEventListener('keydown', (e) => { e.stopPropagation(); if (e.key === 'Enter' || e.key === 'Escape') input.blur(); });
+    live.add(() => { if (document.activeElement !== input) input.value = get(); });
+    g.append(el('label', { class: 'ctl box text' }, [el('span', { class: 'lbl', text: label }), input]));
     return input;
   }
   const num = (v, d) => (Number.isFinite(v) ? v : d);
+  /** The pane's heading, an action on its right (as the app's "Adjust pose  Reset"). */
+  function head(title, action) {
+    props.append(el('h2', {}, [el('span', { text: title }), action ? el('button', { type: 'button', text: action.label, title: action.title || null, onclick: action.run }) : null]));
+  }
+
+  /* ---------- fonts: every installed one, searchable ---------- */
+  let fontList = null; // [full name] once read (the first read of a big font folder takes seconds)
+  const loadFonts = () => (fontList ||= invoke('thumb_fonts').then((l) => l.map((s) => s.trim()).filter((s) => /^[\p{L}\p{N}]/u.test(s))).catch(() => []));
+  /** A dropdown row for a font: get() the name or undefined (the default), set(name or undefined). */
+  function fontPick(g, get, set, { none = "Template's font", sample = () => 'Aa' } = {}) {
+    const value = el('span', { class: 'select-value' });
+    const chev = icon('chevron-down', 16); chev.classList.add('select-chevron');
+    const trig = el('button', { type: 'button', class: 'select-trigger', 'aria-haspopup': 'listbox' }, [value, chev]);
+    const show = () => { value.textContent = get() || none; };
+    show(); live.add(show);
+    trig.addEventListener('click', () => openFonts(trig, get, (v) => { set(v); show(); changed(); }, none, (sample() || 'Aa').trim().toUpperCase().slice(0, 12)));
+    g.append(el('div', { class: 'ctl box pick' }, [el('span', { class: 'lbl', text: 'Font' }), trig]));
+  }
+  let fontPop = null;
+  // each font shown in itself: an @font-face per font (local() finds an installed font by its full name), made
+  // when its row is first drawn
+  const faces = new Map();
+  let faceSheet = null;
+  const faceOf = (name) => {
+    if (!faces.has(name)) {
+      faceSheet ||= document.head.appendChild(el('style', { 'data-hthumb-fonts': '' })).sheet;
+      const fam = 'htf' + faces.size;
+      try { faceSheet.insertRule(`@font-face { font-family: "${fam}"; src: local("${name.replace(/["\\]/g, '')}"); }`, faceSheet.cssRules.length); } catch { /* an odd name: no sample */ }
+      faces.set(name, fam);
+    }
+    return faces.get(name);
+  };
+  function closeFonts() { if (!fontPop) return; fontPop.close(); fontPop = null; }
+  function openFonts(trig, get, pick, none, sample = 'Aa') {
+    if (fontPop?.trig === trig) { closeFonts(); return; }
+    closeFonts();
+    const q = el('input', { type: 'text', placeholder: 'Search fonts', spellcheck: 'false', 'aria-label': 'Search fonts' });
+    const search = el('label', { class: 'search-box' }, [icon('search', 16), q]);
+    const rows = el('div', { class: 'ht-fonts', role: 'listbox' });
+    const pop = el('div', { class: 'pop ht-fontpop' }, [search, rows]);
+    const suggested = (T.cat?.fonts || []).map(([v, l]) => [v, l]);
+    const row = (v, label) => {
+      const r = el('div', { class: 'pop-option' + ((get() || undefined) === v ? ' selected' : ''), role: 'option' }, [el('span', { class: 'pop-option-label', text: label })]);
+      if (v) r.append(el('span', { class: 'ht-fontsample', text: sample, style: `font-family: "${faceOf(v)}", "Segoe UI", sans-serif` }));
+      if ((get() || undefined) === v) { const t = icon('check', 15); t.classList.add('pop-option-tick'); r.append(t); }
+      r.addEventListener('click', () => { pick(v); closeFonts(); });
+      return r;
+    };
+    const cap = (t) => el('div', { class: 'ht-fontcap', text: t });
+    const MAX = 250; // rows drawn at once; typing narrows the rest
+    const fill = (all) => {
+      const f = q.value.trim().toLowerCase();
+      const hit = (s) => !f || s.toLowerCase().includes(f);
+      const kids = [];
+      if (!f) kids.push(row(undefined, none));
+      const sug = suggested.filter(([, l]) => hit(l));
+      if (sug.length) kids.push(cap('Suggested'), ...sug.map(([v, l]) => row(v, l)));
+      if (!all) kids.push(cap('Installed'), el('div', { class: 'ht-fontnote', text: 'Reading your fonts…' }));
+      else {
+        const m = all.filter(hit);
+        if (m.length) kids.push(cap('Installed'), ...m.slice(0, MAX).map((n) => row(n, n)));
+        if (m.length > MAX) kids.push(el('div', { class: 'ht-fontnote', text: `${m.length - MAX} more. Type to find them.` }));
+        if (!m.length && !sug.length) kids.push(el('div', { class: 'ht-fontnote', text: 'No font has that name.' }));
+      }
+      rows.replaceChildren(...kids);
+    };
+    let all = null;
+    fill(null);
+    loadFonts().then((l) => { all = l; if (fontPop?.pop === pop) fill(all); });
+    q.addEventListener('input', () => fill(all));
+    q.addEventListener('keydown', (e) => {
+      e.stopPropagation();
+      if (e.key === 'Escape') { closeFonts(); trig.focus(); }
+      if (e.key === 'Enter') rows.querySelector('.pop-option')?.click();
+    });
+    document.body.append(pop);
+    const r = trig.getBoundingClientRect(), w = Math.max(r.width, 260);
+    pop.style.width = w + 'px';
+    pop.style.left = Math.max(8, Math.min(r.right - w, innerWidth - w - 8)) + 'px';
+    const below = innerHeight - r.bottom - 14;
+    if (below >= 240) { pop.style.top = (r.bottom + 6) + 'px'; pop.style.maxHeight = Math.min(360, below) + 'px'; }
+    else { pop.classList.add('pop-above'); pop.style.bottom = (innerHeight - r.top + 6) + 'px'; pop.style.maxHeight = Math.min(360, r.top - 14) + 'px'; }
+    trig.classList.add('open');
+    q.focus();
+    const onPress = (e) => { if (!pop.contains(e.target) && !trig.contains(e.target)) closeFonts(); };
+    document.addEventListener('pointerdown', onPress, true);
+    fontPop = { trig, pop, close: () => { pop.remove(); trig.classList.remove('open'); document.removeEventListener('pointerdown', onPress, true); } };
+  }
+
+  /** The letters: a plain colour (titles without layer styles) and the user's own gradient over them. */
+  function lettersGroup(e, plain) {
+    const g = group(props, 'Letters');
+    if (plain) color(g, 'Colour', plain.get, plain.set);
+    toggle(g, 'Gradient', () => !!e.gradient, (v) => {
+      e.gradient = v ? { colors: [T.accent || designHex(), '#ffffff'], angle: 90 } : undefined;
+      fillPropsSoon();
+    }, 'Gradient\nFills the letters with your own colours, over the style');
+    if (!e.gradient) return;
+    const cs = () => e.gradient.colors;
+    color(g, 'From', () => cs()[0], (v) => { e.gradient.colors = [v, ...cs().slice(1)]; });
+    color(g, 'To', () => cs()[cs().length - 1], (v) => { e.gradient.colors = [...cs().slice(0, -1), v]; });
+    slider(g, 'Angle', () => num(e.gradient.angle, 90), (v) => { e.gradient.angle = Math.round(v); }, { min: 0, max: 360, fmt: '°', title: 'Angle\n90° runs from the bottom up' });
+  }
 
   /* ---------- the right panel: the picked layer's settings ---------- */
   function fillProps() {
     if (T.closed) return;
-    const keepScroll = props.scrollTop;
+    closeFonts();
+    const sc = scroller(), keepScroll = sc.scrollTop;
+    live.clear();
     props.replaceChildren();
+    ui.collect(live, () => build());
+    refreshPanel();
+    sc.scrollTop = keepScroll;
+  }
+  function build() {
     const id = T.selected;
     const L = id === '__dark' ? { id, kind: 'dark', label: 'Shape behind the character' } : info(id) || (extraDef(id) ? { id, kind: 'custom', section: 'Added', label: 'Added' } : null);
-    if (!L) { globalProps(); props.scrollTop = keepScroll; return; }
+    if (!L) { globalProps(); return; }
     const def = extraDef(id), M = modelOf(id), e = edit(id);
-    const head = el('div', { class: 'ht-head' }, [el('h2', { text: labelOf(L) }),
-      def ? iconBtn('trash', 'Remove it (Delete)', () => removeExtra(id), 'danger')
-        : iconBtn('reset', 'Back to how the template has it', () => {
-          if (id === '__dark') delete T.edits.__dark;
-          else T.edits[id] = M?.kind === 'text' && e.text != null ? { text: e.text } : {};
-          changed({ panel: true });
-        })]);
-    props.append(head);
-    if (id === '__dark') { darkProps(); props.scrollTop = keepScroll; return; }
+    head(labelOf(L), def
+      ? { label: 'Remove', title: 'Remove (Delete)', run: () => removeExtra(id) }
+      : { label: 'Reset', title: 'Reset\nBack to how the template has it', run: () => {
+        if (id === '__dark') delete T.edits.__dark;
+        else T.edits[id] = M?.kind === 'text' && e.text != null ? { text: e.text } : {};
+        changed({ panel: true });
+      } });
+    if (id === '__dark') { darkProps(); return; }
     if (def) addedProps(def, e);
     else if (M?.kind === 'text') textProps(M, e);
     if (M?.kind === 'hue') {
@@ -672,7 +723,7 @@ export async function openThumbnailEditor(host, opts = {}) {
     }
     if (M?.kind === 'levels') {
       const g = group(props, 'Brightness');
-      slider(g, 'Midtones', () => num(e.gamma, M.gamma ?? 1), (v) => { e.gamma = v; }, { min: 0.1, max: 3, step: 0.01, title: 'Lower makes the light glow darker and tighter' });
+      slider(g, 'Midtones', () => num(e.gamma, M.gamma ?? 1), (v) => { e.gamma = v; }, { min: 0.1, max: 3, step: 0.01, title: 'Midtones\nLower makes the light glow darker and tighter' });
     }
     const g = group(props, 'Layer');
     slider(g, 'Opacity', () => num(e.opacity, M?.opacity ?? 1), (v) => { e.opacity = v; }, { min: 0, max: 1, step: 0.01, fmt: 'pct' });
@@ -685,59 +736,61 @@ export async function openThumbnailEditor(host, opts = {}) {
       if (M?.mask && !isBg(id)) toggle(g, 'Use its mask', () => !e.noMask, (v) => { e.noMask = v ? undefined : true; });
     }
     if (isRender(id)) characterProps(e);
-    if (isBg(id)) backgroundProps();
-    props.scrollTop = keepScroll;
+    if (isBg(id)) backgroundProps('Picture');
   }
 
   // nothing picked: the whole thumbnail (title colour, finish, long names, background, YouTube marks)
   function globalProps() {
-    props.append(el('div', { class: 'ht-head' }, [el('h2', { text: 'Thumbnail' })]));
-    const n = group(props, 'How it works');
-    n.append(el('p', { class: 'ht-note', text: 'Pick a layer in the list, or click a title or the character on the picture. Drag to move it, scroll or pull a corner to make it bigger or smaller.' }));
+    head('Thumbnail', { label: 'Start over', title: 'Start over\nEvery layer as the template has it. The words stay', run: () => resetAll() });
+    ui.note(props, 'Click the picture to pick, drag to move.');
     accentGroup();
     finishGroup();
     const t = group(props, 'Long names');
     const tx = () => (T.edits.__text ||= {});
-    toggle(t, 'Fit into a width', () => (T.edits.__text?.fit ?? true) !== false, (v) => { tx().fit = v; }, 'Long champion and skin names get smaller so they stay inside the width');
+    toggle(t, 'Fit into a width', () => (T.edits.__text?.fit ?? true) !== false, (v) => { tx().fit = v; }, 'Fit into a width\nLong champion and skin names get smaller so they stay inside the width');
     slider(t, 'Width', () => num(T.edits.__text?.maxW, 1150), (v) => { tx().maxW = Math.round(v); }, { min: 500, max: 1900, step: 10, fmt: ' px' });
     backgroundProps('Background');
     const v = group(props, 'View');
-    toggle(v, "YouTube's marks", () => T.safe, (val) => { T.safe = val; }, 'Shows where YouTube draws the length, Watch later and Add to queue over a thumbnail (not saved in the picture)');
+    toggle(v, "YouTube's marks", () => T.safe, (val) => { T.safe = val; }, "YouTube's marks\nShows where YouTube draws the length and its buttons over a thumbnail. Not saved in the picture", { picture: false });
   }
   function accentGroup() {
     const g = group(props, 'Title colour');
     color(g, 'Accent', () => T.accent || designHex(), (v) => { T.accent = v; });
-    const box = el('div', { class: 'ht-swatches' });
-    const paint = () => {
-      box.replaceChildren(el('span', { class: 'cap', text: T.swatches.length ? 'From the skin' : 'From the skin (render the character first)' }),
-        ...T.swatches.map((c) => el('button', { class: 'ht-sw' + (T.accent === c ? ' on' : ''), type: 'button', title: c.toUpperCase(), style: `--c:${c}`, onclick: () => { T.accent = c; changed({ panel: true }); } })),
-        el('button', { class: 'ht-sw tpl' + (!T.accent ? ' on' : ''), type: 'button', title: "The template's pink", style: `--c:${designHex()}`, onclick: () => { T.accent = null; changed({ panel: true }); } }));
-    };
-    paint();
-    g.append(box);
+    const pickC = (c) => { T.accent = c; changed(); refreshPanel(); };
+    const dots = el('span', { class: 'ht-dots' }, [
+      ...T.swatches.map((c) => el('button', { type: 'button', class: 'ht-dot', style: `--c:${c}`, 'data-c': c, title: c.toUpperCase(), 'aria-label': c.toUpperCase(), onclick: () => pickC(c) })),
+      el('button', { type: 'button', class: 'ht-dot tpl', style: `--c:${designHex()}`, title: "The template's pink", 'aria-label': "The template's pink", onclick: () => pickC(null) }),
+    ]);
+    live.add(() => { for (const b of dots.children) b.classList.toggle('on', b.dataset.c ? T.accent === b.dataset.c : !T.accent); });
+    g.append(el('div', { class: 'ctl box ht-swrow', title: T.swatches.length ? null : 'From the skin\nRender the character to get colours from it' }, [el('span', { class: 'lbl', text: 'From the skin' }), dots]));
   }
   function finishGroup() {
     const g = group(props, 'Finish');
     const F = T.cat?.finishes || {};
     const cur = () => T.edits.__finish || {};
     const same = (v) => Object.keys(v).every((k) => Math.abs((cur()[k] ?? (k === 'vignette' || k === 'warmth' ? 0 : 1)) - v[k]) < 1e-6);
-    const chips = el('div', { class: 'ht-chips' }, Object.entries(F).map(([k, f]) =>
-      el('button', { type: 'button', class: same(f.v) ? 'on' : '', text: f.label, onclick: () => { T.edits.__finish = k === 'none' ? undefined : { ...f.v }; if (k === 'none') delete T.edits.__finish; changed({ panel: true }); } })));
-    g.append(chips);
+    seg(g, Object.entries(F).map(([k, f]) => [k, f.label]), () => Object.entries(F).find(([, f]) => same(f.v))?.[0] ?? '', (k) => {
+      if (k === 'none') delete T.edits.__finish; else T.edits.__finish = { ...F[k].v };
+    });
     const fin = () => (T.edits.__finish ||= { contrast: 1, saturation: 1, brightness: 1, vignette: 0, warmth: 0 });
-    slider(g, 'Contrast', () => num(cur().contrast, 1), (v) => { fin().contrast = v; }, { min: 0.5, max: 1.6, step: 0.01, fmt: 'pct' });
-    slider(g, 'Saturation', () => num(cur().saturation, 1), (v) => { fin().saturation = v; }, { min: 0, max: 2, step: 0.01, fmt: 'pct' });
-    slider(g, 'Brightness', () => num(cur().brightness, 1), (v) => { fin().brightness = v; }, { min: 0.5, max: 1.5, step: 0.01, fmt: 'pct' });
-    slider(g, 'Warmth', () => num(cur().warmth, 0), (v) => { fin().warmth = v; }, { min: -1, max: 1, step: 0.01, fmt: 'pct' });
-    slider(g, 'Vignette', () => num(cur().vignette, 0), (v) => { fin().vignette = v; }, { min: 0, max: 1, step: 0.01, fmt: 'pct' });
+    // a slider moved off a preset: the preset row follows (only its buttons, not the whole panel)
+    const refreshSeg = () => { const k = Object.keys(F).find((n) => same(F[n].v)); g.querySelectorAll('.seg > button').forEach((b, i) => b.classList.toggle('on', Object.keys(F)[i] === k)); };
+    const s = (label, key, d, min, max) => slider(g, label, () => num(cur()[key], d), (v) => { fin()[key] = v; refreshSeg(); }, { min, max, step: 0.01, fmt: 'pct' });
+    s('Contrast', 'contrast', 1, 0.5, 1.6);
+    s('Saturation', 'saturation', 1, 0, 2);
+    s('Brightness', 'brightness', 1, 0.5, 1.5);
+    s('Warmth', 'warmth', 0, -1, 1);
+    s('Vignette', 'vignette', 0, 0, 1);
   }
   function textProps(M, e) {
     const g = group(props, 'Text');
     words(g, 'Words', () => e.text ?? M.text, (v) => { e.text = v; });
+    fontPick(g, () => e.font, (v) => { e.font = v; }, { sample: () => e.text ?? M.text });
     const styles = (T.cat?.titleStyles || []).map((s) => [s.id, s.label]);
     select_(g, 'Style', styles, () => e.style || 'template', (v) => { e.style = v === 'template' ? undefined : v; fillPropsSoon(); });
-    if (M.effects || (e.style && e.style !== 'template')) accentGroup();
-    else color(g, 'Colour', () => e.color || rgbToHex(M.color), (v) => { e.color = v; });
+    const styled = M.effects || (e.style && e.style !== 'template');
+    lettersGroup(e, styled ? null : { get: () => e.color || rgbToHex(M.color), set: (v) => { e.color = v; } });
+    if (styled) accentGroup();
   }
   const fillPropsSoon = () => setTimeout(fillProps);
   // what was added: its own settings (words, font, colours, angle...)
@@ -748,13 +801,13 @@ export async function openThumbnailEditor(host, opts = {}) {
     const colourPick = (label, p) => {
       const isAccent = () => extraDef(d.id)?.[p] === 'accent';
       color(g, label, () => { const c = extraDef(d.id)?.[p]; return c === 'accent' ? (T.accent || designHex()) : c || '#ffffff'; }, set(p));
-      toggle(g, 'Follow title colour', isAccent, (v) => { setDef(d.id, { [p]: v ? 'accent' : (T.accent || designHex()) }); fillPropsSoon(); }, 'Takes the accent colour, and changes with it');
+      toggle(g, 'Follow title colour', isAccent, (v) => { setDef(d.id, { [p]: v ? 'accent' : (T.accent || designHex()) }); fillPropsSoon(); }, 'Follow title colour\nTakes the accent colour, and changes with it');
     };
     if (d.type === 'text' || d.type === 'badge') words(g, 'Words', () => e.text ?? d.text ?? '', (v) => { e.text = v; });
     if (d.type === 'text') {
-      select_(g, 'Font', T.cat?.fonts || [], get('font'), set('font'));
-      color(g, 'Colour', () => get('color')() || '#ffffff', set('color'));
+      fontPick(g, get('font'), (v) => setDef(d.id, { font: v || 'Goldich-Black' }), { none: 'Goldich Black', sample: () => e.text ?? d.text });
       select_(g, 'Style', (T.cat?.titleStyles || []).filter((s) => s.id !== 'template' && s.id !== 'outline').map((s) => [s.id, s.label]), () => get('style')() || 'white', set('style'));
+      lettersGroup(e, { get: () => get('color')() || '#ffffff', set: set('color') });
     }
     if (d.type === 'badge') {
       colourPick('Colour', 'color');
@@ -778,22 +831,21 @@ export async function openThumbnailEditor(host, opts = {}) {
     const e = edit('__dark');
     const mode = () => e.mode || (renderedFor.get(game) === root ? 'follow' : 'oval');
     const g = group(props, 'Shape');
-    seg(g, null, [['oval', 'Template oval'], ['follow', 'Character outline']], mode, (v) => { e.mode = v; });
-    slider(g, 'Darkness', () => num(e.amount, 1), (v) => { e.amount = v; }, { min: 0, max: 1, step: 0.01, fmt: 'pct', title: 'How much of the background it darkens' });
+    ui.buttons(g, [['oval', 'Template oval'], ['follow', 'Character outline']].map(([v, l]) => ({ label: l, isOn: () => mode() === v, onClick: () => { e.mode = v; changed({ panel: true }); } })), { seg: true });
+    slider(g, 'Darkness', () => num(e.amount, 1), (v) => { e.amount = v; }, { min: 0, max: 1, step: 0.01, fmt: 'pct', title: 'Darkness\nHow much of the background it darkens' });
     if (mode() === 'follow') {
-      slider(g, 'Softness', () => num(e.soft, 0.85), (v) => { e.soft = v; }, { min: 0, max: 1, step: 0.01, fmt: 'pct', title: 'How gently the dark fades into the background' });
-      slider(g, 'Reach', () => num(e.spread, 0.7), (v) => { e.spread = v; }, { min: 0, max: 1, step: 0.01, fmt: 'pct', title: 'How far the dark reaches around the character' });
+      slider(g, 'Softness', () => num(e.soft, 0.85), (v) => { e.soft = v; }, { min: 0, max: 1, step: 0.01, fmt: 'pct', title: 'Softness\nHow gently the dark fades into the background' });
+      slider(g, 'Reach', () => num(e.spread, 0.7), (v) => { e.spread = v; }, { min: 0, max: 1, step: 0.01, fmt: 'pct', title: 'Reach\nHow far the dark reaches around the character' });
     }
     const p = group(props, 'Place');
     slider(p, 'Size', () => num(e.scale, 1), (v) => { e.scale = v; }, { min: 0.3, max: 3, step: 0.01, fmt: 'pct' });
     slider(p, 'Move across', () => num(e.x, 0), (v) => { e.x = Math.round(v); }, { min: -1920, max: 1920, fmt: ' px' });
     slider(p, 'Move up/down', () => num(e.y, 0), (v) => { e.y = Math.round(v); }, { min: -1080, max: 1080, fmt: ' px' });
-    p.append(el('p', { class: 'ht-note', text: 'While the shape is picked, drag anywhere on the picture to move it and scroll to resize it.' }));
+    ui.note(p, 'Drag anywhere on the picture to move it.');
   }
   // the character: render it again, and its shadow, glow and outline
   function characterProps(e) {
-    const b = el('div', { class: 'ht-buttons' }, [button('Render again from the 3D view', () => rerender(), { icon: 'refresh', cls: 'wide', title: 'Uses the pose, camera and look set up in the 3D view' })]);
-    props.append(b);
+    ui.buttons(group(props, null), [{ label: 'Render again from the 3D view', onClick: () => rerender(), title: 'Render again\nUses the pose, camera and look set up in the 3D view' }]);
     const sh = () => (e.shadow ||= {}), gl = () => (e.glow ||= {}), ol = () => (e.outline ||= {});
     const s = group(props, 'Shadow');
     slider(s, 'Amount', () => num(e.shadow?.amount, 0), (v) => { sh().amount = v; }, { min: 0, max: 1, step: 0.01, fmt: 'pct' });
@@ -808,13 +860,12 @@ export async function openThumbnailEditor(host, opts = {}) {
     color(o, 'Colour', () => e.outline?.color || '#ffffff', (v) => { ol().color = v; });
   }
   function backgroundProps(title) {
-    const kids = [
-      button('Use another picture…', () => pickBackground(), { icon: 'image', cls: 'wide', title: 'A screenshot or any picture: it fills the frame' }),
-      opts.renderMapScene ? button('Render a map scene', () => renderScene(), { icon: 'map', cls: 'wide', title: 'The scene set up in Video mode, without the character' }) : null,
-      T.hasBg ? button("Back to the template's", () => setBackground(null), { icon: 'reset', cls: 'wide quiet' }) : null,
-    ];
-    if (title) { const g = group(props, title); for (const k of kids) if (k) g.append(k); g.classList.add('ht-gbtn'); }
-    else props.append(el('div', { class: 'ht-buttons' }, kids));
+    const g = group(props, title);
+    ui.buttons(g, [
+      { label: 'Use a picture…', onClick: () => pickBackground(), title: 'Use a picture\nA screenshot or any picture. It fills the frame' },
+      opts.renderMapScene ? { label: 'Render a map', onClick: () => renderScene(), title: 'Render a map\nThe scene set up in Video mode, without the character' } : null,
+    ].filter(Boolean));
+    if (T.hasBg) ui.buttons(g, [{ label: "Back to the template's", onClick: () => setBackground(null) }]);
   }
 
   /* ---------- pictures into the session ---------- */
@@ -928,6 +979,7 @@ export async function openThumbnailEditor(host, opts = {}) {
     } else await swatches();
     await render();
     fillProps();
+    setTimeout(loadFonts, 1500); // the font list read ahead (seconds on a PC with thousands of fonts)
   })().catch((err) => { busy(null); toast(err?.message || String(err), 'error'); });
 
   return {
@@ -947,10 +999,13 @@ export async function openThumbnailEditor(host, opts = {}) {
       T.closed = true;
       ro.disconnect();
       for (const off of listeners) off();
-      clearTimeout(previewTimer); clearTimeout(stepTimer);
+      clearTimeout(previewTimer); clearTimeout(stepTimer); clearTimeout(sharpTimer);
       closeMenu();
+      closeFonts();
+      live.clear();
       host.replaceChildren();
       for (const p of parts) p.remove();
+      if (docked) { props.replaceChildren(); exportBar?.replaceChildren(); }
     },
   };
 }
