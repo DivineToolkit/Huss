@@ -202,6 +202,24 @@ pub fn run_once(store: &Store) {
     }
 }
 
+/// 1.x's updater kept the downloaded installer in %LOCALAPPDATA%\huss-updater (app-update.yml updaterCacheDirName).
+/// Removed a minute after start, by when the installer that may have started this copy has exited; tried on every
+/// start until it is gone.
+pub fn remove_old_updater_cache() {
+    if crate::paths::test_mode() {
+        return;
+    }
+    let Some(local) = std::env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty()) else { return };
+    let dir = PathBuf::from(local).join("huss-updater");
+    if !dir.exists() {
+        return;
+    }
+    let _ = std::thread::Builder::new().name("old-updater-cache".into()).spawn(move || {
+        std::thread::sleep(std::time::Duration::from_secs(60));
+        let _ = std::fs::remove_dir_all(&dir);
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
