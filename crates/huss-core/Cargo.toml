@@ -8,3 +8,5 @@ license.workspace = true
 [dependencies]
 bytemuck = { version = "1.25.2", features = ["derive", "extern_crate_alloc"] }
 glam = { version = "0.34.3", features = ["bytemuck"] }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
