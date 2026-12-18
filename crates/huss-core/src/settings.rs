@@ -76,7 +76,9 @@ pub fn merge(dst: &mut Value, src: &Value) {
             // arrays are objects too: their indices are the keys
             let s: Option<Vec<&Value>> = match src {
                 Value::Array(a) => Some(a.iter().collect()),
-                Value::Object(o) => Some((0..d.len()).filter_map(|i| o.get(&i.to_string())).collect()),
+                Value::Object(o) => {
+                    Some((0..d.len()).filter_map(|i| o.get(&i.to_string())).collect())
+                }
                 _ => None,
             };
             if let (Value::Array(a), Some(_)) = (src, &s) {
@@ -111,7 +113,15 @@ pub fn load(saved: Option<&Value>) -> Value {
 
 const LOOK_GROUPS: [&str; 4] = ["light", "highlights", "grade", "fx"];
 /// The groups each skin keeps its own copy of (settings.js SKIN_GROUPS).
-pub const SKIN_GROUPS: [&str; 7] = ["light", "highlights", "grade", "fx", "camera", "dof", "model"];
+pub const SKIN_GROUPS: [&str; 7] = [
+    "light",
+    "highlights",
+    "grade",
+    "fx",
+    "camera",
+    "dof",
+    "model",
+];
 /// Video keys every skin shares (settings.js SHARED_VIDEO).
 pub const SHARED_VIDEO: [&str; 6] = ["size", "fps", "quality", "format", "mapDetail", "gameDir"];
 
@@ -140,7 +150,8 @@ pub fn is_look(settings: &Value, name: &str) -> bool {
                 want.insert(k.clone(), v.clone());
             }
         }
-        want.iter().all(|(k, v)| settings[*g].get(k).is_some_and(|s| js_eq(s, v)))
+        want.iter()
+            .all(|(k, v)| settings[*g].get(k).is_some_and(|s| js_eq(s, v)))
     })
 }
 
@@ -162,7 +173,10 @@ pub fn apply_preset(group: &mut Value, preset: &Value) {
 }
 
 pub fn is_preset(group: &Value, preset: &Value) -> bool {
-    preset.as_object().is_some_and(|p| p.iter().all(|(k, v)| group.get(k).is_some_and(|g| js_eq(g, v))))
+    preset.as_object().is_some_and(|p| {
+        p.iter()
+            .all(|(k, v)| group.get(k).is_some_and(|g| js_eq(g, v)))
+    })
 }
 
 /// FNV-1a over the lowercased skin root, base 36: the per-skin settings key ("skinshot.skin." + this).
@@ -193,7 +207,15 @@ pub fn skin_part(s: &Value, saved_ms: f64) -> Value {
     for g in SKIN_GROUPS {
         part.insert(g.into(), s[g].clone());
     }
-    let video: Map<String, Value> = s["video"].as_object().map(|v| v.iter().filter(|(k, _)| !SHARED_VIDEO.contains(&k.as_str())).map(|(k, v)| (k.clone(), v.clone())).collect()).unwrap_or_default();
+    let video: Map<String, Value> = s["video"]
+        .as_object()
+        .map(|v| {
+            v.iter()
+                .filter(|(k, _)| !SHARED_VIDEO.contains(&k.as_str()))
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect()
+        })
+        .unwrap_or_default();
     part.insert("video".into(), Value::Object(video));
     Value::Object(part)
 }
@@ -393,7 +415,11 @@ impl Settings {
 
     /// `export.size` "1920x1080" as numbers (1920x1080 if unreadable).
     pub fn export_size(&self) -> (u32, u32) {
-        let mut it = self.export.size.split(['x', 'X']).map(|n| n.trim().parse::<u32>().ok());
+        let mut it = self
+            .export
+            .size
+            .split(['x', 'X'])
+            .map(|n| n.trim().parse::<u32>().ok());
         match (it.next().flatten(), it.next().flatten()) {
             (Some(w), Some(h)) if w > 0 && h > 0 => (w, h),
             _ => (1920, 1080),
@@ -404,7 +430,11 @@ impl Settings {
 /// `#rrggbb` as 0..1 display values (cine.js `display`).
 pub fn hex_display(hex: &str) -> [f32; 3] {
     let n = u32::from_str_radix(hex.trim_start_matches('#'), 16).unwrap_or(0);
-    [((n >> 16) & 255) as f32 / 255.0, ((n >> 8) & 255) as f32 / 255.0, (n & 255) as f32 / 255.0]
+    [
+        ((n >> 16) & 255) as f32 / 255.0,
+        ((n >> 8) & 255) as f32 / 255.0,
+        (n & 255) as f32 / 255.0,
+    ]
 }
 
 /// `#rrggbb` as linear working colour (three.js `new Color(hex)` with colour management on).
@@ -414,7 +444,11 @@ pub fn hex_linear(hex: &str) -> [f32; 3] {
 
 /// three.js SRGBToLinear.
 pub fn srgb_to_linear(c: f32) -> f32 {
-    if c < 0.04045 { c * 0.0773993808 } else { (c * 0.9478672986 + 0.0521327014).powf(2.4) }
+    if c < 0.04045 {
+        c * 0.0773993808
+    } else {
+        (c * 0.9478672986 + 0.0521327014).powf(2.4)
+    }
 }
 
 #[cfg(test)]
@@ -438,13 +472,19 @@ mod tests {
     #[test]
     fn merge_keeps_shape() {
         let mut s = defaults();
-        merge(&mut s, &serde_json::json!({ "light": { "key": 2, "keyColor": 5, "bogus": 1 }, "camera": "x" }));
+        merge(
+            &mut s,
+            &serde_json::json!({ "light": { "key": 2, "keyColor": 5, "bogus": 1 }, "camera": "x" }),
+        );
         assert_eq!(s["light"]["key"], 2);
         assert_eq!(s["light"]["keyColor"], "#fff4ea");
         assert!(s["light"].get("bogus").is_none());
         assert_eq!(s["camera"]["focal"], 70);
         // null place takes an object (typeof null === 'object')
-        merge(&mut s, &serde_json::json!({ "video": { "introPlace": { "x": 1 } } }));
+        merge(
+            &mut s,
+            &serde_json::json!({ "video": { "introPlace": { "x": 1 } } }),
+        );
         assert_eq!(s["video"]["introPlace"]["x"], 1);
     }
 
