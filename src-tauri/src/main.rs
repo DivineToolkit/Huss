@@ -1,6 +1,8 @@
 // No console window in release builds.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod league;
+
 use huss_core::adapter::{self, GameAdapter};
 use serde::Serialize;
 use std::path::PathBuf;
@@ -148,7 +150,23 @@ fn main() {
                 let _ = window.emit("huss://dropped", found);
             }
         })
-        .invoke_handler(tauri::generate_handler![identify, version, open_skin, load_model, pick_skin, startup_open])
+        .invoke_handler(tauri::generate_handler![
+            identify,
+            version,
+            open_skin,
+            load_model,
+            pick_skin,
+            startup_open,
+            league::list_animations,
+            league::load_animations,
+            league::load_animation,
+            league::league_game,
+            league::load_map,
+            league::champions,
+            league::champion_icon,
+            league::champion_icons,
+            league::ability_icons
+        ])
         .run(tauri::generate_context!())
         .expect("Huss failed to start");
 }
