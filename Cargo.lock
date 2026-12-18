@@ -1948,6 +1948,7 @@ dependencies = [
  "sha1",
  "sha2 0.10.9",
  "texture2ddecoder",
+ "ttf-parser",
  "ureq",
  "xxhash-rust",
  "zstd",
