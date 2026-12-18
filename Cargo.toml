@@ -25,3 +25,8 @@ opt-level = 3
 opt-level = 3
 [profile.dev.package.png]
 opt-level = 3
+# Posing (rig, delta mush, landmarks) runs every frame in the window: optimised in dev builds too.
+[profile.dev.package.huss-engine]
+opt-level = 2
+[profile.dev.package.glam]
+opt-level = 3
