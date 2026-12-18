@@ -164,6 +164,17 @@ pub fn prepare(file: &Path, on_step: &dyn Fn(&str)) -> Result<Prepared, String> 
         let glb = out.join(format!("{hero}.glb"));
         if !glb.exists() {
             on_step(&format!("Decoding {}", game::hero_name(hero)));
+            // the native reader first (HUSS_DEADLOCK_S2V=1 skips it); Source 2 Viewer for anything it can't do
+            let forced = std::env::var("HUSS_DEADLOCK_S2V").is_ok_and(|v| v.trim() == "1");
+            let native = if forced { Err("forced".to_string()) } else { crate::native::load_hero(&vpk, game, vmdl, &out, hero) };
+            if let Err(e) = &native {
+                if !forced {
+                    eprintln!("native decode of {hero} failed, using Source 2 Viewer: {e}");
+                }
+                let _ = std::fs::remove_dir_all(&out);
+            }
+        }
+        if !glb.exists() {
             s2v::run(
                 &["-i", &s(&vpk), "-f", vmdl, "-o", &s(&out), "--gltf_export_format", "glb", "--gltf_export_materials", "--gltf_textures_adapt", "--gltf_export_animations", "--game", &s(game), "-q"],
                 Duration::from_secs(300),

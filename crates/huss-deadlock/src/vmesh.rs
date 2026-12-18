@@ -40,6 +40,7 @@ pub const R16G16_FLOAT: u32 = 34;
 pub const R16G16_UNORM: u32 = 35;
 pub const R16G16_SNORM: u32 = 37;
 pub const R16G16_SINT: u32 = 38;
+#[allow(dead_code)]
 pub const R32_FLOAT: u32 = 41;
 pub const R32_UINT: u32 = 42;
 
