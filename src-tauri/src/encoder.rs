@@ -446,6 +446,7 @@ impl Encoder {
         }
     }
 
+    #[cfg(test)]
     pub fn running(&self) -> usize {
         self.jobs.lock().unwrap().len()
     }

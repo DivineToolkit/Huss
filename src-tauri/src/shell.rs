@@ -67,6 +67,15 @@ pub fn create_main<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<tauri::Webvi
             open_outside(&url);
             NewWindowResponse::Deny
         })
+        // automated checks only (SKINSHOT_TEST=1): SKINSHOT_EVAL (code, or a .js file) runs once the page is loaded
+        .on_page_load(|w, p| {
+            if p.event() == tauri::webview::PageLoadEvent::Finished && crate::paths::test_mode() {
+                if let Ok(code) = std::env::var("SKINSHOT_EVAL") {
+                    let code = if code.ends_with(".js") { std::fs::read_to_string(&code).unwrap_or_default() } else { code };
+                    let _ = w.eval(code);
+                }
+            }
+        })
         .build()?;
     watch_crashes(&w);
     Ok(w)

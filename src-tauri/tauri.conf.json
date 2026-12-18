@@ -5,8 +5,8 @@
   "identifier": "com.oldeeey.huss",
   "build": {
     "frontendDist": "../ui",
-    "beforeDevCommand": "powershell -NoProfile -ExecutionPolicy Bypass -File ../scripts/build-engine.ps1",
-    "beforeBuildCommand": "powershell -NoProfile -ExecutionPolicy Bypass -File ../scripts/build-engine.ps1 -Release"
+    "beforeDevCommand": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-engine.ps1",
+    "beforeBuildCommand": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-engine.ps1 -Release"
   },
   "app": {
     "withGlobalTauri": true,
