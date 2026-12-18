@@ -18,7 +18,8 @@
 // Optional: championKey (League internal name for the icon, default from champion), accent ("#rrggbb" the first
 // time, e.g. from Send to After Effects), samples (character render samples, default the engine's export samples),
 // toast(message, kind, action) to use the app's toasts, renderMapScene(w, h) -> {width, height, pixels} for the
-// background button, onChange({edits, accent}).
+// background button, onChange({edits, accent}), panes: { left, right } (the app's side panels: the layer list goes
+// into left, the settings into right, the picture into host; Ctrl Z is then left to the app, which calls undo(dir)).
 //
 // Returns { close(), rerender(), undo(), redo(), exportPng(), saveToFootages(), select(id), get edits, get accent,
 // get ready (a promise) }.
@@ -102,10 +103,11 @@ export async function openThumbnailEditor(host, opts = {}) {
   const on = (target, ev, fn, o) => { target.addEventListener(ev, fn, o); listeners.push(() => target.removeEventListener(ev, fn, o)); };
 
   /* ---------- the frame of the editor ---------- */
+  const docked = !!(opts.panes?.left && opts.panes?.right);
   host.replaceChildren();
   const list = el('div', { class: 'ht-scroll' });
   const addBtn = button('Add', (e) => { e.stopPropagation(); toggleAddMenu(); }, { icon: 'plus', cls: 'quiet', title: 'Add text, a badge, the icon, an arrow or a circle' });
-  const left = el('aside', { class: 'ht-left' }, [el('div', { class: 'ht-head' }, [el('h2', { text: 'Layers' }), addBtn]), list]);
+  const left = el('aside', { class: 'ht-left' }, [el('div', { class: 'ht-head' }, [el('h2', { text: docked ? '' : 'Layers' }), addBtn]), list]);
   const pic = el('canvas', { width: FRAME_W, height: FRAME_H });
   const view = el('canvas', { class: 'ht-view' });
   const overlay = el('canvas', { class: 'ht-overlay' });
@@ -133,8 +135,20 @@ export async function openThumbnailEditor(host, opts = {}) {
   const props = el('div', { class: 'ht-scroll' });
   const right = el('aside', { class: 'ht-right' }, [props]);
   const toasts = el('div', { class: 'ht-toasts' });
-  const root_ = el('div', { class: 'hthumb', tabindex: '-1' }, [left, stage, right, toasts]);
-  host.append(root_);
+  let root_, parts;
+  if (docked) {
+    // the app's own panels: list left, settings right, the picture where the 3D view was
+    root_ = el('div', { class: 'hthumb ht-app ht-part', tabindex: '-1' }, [stage, toasts]);
+    parts = [el('div', { class: 'hthumb ht-app ht-part' }, [left]), el('div', { class: 'hthumb ht-app ht-part' }, [right])];
+    opts.panes.left.append(parts[0]);
+    opts.panes.right.append(parts[1]);
+    host.append(root_);
+  } else {
+    root_ = el('div', { class: 'hthumb', tabindex: '-1' }, [left, stage, right, toasts]);
+    parts = [];
+    host.append(root_);
+  }
+  const menuHost = docked ? parts[0] : root_;
   const vctx = view.getContext('2d');
   const octx = overlay.getContext('2d');
   const pctx = pic.getContext('2d');
@@ -425,8 +439,8 @@ export async function openThumbnailEditor(host, opts = {}) {
     const typing = (t instanceof HTMLInputElement && !['range', 'checkbox', 'color', 'button'].includes(t.type)) || t instanceof HTMLTextAreaElement || t instanceof HTMLSelectElement;
     if (typing) return;
     const ctrl = e.ctrlKey || e.metaKey;
-    if (ctrl && (e.code === 'KeyY' || (e.code === 'KeyZ' && e.shiftKey))) { e.preventDefault(); undo(1); return; }
-    if (ctrl && e.code === 'KeyZ') { e.preventDefault(); undo(-1); return; }
+    if (!docked && ctrl && (e.code === 'KeyY' || (e.code === 'KeyZ' && e.shiftKey))) { e.preventDefault(); undo(1); return; }
+    if (!docked && ctrl && e.code === 'KeyZ') { e.preventDefault(); undo(-1); return; }
     if (ctrl || e.altKey) return;
     if (e.key === 'Escape' && T.selected) { select(null); return; }
     if ((e.key === 'Delete' || e.key === 'Backspace') && extraDef(T.selected)) { e.preventDefault(); removeExtra(T.selected); return; }
@@ -526,10 +540,10 @@ export async function openThumbnailEditor(host, opts = {}) {
     const adds = T.cat?.adds || {};
     menu = el('div', { class: 'ht-menu' }, Object.entries(adds).map(([name, a]) =>
       el('button', { type: 'button', onclick: () => { closeMenu(); add(name); } }, [svg(ADD_ICON[a.make.type] || 'plus'), a.label])));
-    const r = addBtn.getBoundingClientRect(), hr = root_.getBoundingClientRect();
-    menu.style.left = (r.left - hr.left) + 'px';
+    const r = addBtn.getBoundingClientRect(), hr = menuHost.getBoundingClientRect();
+    menu.style.left = Math.max(0, r.right - hr.left - 220) + 'px';
     menu.style.top = (r.bottom - hr.top + 4) + 'px';
-    root_.append(menu);
+    menuHost.append(menu);
   }
   async function add(name) {
     const make = T.cat.adds[name]?.make;
@@ -922,7 +936,8 @@ export async function openThumbnailEditor(host, opts = {}) {
     get selected() { return T.selected; },
     select: (id) => select(id ?? null),
     rerender, exportPng, saveToFootages,
-    undo: () => undo(-1),
+    /** undo() / undo(-1) one step back, undo(1) one step forward. */
+    undo: (dir = -1) => undo(dir < 0 ? -1 : 1),
     redo: () => undo(1),
     /** Leaves the editor: what was changed is kept, the host is emptied. */
     close() {
@@ -934,6 +949,7 @@ export async function openThumbnailEditor(host, opts = {}) {
       clearTimeout(previewTimer); clearTimeout(stepTimer);
       closeMenu();
       host.replaceChildren();
+      for (const p of parts) p.remove();
     },
   };
 }
