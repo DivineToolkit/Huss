@@ -13,6 +13,7 @@ import { initSettings, settings, getKey } from './app/settings.js';
 import * as ui from './app/ui.js';
 import { startLoop, layout } from './app/viewport.js';
 import './app/timeline.js';
+import { initWidgets } from './app/widgets.js';
 import { buildPanel, buildModeSwitch, showTool, setMode, TOOLS } from './app/panels.js';
 import { openSkin, loadRecent, pickSkin } from './app/skin.js';
 import './app/exporter.js';
@@ -36,6 +37,7 @@ async function boot() {
   }
   await initSettings(JSON.parse(Engine.settingsTables()), ctx.invoke);
   ctx.engine.setSettings(JSON.stringify(settings));
+  initWidgets();
   buildPanel();
   buildModeSwitch();
   document.body.dataset.mode = 'picture';
