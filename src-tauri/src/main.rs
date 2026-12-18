@@ -1,6 +1,8 @@
 // No console window in release builds.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod deadlock;
+
 use huss_core::adapter::{self, GameAdapter};
 use serde::Serialize;
 use std::path::PathBuf;
@@ -64,8 +66,12 @@ async fn open_skin(path: String, app: tauri::AppHandle) -> Result<Opened, String
         adapter::pick(&st.adapters, &p).map(|a| a.id())
     };
     match game {
-        Some("league") => {}
-        Some("deadlock") => return Err("Deadlock skins come in a later milestone (M4).".into()),
+        Some("league") => deadlock::set_inactive(&app),
+        Some("deadlock") => {
+            let (root, name, labels) = deadlock::open(&app, path).await?;
+            let models = labels.into_iter().enumerate().map(|(id, label)| ModelInfo { id, label, duplicates: 0 }).collect();
+            return Ok(Opened { game: "deadlock", root, name, models });
+        }
         _ => return Err("Huss can't open this kind of file.".into()),
     }
     let lib = tauri::async_runtime::spawn_blocking(move || huss_league::skin::Library::open(&p))
@@ -86,6 +92,9 @@ async fn open_skin(path: String, app: tauri::AppHandle) -> Result<Opened, String
 /// Warnings (missing textures, repaired normals) arrive as `huss://warn` events.
 #[tauri::command]
 async fn load_model(id: usize, app: tauri::AppHandle) -> Result<tauri::ipc::Response, String> {
+    if deadlock::active(&app) {
+        return Ok(tauri::ipc::Response::new(deadlock::load_model_bytes(&app, id).await?));
+    }
     let app2 = app.clone();
     let (bytes, warnings) = tauri::async_runtime::spawn_blocking(move || {
         let st = app2.state::<App>();
@@ -140,6 +149,7 @@ fn main() {
             adapters: vec![Box::new(huss_league::League), Box::new(huss_deadlock::Deadlock)],
             league: Mutex::new(None),
         })
+        .manage(deadlock::DeadlockState::default())
         .on_window_event(|window, event| {
             // Dropped files arrive here with real paths; tell the page which game each is.
             if let WindowEvent::DragDrop(tauri::DragDropEvent::Drop { paths, .. }) = event {
@@ -148,7 +158,21 @@ fn main() {
                 let _ = window.emit("huss://dropped", found);
             }
         })
-        .invoke_handler(tauri::generate_handler![identify, version, open_skin, load_model, pick_skin, startup_open])
+        .invoke_handler(tauri::generate_handler![
+            identify,
+            version,
+            open_skin,
+            load_model,
+            pick_skin,
+            startup_open,
+            deadlock::deadlock_load_model,
+            deadlock::deadlock_load_animations,
+            deadlock::deadlock_skin,
+            deadlock::deadlock_decoder_status,
+            deadlock::deadlock_maps,
+            deadlock::deadlock_prepare_map,
+            deadlock::deadlock_map_file
+        ])
         .run(tauri::generate_context!())
         .expect("Huss failed to start");
 }
