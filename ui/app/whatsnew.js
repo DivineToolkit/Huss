@@ -50,8 +50,8 @@ export async function setupWhatsNew(version) {
   veil.addEventListener('pointerdown', (e) => { if (e.target === veil) hide(); });
   document.addEventListener('keydown', (e) => { if (!veil.hidden && e.key === 'Escape') hide(); });
 
-  const chip = ui.el('button', { id: 'btn-version', class: 'ver', type: 'button', title: "What's new", text: version, onclick: open });
-  document.querySelector('#topbar .brand')?.after(chip);
+  // the version shows on the skin card; What's new is in the skin menu
+  ctx.appVersion = version;
 
   // once after an update; a fresh install has nothing to announce
   let seen = await getKey(SEEN);
@@ -59,6 +59,7 @@ export async function setupWhatsNew(version) {
   if (seen == null) setKey(SEEN, version);
   else if (newer(version, seen) && rel.version && base(rel.version) === base(version)) setTimeout(open, 600);
   ctx.whatsNew = { open, hide };
+  ctx.refreshSkinCard?.();
   return ctx.whatsNew;
 }
 

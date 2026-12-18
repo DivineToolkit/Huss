@@ -59,11 +59,12 @@ function buildModelRow() {
   row.hidden = S.models.length < 2;
   if (S.models.length > 1) {
     const pick = { id: S.models[0].id };
-    row.append('Model');
+    row.append(ui.el('span', { class: 'lrow-l', text: 'Model' }));
     ui.select(row, null, pick, 'id', S.models.map((m) => [m.id, m.label + (m.duplicates ? ` (+${m.duplicates} same)` : '')]), { onChange: (id) => loadModel(id, {}) });
   }
   $('skin-name').textContent = skinTitle(S.root);
-  $('skin-name').title = S.root;
+  $('btn-skin').title = S.root + '\nClick to open another skin (Ctrl O)';
+  ctx.refreshSkinCard();
   $('st-skin').textContent = S.root;
   $('btn-live').hidden = S.game !== 'deadlock';
 }
@@ -155,7 +156,7 @@ function buildFormRow() {
   const note = ui.el('span', { class: 'note', hidden: true });
   let framingBefore = S.framing;
   const cache = new Map();
-  row.append('Form');
+  row.append(ui.el('span', { class: 'lrow-l', text: 'Form' }));
   ui.select(row, null, pick, 'form', opts, {
     onChange: async (v) => {
       const [kind, partName] = v.split(':');
@@ -230,8 +231,15 @@ function buildSkinMenu() {
     menu.append(ui.el('hr'), ui.el('div', { class: 'mh', text: 'Recent' }));
     for (const r of recent) menu.append(row(skinTitle(r), '', () => openSkin(r), r));
   }
+  if (ctx.whatsNew) menu.append(ui.el('hr'), row("What's new", ctx.appVersion ? 'Huss ' + ctx.appVersion : '', () => ctx.whatsNew.open()));
 }
-$('btn-skin').addEventListener('click', (e) => { e.stopPropagation(); $('skin-menu').classList.toggle('open'); });
+$('btn-skin').addEventListener('click', (e) => { e.stopPropagation(); buildSkinMenu(); $('skin-menu').classList.toggle('open'); });
+/** The skin card's second line: the game, then Huss and its version. */
+ctx.refreshSkinCard = () => {
+  const game = S.loaded || S.root ? ({ league: 'League', deadlock: 'Deadlock' }[S.game] || '') : '';
+  const huss = 'Huss' + (ctx.appVersion ? ' ' + ctx.appVersion.replace(/-.*$/, '') : '');
+  $('skin-sub').textContent = [game, huss].filter(Boolean).join(' · ');
+};
 document.addEventListener('click', () => $('skin-menu').classList.remove('open'));
 $('btn-open-file').addEventListener('click', () => pickSkin('file'));
 $('btn-open-folder').addEventListener('click', () => pickSkin('folder'));

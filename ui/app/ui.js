@@ -54,36 +54,46 @@ export function showWhen(node, test) {
 const fmt = (v, o) => (o.format ? o.format(v) : (Math.round(v * 100) / 100) + (o.unit || ''));
 export const pct = { format: (v) => Math.round(v * 100) + '%' };
 
-/** A slider bound to obj[key]. Options: min, max, step, unit, format, log, onChange, title. */
+/** A slider bound to obj[key], drawn as a box: the label on the left, the value on the right, the part up to the
+ *  value filled, a thin handle at its edge and faint ticks. The real range input lies over it, invisible, so
+ *  dragging, clicking and the keyboard work as usual. Options: min, max, step, unit, format, log, onChange, title. */
 export function slider(host, label, obj, key, o = {}) {
-  const input = el('input', { type: 'range' });
+  const input = el('input', { type: 'range', 'aria-label': label });
   const val = el('span', { class: 'val' });
+  const fill = el('span', { class: 'fill' });
   const toPos = (v) => (o.log ? Math.log(v / o.min) / Math.log(o.max / o.min) : v);
   const fromPos = (p) => (o.log ? Math.round(o.min * Math.pow(o.max / o.min, p)) : p);
   if (o.log) { input.min = 0; input.max = 1; input.step = 0.001; } else { input.min = o.min; input.max = o.max; input.step = o.step ?? 0.01; }
-  const row = el('label', { class: 'ctl', title: o.title || null }, [el('span', { text: label }), input, val]);
+  const row = el('label', { class: 'ctl box slide', title: o.title || null }, [fill, el('span', { class: 'lbl', text: label }), val, input]);
+  const paint = () => {
+    const lo = Number(input.min), hi = Number(input.max);
+    const f = hi > lo ? Math.min(1, Math.max(0, (Number(input.value) - lo) / (hi - lo))) : 0;
+    row.style.setProperty('--f', f);
+  };
   input.addEventListener('input', () => {
     obj[key] = Number(fromPos(Number(input.value)));
     val.textContent = fmt(obj[key], o);
+    paint();
     o.onChange?.(obj[key]);
   });
-  // double-click the value: type a number
-  val.addEventListener('dblclick', () => {
+  // double-click: type a number
+  row.addEventListener('dblclick', () => {
     const v = prompt(label, obj[key]);
     if (v != null && v.trim() !== '' && Number.isFinite(Number(v))) { obj[key] = Math.min(o.max, Math.max(o.min, Number(v))); refreshAll(); o.onChange?.(obj[key]); }
   });
-  onRefresh(() => { if (document.activeElement !== input) input.value = toPos(obj[key]); val.textContent = fmt(obj[key], o); });
-  input.value = toPos(obj[key]); val.textContent = fmt(obj[key], o);
+  onRefresh(() => { if (document.activeElement !== input) input.value = toPos(obj[key]); val.textContent = fmt(obj[key], o); paint(); });
+  input.value = toPos(obj[key]); val.textContent = fmt(obj[key], o); paint();
   host.append(row);
   return row;
 }
 
+/** A switch in a box: the label on the left, the switch on the right; the whole box is clickable. */
 export function toggle(host, label, obj, key, o = {}) {
-  const cb = el('input', { type: 'checkbox' });
+  const cb = el('input', { type: 'checkbox', class: 'switch' });
   cb.checked = !!obj[key];
   cb.addEventListener('change', () => { obj[key] = cb.checked; o.onChange?.(obj[key]); });
   onRefresh(() => { cb.checked = !!obj[key]; });
-  const row = el('div', { class: 'ctl check', title: o.title || null }, [el('label', {}, [cb, el('span', { text: label })])]);
+  const row = el('label', { class: 'ctl box check', title: o.title || null }, [el('span', { class: 'lbl', text: label }), cb]);
   host.append(row);
   return row;
 }
@@ -101,17 +111,18 @@ export function select(host, label, obj, key, opts, o = {}) {
   const sync = () => { const i = values.findIndex((v) => v === obj[key]); s.value = i >= 0 ? String(i) : ''; };
   s.addEventListener('change', () => { obj[key] = values[Number(s.value)]; o.onChange?.(obj[key]); });
   onRefresh(sync); sync();
-  const row = label ? el('label', { class: 'ctl wide', title: o.title || null }, [el('span', { text: label }), s]) : s;
+  const row = label ? el('div', { class: 'ctl box pick', title: o.title || null }, [el('span', { class: 'lbl', text: label }), s]) : s;
   host.append(row);
   return row;
 }
 
 export function color(host, label, obj, key, o = {}) {
   const c = el('input', { type: 'color' });
-  c.value = obj[key];
-  c.addEventListener('input', () => { obj[key] = c.value; o.onChange?.(obj[key]); });
-  onRefresh(() => { c.value = obj[key]; });
-  const row = el('label', { class: 'ctl wide' }, [el('span', { text: label }), el('span', {}, [c])]);
+  const hex = el('span', { class: 'hex' });
+  c.value = obj[key]; hex.textContent = String(obj[key]).toUpperCase();
+  c.addEventListener('input', () => { obj[key] = c.value; hex.textContent = c.value.toUpperCase(); o.onChange?.(obj[key]); });
+  onRefresh(() => { c.value = obj[key]; hex.textContent = String(obj[key]).toUpperCase(); });
+  const row = el('label', { class: 'ctl box colour', title: o.title || null }, [el('span', { class: 'lbl', text: label }), c, hex]);
   host.append(row);
   return row;
 }
