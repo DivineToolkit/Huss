@@ -254,6 +254,24 @@ impl Engine {
         self.cine.borrow_mut().set_part_alpha(part, m);
     }
 
+    /// How part `part` draws its alpha now: `{ mode: "opaque" | "cutout" | "blend", cutoff }` (cutoff only for
+    /// cutout), or null when there is no such part.
+    #[wasm_bindgen(js_name = partAlpha)]
+    pub fn part_alpha(&self, part: usize) -> JsValue {
+        let Some(m) = self.cine.borrow().part_alpha(part) else { return JsValue::NULL };
+        let o = js_sys::Object::new();
+        let (mode, cutoff) = match m {
+            AlphaMode::Opaque => ("opaque", None),
+            AlphaMode::Cutout(c) => ("cutout", Some(c)),
+            AlphaMode::Blend => ("blend", None),
+        };
+        set(&o, "mode", mode.into());
+        if let Some(c) = cutoff {
+            set(&o, "cutoff", c.into());
+        }
+        o.into()
+    }
+
     /// Shorthand for settings.model.doubleSided.
     #[wasm_bindgen(js_name = setDoubleSided)]
     pub fn set_double_sided(&mut self, on: bool) {
