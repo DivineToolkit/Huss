@@ -3,6 +3,7 @@
 import { ctx, $, nextFrame, prettyName, putPixels } from './core.js';
 import * as ui from './ui.js';
 import { searchBox } from './widgets.js';
+import { icon } from './icons.js';
 
 const S = ctx.state;
 const POSE_W = 176, POSE_H = 208;
@@ -44,7 +45,7 @@ export function buildPoseTiles() {
     const canvas = ui.el('canvas', { width: POSE_W, height: POSE_H });
     a.index = i;
     a.ctx = canvas.getContext('2d');
-    a.star = ui.el('span', { class: 'star', text: '★', hidden: true });
+    a.star = ui.el('span', { class: 'star', title: 'One of the best', hidden: true }, [icon('star', 12)]);
     a.len = ui.el('small', { text: a.duration.toFixed(1) + ' s' });
     a.tile = ui.el('button', { class: 'tile', type: 'button', title: prettyName(a.name) + '\n' + a.name, onclick: () => selectAnimation(i) }, [
       ui.el('span', { class: 'img' }, [canvas]),

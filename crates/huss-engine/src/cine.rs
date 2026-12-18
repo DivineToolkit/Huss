@@ -610,8 +610,11 @@ impl Cine {
         self.sky_visible = true;
         l.shadow_soft = 0.5;
         l.relight = studio.relight.max(e.relight);
-        l.rim_a.0 = studio.rim_a.0 * e.sky_tint * 0.55;
-        l.rim_b.0 = studio.rim_b.0 * e.sky_tint * 0.55;
+        // No studio edge lights on a map: the game has none, and a bright rim around the outline is what makes the
+        // character look pasted on. The light of the surroundings reaches the edges through the probe and
+        // Edge blending instead.
+        l.rim_a.0 = Vec3::ZERO;
+        l.rim_b.0 = Vec3::ZERO;
         self.key_dir = e.sun_dir.normalize();
         self.on_map_ground();
     }

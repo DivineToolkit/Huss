@@ -82,7 +82,7 @@ impl Default for BackgroundSettings {
             turn: 0.0,
             bg_blur: 1.0,
             vignette: 0.3,
-            blend: 0.35,
+            blend: 0.15,
             scene_light: true,
             on: true,
         }

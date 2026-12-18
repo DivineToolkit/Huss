@@ -225,7 +225,7 @@ function watchTips() {
 
 /* ------------------------------------------------------------ start */
 
-/** Buttons with data-icon="name" get that Lucide icon in front of their label. */
+/** Buttons with data-icon="name" get that Hugeicons icon in front of their label. */
 function addIcon(el) {
   if (el.querySelector(':scope > svg')) return;
   const ic = icon(el.dataset.icon, 16);

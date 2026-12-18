@@ -517,8 +517,9 @@ export function mountVideo(ctx, { motion, shotLeft, shotRight, exportBar }) {
   const idleNote = ui.note(motion, '');
   ui.onRefresh(() => {
     const i = ctx.engine?.videoOn() ? ctx.engine.videoInfo().idle : -1;
-    idleNote.textContent = i >= 0 ? `Afterwards the character idles in ${ctx.state.clips[i]?.name || 'its idle'}.` : 'No idle that loops cleanly was found: the last pose is held.';
+    idleNote.textContent = i >= 0 ? `Then the character carries on in ${ctx.state.clips[i] ? (ctx.prettyName ?? String)(ctx.state.clips[i].name) : 'its idle'}.` : 'No idle that loops cleanly was found, so the last pose is held.';
   });
+  ui.showWhen(idleNote, () => v.animate && v.animEnd === 'idle' && !isOutro(ctx));
 
   /* ----- Camera path: the moves on the left ----- */
   const all = shots(ctx);
@@ -549,7 +550,7 @@ export function mountVideo(ctx, { motion, shotLeft, shotRight, exportBar }) {
   ui.onRefresh(() => head.setTitle(v.shot || 'Camera move'));
   g = ui.group(shotRight, 'Timing and focus');
   ui.slider(g, 'Length', v, 'length', { min: 2, max: 15, step: 0.05, unit: ' s', onChange: changed, title: 'How long the whole move takes' });
-  ui.slider(g, 'Background blur', v, 'blur', { min: 0, max: 2.5, step: 0.01, unit: '×', onChange: changed, title: 'How far out of focus everything behind the character is. The character always stays sharp' });
+  ui.slider(g, 'Lens blur', v, 'blur', { min: 0, max: 2.5, step: 0.01, unit: '×', onChange: changed, title: 'Lens blur\nHow strongly this camera move\'s lens blurs what is behind the character; the character always stays sharp. Background blur under Map sets how far the map itself goes out of focus' });
   const fine = ui.group(shotRight, 'Fine-tune');
   // turning the character in place = the camera and the map both going the other way around them by the same angle
   const wrap = (a) => ((a + 540) % 360) - 180;
@@ -568,17 +569,18 @@ export function mountVideo(ctx, { motion, shotLeft, shotRight, exportBar }) {
   ui.toggle(fine, 'Motion blur', v, 'motionBlur', { onChange: changed, title: 'Fast camera moves smear a little, as on film. Shows in the exported video' });
 
   /* ----- export bar ----- */
-  const row = (label, node) => exportBar.append(ui.el('div', { class: 'row' }, [ui.el('span', { text: label }), node]));
-  const sel = (key, opts, after) => { const h = ui.el('div'); ui.select(h, null, v, key, opts, { onChange: () => { changed(); after?.(); } }); return h.firstChild; };
-  row('Size', sel('size', [['1920x1080', '1920 × 1080', 'HD'], ['2560x1440', '2560 × 1440', '2K'], ['3840x2160', '3840 × 2160', '4K'], ['1280x720', '1280 × 720'], '-', ['1080x1920', '1080 × 1920', 'Story'], ['1080x1080', '1080 × 1080', 'Square']], () => ctx.layout?.()));
-  row('Frame rate', sel('fps', [[60, '60 fps', 'Smooth'], [30, '30 fps'], [24, '24 fps', 'Film']]));
-  row('Quality', sel('quality', [[8, 'Draft', 'Fast'], [24, 'High'], [64, 'Best', 'Slow']]));
-  row('Format', sel('format', [['mp4', 'MP4', 'With scene'], ['mov', 'MOV', 'Transparent']]));
+  // the same shape as the picture's bar: two fields to a row, each one's name in its tip
+  const sel = (host, key, tip, opts, after) => { const s = ui.select(host, null, v, key, opts, { onChange: () => { changed(); after?.(); } }); s.title = tip; return s; };
+  const r1 = ui.el('div', { class: 'row' }), r2 = ui.el('div', { class: 'row' });
+  exportBar.append(r1, r2);
+  sel(r1, 'size', 'Video size', [['1920x1080', '1920 × 1080', 'HD'], ['2560x1440', '2560 × 1440', '2K'], ['3840x2160', '3840 × 2160', '4K'], ['1280x720', '1280 × 720'], '-', ['1080x1920', '1080 × 1920', 'Story'], ['1080x1080', '1080 × 1080', 'Square']], () => ctx.layout?.());
+  sel(r1, 'fps', 'Frame rate', [[60, '60 fps', 'Smooth'], [30, '30 fps'], [24, '24 fps', 'Film']]);
+  sel(r2, 'quality', 'Quality\nHow clean the light is. Higher takes longer', [[8, 'Draft', 'Fast'], [24, 'High'], [64, 'Best', 'Slow']]);
+  sel(r2, 'format', 'Format\nMP4 keeps the scene, MOV has a transparent background', [['mp4', 'MP4', 'With scene'], ['mov', 'MOV', 'Transparent']]);
   const cancelBtn = ui.el('button', { type: 'button', text: 'Cancel render', hidden: true, onclick: () => { st.abort?.abort(); cancelBtn.hidden = true; ctx.busy('Stopping'); } });
-  ui.buttons(exportBar, [
-    { label: 'Export video', primary: true, icon: 'clapperboard', onClick: () => exportVideo(), ref: (b) => { b.id = 'btn-export-video'; } },
-    { label: 'Send to After Effects', icon: 'send', onClick: () => openAeDialog(ctx), ref: (b) => { b.id = 'btn-ae'; } },
-  ]);
+  // the same shape as Picture's bar: the main action alone on its row, the other one under it
+  ui.buttons(exportBar, [{ label: 'Export video', primary: true, icon: 'clapperboard', onClick: () => exportVideo(), ref: (b) => { b.id = 'btn-export-video'; } }]);
+  ui.buttons(exportBar, [{ label: 'Send to After Effects', icon: 'send', onClick: () => openAeDialog(ctx), ref: (b) => { b.id = 'btn-ae'; } }]);
   exportBar.append(cancelBtn);
 
   /** A render with its progress on the view's spinner and a Cancel button. fn(signal, busy) */

@@ -65,7 +65,7 @@ function buildModelRow() {
   $('skin-name').textContent = skinTitle(S.root);
   $('btn-skin').title = S.root + '\nClick to open another skin (Ctrl O)';
   ctx.refreshSkinCard();
-  $('st-skin').textContent = S.root;
+  $('st-skin').textContent = S.root.split(/[\\/]/).pop(); $('st-skin').title = S.root;
   $('btn-live').hidden = S.game !== 'deadlock';
 }
 
@@ -99,7 +99,8 @@ export async function loadModel(id, { restored = false, otherSkin = false } = {}
     buildPartsList();
     buildFormRow();
     buildPoseTiles();
-    $('st-skin').textContent = `${S.root}  ·  ${label}  ·  ${info.vertices.toLocaleString()} vertices, ${info.bones} bones, ${clips.length} animations`;
+    $('st-skin').title = S.root;
+    $('st-skin').textContent = `${S.root.split(/[\\/]/).pop()}  ·  ${label}  ·  ${info.vertices.toLocaleString()} vertices, ${info.bones} bones, ${clips.length} animations`;
 
     // open on the calmest idle frame (a Deadlock hero on the game's own standing idle)
     const first = ctx.engine.openingPose(S.game === 'deadlock');

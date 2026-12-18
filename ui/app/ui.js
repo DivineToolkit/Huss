@@ -51,7 +51,7 @@ export function showWhen(node, test) {
   return node;
 }
 
-const fmt = (v, o) => (o.format ? o.format(v) : (Math.round(v * 100) / 100) + (o.unit || ''));
+const fmt = (v, o) => String(o.format ? o.format(v) : (Math.round(v * 100) / 100) + (o.unit || '')).replace(/^-/, '\u2212'); // a real minus sign
 export const pct = { format: (v) => Math.round(v * 100) + '%' };
 
 /** A slider bound to obj[key], drawn as a box: the label on the left, the value on the right, the part up to the
@@ -64,12 +64,37 @@ export function slider(host, label, obj, key, o = {}) {
   const toPos = (v) => (o.log ? Math.log(v / o.min) / Math.log(o.max / o.min) : v);
   const fromPos = (p) => (o.log ? Math.round(o.min * Math.pow(o.max / o.min, p)) : p);
   if (o.log) { input.min = 0; input.max = 1; input.step = 0.001; } else { input.min = o.min; input.max = o.max; input.step = o.step ?? 0.01; }
-  const row = el('label', { class: 'ctl box slide', title: o.title || null }, [fill, el('span', { class: 'lbl', text: label }), val, input]);
+  const name = el('span', { text: label });
+  const row = el('label', { class: 'ctl box slide', title: o.title || null }, [fill, el('span', { class: 'lbl' }, [name]), val, input]);
+  // One position drives everything: the value sits at x on a track from 12 to width - 12 (the same span the
+  // invisible input's 24px thumb gives the pointer). A slider that runs both ways fills out from its zero.
+  // Ticks sit on whole pixels and leave the text alone; the handle hides while it would cross text.
+  const PAD = 12;
   const paint = () => {
     const lo = Number(input.min), hi = Number(input.max);
     const f = hi > lo ? Math.min(1, Math.max(0, (Number(input.value) - lo) / (hi - lo))) : 0;
-    row.style.setProperty('--f', f);
+    const w = row.clientWidth;
+    if (!w) return;
+    const span = w - 2 * PAD, x = Math.round(PAD + f * span);
+    const z = lo < 0 && hi > 0 ? Math.round(PAD + (-lo / (hi - lo)) * span) : null;
+    const from = z ?? 0, l = Math.min(from, x), fw = Math.abs(x - from);
+    row.style.setProperty('--x', x + 'px');
+    row.style.setProperty('--l', l + 'px');
+    row.style.setProperty('--w', fw + 'px');
+    row.classList.toggle('mid', z != null);
+    row.classList.toggle('empty', f === 0 || (z != null && fw < 1));
+    const rl = row.getBoundingClientRect().left, n = name.getBoundingClientRect(), v = val.getBoundingClientRect();
+    const nR = n.right - rl, vL = v.left - rl;
+    const ticks = [];
+    for (let k = 1; k < 10; k++) {
+      const t = Math.round(PAD + (k * span) / 10);
+      if (t > nR + 8 && t < vL - 8) ticks.push(`linear-gradient(#ffffff17, #ffffff17) ${t}px 50% / 1px 6px no-repeat`);
+    }
+    row.style.setProperty('--ticks', ticks.join(', ') || 'none');
+    const near = (a, b) => x > a - 6 && x < b + 6;
+    row.classList.toggle('clash', near(n.left - rl, nR) || near(vL, v.right - rl));
   };
+  new ResizeObserver(() => paint()).observe(row);
   input.addEventListener('input', () => {
     obj[key] = Number(fromPos(Number(input.value)));
     val.textContent = fmt(obj[key], o);
@@ -127,8 +152,9 @@ export function color(host, label, obj, key, o = {}) {
   return row;
 }
 
-export function buttons(host, list) {
-  const b = el('div', { class: 'btns' });
+/** A row of buttons, edge to edge. With { seg: true } it is a choice of one: a sunken track, the chosen one raised. */
+export function buttons(host, list, { seg = false } = {}) {
+  const b = el('div', { class: seg ? 'seg full' : 'btns' });
   for (const it of list) {
     const btn = el('button', { type: 'button', class: it.primary ? 'primary' : null, 'data-icon': it.icon || null, text: it.label, title: it.title || null, onclick: it.onClick });
     if (it.ref) it.ref(btn);

@@ -111,7 +111,7 @@
    "gameDir": "",
    "sceneLight": true,
    "sun": 45,
-   "blend": 0.35,
+   "blend": 0.15,
    "size": "1920x1080",
    "fps": 60,
    "quality": 24,
