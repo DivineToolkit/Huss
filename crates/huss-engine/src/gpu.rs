@@ -13,10 +13,12 @@ pub struct Caps {
 
 impl Caps {
     pub fn wanted() -> wgpu::Features {
-        wgpu::Features::FLOAT32_BLENDABLE | wgpu::Features::FLOAT32_FILTERABLE | wgpu::Features::TEXTURE_COMPRESSION_BC
+        wgpu::Features::FLOAT32_BLENDABLE
+            | wgpu::Features::FLOAT32_FILTERABLE
+            | wgpu::Features::TEXTURE_COMPRESSION_BC
     }
 
-    fn from(f: wgpu::Features) -> Self {
+    pub fn from(f: wgpu::Features) -> Self {
         Self {
             float32_blendable: f.contains(wgpu::Features::FLOAT32_BLENDABLE),
             float32_filterable: f.contains(wgpu::Features::FLOAT32_FILTERABLE),
@@ -35,7 +37,12 @@ pub struct Gpu {
 }
 
 impl Gpu {
-    pub async fn new(instance: wgpu::Instance, surface: wgpu::Surface<'static>, width: u32, height: u32) -> Result<Self, String> {
+    pub async fn new(
+        instance: wgpu::Instance,
+        surface: wgpu::Surface<'static>,
+        width: u32,
+        height: u32,
+    ) -> Result<Self, String> {
         let adapter = instance
             .request_adapter(&wgpu::RequestAdapterOptions {
                 power_preference: wgpu::PowerPreference::HighPerformance,
@@ -58,7 +65,12 @@ impl Gpu {
 
         let surface_caps = surface.get_capabilities(&adapter);
         // The shaders write sRGB themselves (like 1.2.7), so present to a non-sRGB format.
-        let format = surface_caps.formats.iter().copied().find(|f| !f.has_srgb_suffix()).unwrap_or(surface_caps.formats[0]);
+        let format = surface_caps
+            .formats
+            .iter()
+            .copied()
+            .find(|f| !f.has_srgb_suffix())
+            .unwrap_or(surface_caps.formats[0]);
         let config = wgpu::SurfaceConfiguration {
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
             format,
@@ -71,11 +83,19 @@ impl Gpu {
             desired_maximum_frame_latency: 2,
         };
         surface.configure(&device, &config);
-        Ok(Self { caps: Caps::from(device.features()), adapter_name: adapter.get_info().name, device, queue, surface, config })
+        Ok(Self {
+            caps: Caps::from(device.features()),
+            adapter_name: adapter.get_info().name,
+            device,
+            queue,
+            surface,
+            config,
+        })
     }
 
     pub fn resize(&mut self, width: u32, height: u32) {
-        if width == 0 || height == 0 || (width == self.config.width && height == self.config.height) {
+        if width == 0 || height == 0 || (width == self.config.width && height == self.config.height)
+        {
             return;
         }
         self.config.width = width;

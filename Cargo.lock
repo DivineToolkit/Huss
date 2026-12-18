@@ -1897,6 +1897,8 @@ version = "2.0.0-alpha.0"
 dependencies = [
  "bytemuck",
  "glam",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -1925,6 +1927,7 @@ dependencies = [
  "huss-core",
  "huss-league",
  "js-sys",
+ "png",
  "regex-lite",
  "serde_json",
  "wasm-bindgen",
