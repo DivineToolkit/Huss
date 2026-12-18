@@ -15,7 +15,9 @@ number array, but that is slow for images.)
 ## Settings (settings_store.rs)
 Files in `%APPDATA%\SkinShot Studio\settings\`, one per key, written 400 ms after the last change (atomic), and on quit.
 Keys are 1.2.7's localStorage keys without `skinshot.`: `settings.v3`, `skin.<fnv1a36>`, `thumb.<root lowercase>`,
-`ae.<root>`, `ae.credit`, `lastFolder`, `theme`, `lastSeenVersion`.
+`ae.<root>`, `ae.credit`, `lastFolder`, `theme`, `lastSeenVersion`; 2.x adds `recent`.
+On the first start, migrate.rs imports 1.2.7's localStorage (a temp copy of its leveldb) into the keys 2.x does not
+have yet and saves `migrated127` (`{ at, from, imported, note }`) so it never runs again.
 
 | command | args | returns |
 |---|---|---|
