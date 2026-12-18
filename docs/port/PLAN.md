@@ -64,8 +64,8 @@ Rules: no League/Deadlock types outside their adapter crate. The renderer and ev
 Status 2026-12-18: all milestones built and merged on `tauri`. Open items:
 - M6: done (layered surfaces with normal maps, pickups and effects, minimap fog, kept conversions). The Deadlock minimap is almost all fog, as in 1.2.7 (FogExp2 at the top camera's 50000 units); not compared side by side with a 1.2.7 render.
 - M8: no updater signing key yet (updates switched off until one exists; steps in RELEASING.md). 1.2.7 settings are imported once on the first start (migrate.rs; checked read-only against this PC's data). The 1.x to 2.x path is built (latest.yml checked with 1.2.6's own electron-updater parser; NSIS hooks put 2.x into 1.x's folder, remove Electron's files and uninstall entry, fix shortcuts) and the hooks were run against scratch folders and keys, but a real end-to-end update (1.2.x clicking "Restart to update" into a real 2.0 installer) has not been run yet: do it from the pre-release (RELEASING.md, "The first 2.0 release"). The real After Effects handoff was tested by the user on 2026-12-18 and works.
-- M9: s2v remains only as a fallback for models with external meshes, borrowed animation groups or cloth roots.
-- Untested by a person: real drag-and-drop, the Ctrl+Alt+H hotkey in game, a 1080p video export speed in the app.
+- M9: done. All 159 game hero models and the maps decode natively (3 to 7 times faster than s2v, output matches it). s2v is only a fallback, plus it still exports the powerup/sewer/particle models and one sprite-sheet texture during map prep; nothing in 2.0 reads those models.
+- Untested by a person: a real Explorer drag-and-drop (the drop handler itself was tested), the Ctrl+Alt+H hotkey in game, a 1080p video export speed in the app.
 
 M9 is the last "everything in Rust" step. Until then s2v (the .NET Source 2 decoder) stays an external tool, as it is today, and thumbnails use the bundled model.json when no PSD reader is available.
 
