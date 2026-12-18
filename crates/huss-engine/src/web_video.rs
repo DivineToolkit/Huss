@@ -9,6 +9,7 @@
 //! engine.videoSetFrame(t);                 // preview at t seconds (pose + shot camera)
 //! const n = engine.videoBegin();           // export: frame count
 //! const rgba = await engine.videoRenderFrame(i);   // RGBA8, straight alpha, bottom row first
+//! await engine.videoRenderFrameInto(i, sharedBytes); // the same, written into a given (shared) buffer
 //! engine.videoEnd();
 //! engine.videoLeave();                     // orbit camera and the Poses pose back
 //! ```
@@ -225,6 +226,66 @@ impl Engine {
         Ok(wasm_bindgen_futures::future_to_promise(async move {
             let px = video_render::read_frame(&device, &buf, w, h).await.map_err(|e| JsValue::from(JsError::new(&e)))?;
             Ok(js_sys::Uint8Array::from(&px[..]).into())
+        }))
+    }
+
+    /// videoRenderFrame written into `target` (e.g. a shared frame buffer of at least width x height x 4 bytes)
+    /// instead of a new array: resolves with the byte count once it is there.
+    #[wasm_bindgen(js_name = videoRenderFrameInto)]
+    pub fn video_render_frame_into(&mut self, index: u32, target: js_sys::Uint8Array) -> Result<js_sys::Promise, JsError> {
+        let (ow, oh) = with(|st| (st.v.opts.width, st.v.opts.height))?;
+        if target.length() < ow * oh * 4 {
+            return Err(JsError::new("The frame buffer is too small."));
+        }
+        let st = STUDIO.with(|s| s.borrow_mut().take()).ok_or_else(|| JsError::new("The video studio is not open."))?;
+        self.video_pose(&st, st.v.frame_time(index));
+        let (buf, w, h) = st.v.encode_frame(&mut self.cine.borrow_mut(), index);
+        STUDIO.with(|s| *s.borrow_mut() = Some(st));
+        let device = self.cine.borrow().device.clone();
+        Ok(wasm_bindgen_futures::future_to_promise(async move {
+            let px = video_render::read_frame(&device, &buf, w, h).await.map_err(|e| JsValue::from(JsError::new(&e)))?;
+            let n = px.len() as u32;
+            if n > target.length() {
+                return Err(JsError::new("The frame buffer is too small.").into());
+            }
+            target.subarray(0, n).copy_from(&px);
+            Ok(n.into())
+        }))
+    }
+
+    /// One frame of a camera move's tile (video.js renderMovePreviews): the character at `t` seconds of move `shot`
+    /// (posed as the studio animates it, at most the studio's length), through that move's camera at
+    /// `width` x `height`, without the map and sharp. The pose goes back to `back` seconds of the studio's own
+    /// move. Resolves with `{ width, height, pixels }` (top row first), or null while an export runs.
+    #[wasm_bindgen(js_name = videoRenderMove)]
+    pub fn video_render_move(&mut self, shot: &str, t: f64, back: f64, width: u32, height: u32, samples: u32) -> Result<js_sys::Promise, JsError> {
+        let shot = crate::pose::shots::shot(shot).ok_or_else(|| JsError::new(&format!("No camera move called {shot}.")))?;
+        let st = STUDIO.with(|s| s.borrow_mut().take()).ok_or_else(|| JsError::new("The video studio is not open."))?;
+        let step = (|| {
+            let subject = st.v.subject.clone()?;
+            let o = &st.v.opts;
+            let opt = crate::pose::shots::ShotOptions { side: o.side, zoom: o.zoom, lift: o.lift, reveal: o.reveal, aspect: width as f64 / height.max(1) as f64, blur: o.blur };
+            self.video_pose(&st, t.min(o.length));
+            let cam = crate::pose::shots::camera_at(shot, t, shot.duration, &subject, &opt);
+            let mut c = self.cine.borrow_mut();
+            let center = c.subject.center;
+            let view = crate::cine::ThumbView { position: cam.position.as_vec3(), target: cam.target.as_vec3(), fov_deg: cam.fov as f32, center: Some(center) };
+            c.thumb(width, height, samples.max(1), Some(view))
+        })();
+        let back = back.clamp(0.0, st.v.opts.length);
+        self.video_pose(&st, back);
+        st.v.apply_camera(&mut self.cine.borrow_mut(), back);
+        STUDIO.with(|s| *s.borrow_mut() = Some(st));
+        let device = self.cine.borrow().device.clone();
+        Ok(wasm_bindgen_futures::future_to_promise(async move {
+            let Some((buf, w, h)) = step else { return Ok(JsValue::NULL) };
+            let d = crate::readback::read_buffer(&device, &buf).await.map_err(|e| JsValue::from(JsError::new(&e)))?;
+            let px = crate::cine::unpad(&d, w, h);
+            let o = js_sys::Object::new();
+            set(&o, "width", w.into());
+            set(&o, "height", h.into());
+            set(&o, "pixels", js_sys::Uint8Array::from(&px[..]).into());
+            Ok(o.into())
         }))
     }
 

@@ -16,6 +16,7 @@ import './app/timeline.js';
 import { buildPanel, buildModeSwitch, showTool, setMode, TOOLS } from './app/panels.js';
 import { openSkin, loadRecent, pickSkin } from './app/skin.js';
 import './app/exporter.js';
+import { setupWhatsNew } from './app/whatsnew.js';
 
 const S = ctx.state;
 ctx.Engine = Engine;
@@ -48,7 +49,9 @@ async function boot() {
   ctx.syncTimeline();
 
   if (!ctx.tauri) { ctx.toast('Not running inside Huss (no Tauri bridge).', 'error'); return; }
-  $('st-version').textContent = 'Huss ' + await ctx.invoke('version').catch(() => '');
+  const version = await ctx.invoke('version').catch(() => '');
+  $('st-version').textContent = 'Huss ' + version;
+  setupWhatsNew(version).catch((e) => console.warn('whats new', e));
   const last = await loadRecent();
   readStatus();
   watchUpdates();

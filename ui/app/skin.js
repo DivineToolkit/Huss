@@ -6,6 +6,7 @@ import { settings, useSkinSettings, saveSettings, getKey, setKey } from './setti
 import * as ui from './ui.js';
 import { buildPoseTiles, selectAnimation, generatePoseThumbs, filterPoseTiles } from './poses.js';
 import { buildPartsList } from './panels.js';
+import { showChampionIcon } from './whatsnew.js';
 
 const S = ctx.state;
 
@@ -85,6 +86,7 @@ export async function loadModel(id, { restored = false, otherSkin = false } = {}
     // a focus point picked on the last character means nothing for this one: every new model starts sharp on its face
     if (settings.dof.focus === 'point') settings.dof.focus = 'face';
     ctx.engine.setSettings(JSON.stringify(settings));
+    showChampionIcon(S.models.find((m) => m.id === id)?.champion || (S.game === 'league' ? label : ''));
     Object.assign(S, {
       loaded: true, modelId: id, modelLabel: label, parts: info.parts.map((p) => ({ ...p })), clips: clips.map((c) => ({ ...c })),
       clipIndex: -1, time: 0, playing: false, selectedBone: -1, hoverBone: -1,

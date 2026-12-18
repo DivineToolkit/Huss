@@ -102,6 +102,39 @@ function setFrame(ctx, t) {
 
 /* ------------------------------------------------------------------ the export */
 
+/** Yields to the page (clicks, Cancel) without setTimeout's 4 ms clamp. */
+const yieldNow = () => new Promise((r) => { const c = new MessageChannel(); c.port1.onmessage = () => r(); c.port2.postMessage(0); });
+
+/**
+ * Two WebView2 shared buffers of `bytes` for export `id` (src-tauri framebuf.rs), as Uint8Arrays; null when the
+ * webview cannot share memory (then frames go as the invoke body).
+ */
+async function sharedSlots(ctx, id, bytes, count = 2) {
+  const wv = window.chrome?.webview;
+  if (!wv?.addEventListener) return null;
+  const slots = new Array(count).fill(null);
+  let on = null;
+  const got = new Promise((resolve) => {
+    on = (e) => {
+      const d = e.additionalData;
+      if (d?.huss !== 'frame' || d.id !== id) return;
+      slots[d.slot] = new Uint8Array(e.getBuffer());
+      if (slots.every(Boolean)) resolve(slots);
+    };
+    wv.addEventListener('sharedbufferreceived', on);
+    setTimeout(() => resolve(null), 5000);
+  });
+  try {
+    await ctx.invoke('video_shared', { id, bytes, slots: count });
+    const r = await got;
+    if (!r) ctx.invoke('video_shared_release').catch(() => {});
+    return r;
+  } catch (err) {
+    console.info('shared frame buffers unavailable:', err);
+    return null;
+  } finally { wv.removeEventListener('sharedbufferreceived', on); }
+}
+
 /**
  * Renders the move on screen into a video (video.js exportVideo). Resolves with the saved path, or null when it was
  * cancelled, the save dialog was closed, or it failed (onProgress then gets { error }).
@@ -129,7 +162,7 @@ export async function renderVideo(ctx, opts = {}, onProgress = () => {}) {
   }
   st.exporting = true; st.playing = false;
   ctx.state.exporting = true;
-  let id = null, result = null, began = false;
+  let id = null, result = null, began = false, shared = null, sending = null;
   const cancelled = () => !!opts.signal?.aborted;
   try {
     onProgress({ text: 'Starting the video', frame: 0, frames, fraction: 0 });
@@ -141,16 +174,28 @@ export async function renderVideo(ctx, opts = {}, onProgress = () => {}) {
     const from = Math.min(frames, Math.max(0, job.resumeFrom | 0));
     if (from) onProgress({ resumed: from, frames, text: `Carrying on where the last render stopped: frame ${from + 1} of ${frames}.` });
     const t0 = performance.now();
-    // one frame in flight to the encoder while the next renders (a send resolves once ffmpeg took the frame)
-    let sending = null;
+    // Frames go to the encoder through two shared buffers when WebView2 has them (an 8 MB frame through the invoke
+    // body took ~100 ms); otherwise as the invoke body. Either way one frame is in flight to the encoder while the
+    // next renders, and the sends stay in order (a send resolves once ffmpeg took the frame).
+    shared = await sharedSlots(ctx, id, w * h * 4);
+    sending = null;
+    const free = [null, null];
     for (let f = from; f < frames && !cancelled(); f++) {
-      const raw = await engine.videoRenderFrame(f);
-      if (sending) await sending;
-      sending = ctx.invoke('video_frame', raw, { headers: { 'x-id': id } });
+      if (shared) {
+        const k = f % shared.length;
+        if (free[k]) await free[k];
+        await engine.videoRenderFrameInto(f, shared[k]);
+        const prev = sending;
+        sending = free[k] = (async () => { if (prev) await prev; await ctx.invoke('video_frame_slot', { id, slot: k }); })();
+      } else {
+        const raw = await engine.videoRenderFrame(f);
+        if (sending) await sending;
+        sending = ctx.invoke('video_frame', raw, { headers: { 'x-id': id } });
+      }
       const left = (performance.now() - t0) / (f + 1 - from) * (frames - f - 1) / 1000;
       const eta = f - from > 4 ? ` · about ${left < 90 ? Math.ceil(left) + ' s' : Math.ceil(left / 60) + ' min'} left` : '';
       onProgress({ frame: f + 1, frames, from, secondsLeft: f - from > 4 ? left : null, fraction: (f + 1) / frames, text: `Rendering frame ${f + 1} of ${frames}${eta}` });
-      await new Promise((r) => setTimeout(r, 0)); // lets Cancel work
+      await yieldNow(); // lets Cancel work
     }
     if (sending) await sending;
     const done = await ctx.invoke('video_end', { id, cancel: cancelled() });
@@ -163,6 +208,7 @@ export async function renderVideo(ctx, opts = {}, onProgress = () => {}) {
     onProgress({ error: msg, text: 'Video export failed: ' + msg });
     if (id) ctx.invoke('video_end', { id, cancel: true }).catch(() => {});
   } finally {
+    if (shared) { await Promise.allSettled([sending]); ctx.invoke('video_shared_release').catch(() => {}); }
     if (began) engine.videoEnd();
     v.format = formatWas;
     pushQuiet(ctx);
@@ -238,9 +284,12 @@ function championId(ctx) {
   return hit ? hit.id : label.toLowerCase().replace(/[^a-z0-9]/g, '');
 }
 
-/** Accent suggestions from a 160x200 render of the character (aftereffects.js skinColours; thumb.rs does the maths). */
+/**
+ * Accent suggestions from a 160x200 render of the character, waist up from the picture camera's direction
+ * (aftereffects.js skinColours with app.js previewView; thumb.rs does the maths).
+ */
 export async function skinColours(ctx) {
-  const img = await ctx.engine.renderThumb(160, 200, 2).catch(() => null);
+  const img = await Promise.resolve().then(() => ctx.engine.renderPreview(ctx.engine.getSettings(), 160, 200, 2, undefined, undefined)).catch(() => null);
   if (!img) return [];
   try { return await ctx.invoke('thumb_accent_swatches', img.pixels, { headers: { 'x-width': String(img.width), 'x-height': String(img.height) } }); } catch { return []; }
 }
@@ -401,6 +450,55 @@ export async function waitForAfterEffects(ctx, seconds) {
 
 /* ------------------------------------------------------------------ the page: panels, export bar, dialog */
 
+/* ------------------------------------------------------------------ camera move tiles (video.js renderMovePreviews) */
+
+const MOVE_W = 192, MOVE_H = 120, MOVE_FRAMES = 8;
+/** name -> { canvas, g, frames: ImageData[], timer } */
+const moves = new Map();
+const movesState = { stale: true, busy: false, timer: 0 };
+
+/** The move tiles need drawing again (the character, pose, look or the move's fine-tuning changed). */
+function markMovesStale(ctx) {
+  movesState.stale = true;
+  clearTimeout(movesState.timer);
+  movesState.timer = setTimeout(() => renderMovePreviews(ctx), 400);
+}
+
+/**
+ * Renders every camera move with the character: a few frames from start to end through that move's camera,
+ * without the map. Only while the Camera path tiles are on screen; frames are kept until something changes.
+ */
+async function renderMovePreviews(ctx) {
+  if (!movesState.stale || !moves.size) return;
+  const S = ctx.state;
+  if (S.mode !== 'video' || S.tool !== 'shot' || !S.loaded || !ctx.engine?.videoOn()) return; // drawn when shown
+  if (movesState.busy || st.exporting || st.playing || S.orbiting) { clearTimeout(movesState.timer); movesState.timer = setTimeout(() => renderMovePreviews(ctx), 400); return; }
+  movesState.stale = false;
+  movesState.busy = true;
+  const all = shots(ctx);
+  try {
+    for (const [name, m] of moves) {
+      const s = all[name];
+      if (!s) continue;
+      const frames = [];
+      for (let i = 0; i < MOVE_FRAMES; i++) {
+        // something changed or playback started: these frames are old already
+        if (movesState.stale || st.exporting || st.playing || S.mode !== 'video' || !ctx.engine.videoOn()) { movesState.stale = true; return; }
+        const t = (s.duration * i) / (MOVE_FRAMES - 1);
+        const pic = await ctx.engine.videoRenderMove(name, t, st.time, MOVE_W, MOVE_H, 2).catch(() => null);
+        if (pic) frames.push(new ImageData(new Uint8ClampedArray(pic.pixels.buffer, pic.pixels.byteOffset, pic.pixels.byteLength), pic.width, pic.height));
+      }
+      m.frames = frames;
+      clearInterval(m.timer);
+      if (frames.length) m.g.putImageData(frames[frames.length - 1], 0, 0);
+    }
+  } finally {
+    movesState.busy = false;
+    if (ctx.engine?.videoOn() && !st.exporting) ctx.engine.videoSetFrame(st.time);
+    if (movesState.stale) markMovesStale(ctx);
+  }
+}
+
 /** Mounts the studio into W3's panels (panels.js setMode) and plugs it into ctx. */
 export function mountVideo(ctx, { motion, shotLeft, shotRight, exportBar }) {
   const ui = ctx.ui, v = V(ctx);
@@ -425,9 +523,25 @@ export function mountVideo(ctx, { motion, shotLeft, shotRight, exportBar }) {
   /* ----- Camera path: the moves on the left ----- */
   const all = shots(ctx);
   ui.header(shotLeft, 'Camera path', { count: Object.keys(all).length });
-  ui.tiles(shotLeft, Object.keys(all).map((name) => ({ name, desc: all[name].hint, media: ui.el('span', { class: 'vmove', text: MOVE_INFO[name] || '' }) })), {
+  // each tile shows where the move ends; hovering plays the move as a little flipbook (video.js renderMovePreviews)
+  for (const name of Object.keys(all)) {
+    const canvas = ui.el('canvas', { width: MOVE_W, height: MOVE_H });
+    moves.set(name, { canvas, g: canvas.getContext('2d'), frames: [], timer: 0 });
+  }
+  const shotGrid = ui.tiles(shotLeft, Object.keys(all).map((name) => ({ name, desc: `${all[name].hint || ''}${all[name].hint ? '. ' : ''}${MOVE_INFO[name] || ''}`, media: moves.get(name).canvas })), {
     onPick: (name) => { if (!st.exporting) chooseShot(ctx, name).then(() => setFrame(ctx, 0)); },
     isActive: (name) => v.shot === name,
+    cls: 'vmove-tile',
+  });
+  [...shotGrid.children].forEach((tile, i) => {
+    const m = moves.get(Object.keys(all)[i]);
+    tile.addEventListener('pointerenter', () => {
+      if (m.frames.length < 2) return;
+      let k = 0;
+      clearInterval(m.timer);
+      m.timer = setInterval(() => { m.g.putImageData(m.frames[k], 0, 0); k = (k + 1) % m.frames.length; }, 110);
+    });
+    tile.addEventListener('pointerleave', () => { clearInterval(m.timer); if (m.frames.length) m.g.putImageData(m.frames[m.frames.length - 1], 0, 0); });
   });
 
   /* ----- Camera path: its settings on the right ----- */
@@ -494,6 +608,7 @@ export function mountVideo(ctx, { motion, shotLeft, shotRight, exportBar }) {
     st.playing = false; st.time = 0;
     ctx.engine.videoEnter(deadlockOf(ctx));
     setFrame(ctx, 0);
+    markMovesStale(ctx);
     ui.refreshAll();
     ctx.invoke('video_check').then((j) => { if (!j.ffmpeg) ctx.toast('ffmpeg is not installed, so videos cannot be saved yet. Install it with: winget install ffmpeg', 'error'); }).catch(() => {});
   };
@@ -518,9 +633,11 @@ export function mountVideo(ctx, { motion, shotLeft, shotRight, exportBar }) {
   };
   // settings, pose and model changes while the studio is on
   const live = () => ctx.state.mode === 'video' && !st.exporting && ctx.engine?.videoOn();
-  ctx.on('settings', () => { if (live()) { ctx.engine.videoUpdate(); setFrame(ctx, st.time); } });
-  ctx.on('pose', () => { if (live()) { ctx.engine.videoUpdate(ctx.state.clipIndex, ctx.state.time || 0); setFrame(ctx, st.time); } });
-  ctx.on('model', () => { if (ctx.state.mode === 'video' && !st.exporting) { ctx.engine.videoLeave(); enter(); } });
+  ctx.on('settings', () => { markMovesStale(ctx); if (live()) { ctx.engine.videoUpdate(); setFrame(ctx, st.time); } });
+  ctx.on('pose', () => { markMovesStale(ctx); if (live()) { ctx.engine.videoUpdate(ctx.state.clipIndex, ctx.state.time || 0); setFrame(ctx, st.time); } });
+  ctx.on('model', () => { markMovesStale(ctx); if (ctx.state.mode === 'video' && !st.exporting) { ctx.engine.videoLeave(); enter(); } });
+  ctx.on('tool', () => renderMovePreviews(ctx));
+  ctx.renderMovePreviews = () => renderMovePreviews(ctx);
   ui.refreshAll();
 }
 
@@ -632,7 +749,7 @@ async function openAeDialog(ctx) {
 function injectStyle() {
   if (document.getElementById('video-style')) return;
   document.head.append(Object.assign(document.createElement('style'), { id: 'video-style', textContent: `
-.vmove { display: flex; align-items: center; justify-content: center; height: 100%; padding: 6px; text-align: center; opacity: .7; font-size: 11px; }
+.tile.vmove-tile .img { aspect-ratio: 192 / 120; }
 .vveil { position: fixed; inset: 0; z-index: 50; background: #0008; display: flex; align-items: center; justify-content: center; }
 .vsheet { width: 440px; max-height: 88vh; overflow: auto; background: var(--bg-1); border: 1px solid var(--line); border-radius: 8px; padding: 14px 16px; box-shadow: 0 16px 48px #000a; }
 .vsheet h2 { margin: 0 0 4px; font-size: 14px; }
