@@ -855,9 +855,15 @@ fn sanitize(v: Vec3) -> Vec3 {
     )
 }
 
-fn write_core(model: &Skel, src: &dyn Source, name: String, retarget: Option<&Retarget>) -> Anim {
+fn write_core(model: &Skel, src: &dyn Source, name: String, retarget: Option<&Retarget>, pins: &[ClothPin]) -> Anim {
     let n = model.len();
     let deltas = src.additive();
+    // no cloth solver here: each procedural cloth root follows its anchor bone rigidly (not for deltas)
+    let pin_of: HashMap<usize, &ClothPin> = if deltas { HashMap::new() } else { pins.iter().map(|p| (p.bone, p)).collect() };
+    let mut anchors: Vec<usize> = pin_of.values().map(|p| p.anchor).collect();
+    anchors.sort_unstable();
+    anchors.dedup();
+    let mut anchor_pose: HashMap<usize, Mat4> = HashMap::new();
     let mut frame: Vec<FrameBone> = if deltas {
         vec![FrameBone { pos: Vec3::ZERO, rot: Quat::IDENTITY, scale: 1.0 }; n]
     } else {
@@ -944,10 +950,32 @@ fn write_core(model: &Skel, src: &dyn Source, name: String, retarget: Option<&Re
         } else {
             Mat4::IDENTITY
         };
+        for &a in &anchors {
+            // AccumulateLocalPose: the anchor's model-space pose from this frame's locals
+            let mut m = Mat4::IDENTITY;
+            let mut b = a as i32;
+            while b >= 0 {
+                let k = b as usize;
+                m = Mat4::from_scale_rotation_translation(ls[k], lr[k], lp[k]) * m;
+                b = model.parents[k];
+            }
+            anchor_pose.insert(a, m);
+        }
         for i in 0..n {
             let (mut p, mut r, mut s) = (lp[i], lr[i], ls[i]);
             let root = model.root(i);
-            if root_motion && root {
+            if let Some(pin) = pin_of.get(&i) {
+                // pinned to the anchor; cloth roots are roots, so root motion applies too
+                let mut local = anchor_pose[&pin.anchor] * pin.offset;
+                if root_motion {
+                    local = motion * local;
+                }
+                if let Some((ss, rr, tt)) = decompose(&local) {
+                    p = tt;
+                    r = rr;
+                    s = ss;
+                }
+            } else if root_motion && root {
                 let local = motion * Mat4::from_scale_rotation_translation(s, r, p);
                 match decompose(&local) {
                     Some((ss, rr, tt)) => {
@@ -1021,6 +1049,105 @@ fn write_core(model: &Skel, src: &dyn Source, name: String, retarget: Option<&Re
     Anim { name, additive: src.additive(), tracks }
 }
 
+// ---------------------------------------------------------------- cloth roots (Model.GetClothRootPins)
+
+const FLAG_CLOTH: i64 = 0x8;
+const FLAG_PROCEDURAL_CLOTH: i64 = 0x8 | 0x400000;
+
+/// A procedural cloth root held to the animated bone it hangs from (the cloth is not simulated).
+struct ClothPin {
+    bone: usize,
+    anchor: usize,
+    /// The root's bind pose in the anchor's model-space bind frame.
+    offset: Mat4,
+}
+
+/// Each procedural cloth root bone, pinned to the first animated bone up the parent chain of its cloth control
+/// node (the model's embedded FeModel), or else to the first plain cloth bone. Roots with neither stay unpinned.
+fn cloth_pins(model: &Model, skel: &Skel) -> Vec<ClothPin> {
+    let flags = model.data.at("m_modelSkeleton").at("m_nFlag").ints();
+    let phys = model.res.kv("CTRL").ok().and_then(|c| {
+        let e = c.at("embedded_physics");
+        if e.is_null() { None } else { block_kv(&model.res, e.at("phys_data_block").int()) }
+    });
+    pins_of(skel, &flags, phys.as_ref().map(|p| p.at("m_pFeModel")))
+}
+
+/// Cloth pins from the bone flags and the cloth model (PHYS m_pFeModel).
+fn pins_of(skel: &Skel, flags: &[i64], fe: Option<&KV>) -> Vec<ClothPin> {
+    let flag = |i: usize| flags.get(i).copied().unwrap_or(0);
+    let is_pc = |i: usize| flag(i) & FLAG_PROCEDURAL_CLOTH == FLAG_PROCEDURAL_CLOTH;
+    let roots: Vec<usize> = (0..skel.len()).filter(|&i| skel.root(i) && is_pc(i)).collect();
+    if roots.is_empty() {
+        return Vec::new();
+    }
+    let fallback = (0..skel.len()).find(|&i| flag(i) & FLAG_PROCEDURAL_CLOTH == FLAG_CLOTH);
+    // bone lookup by name like StringToken hashes (case-insensitive, the last bone of a name wins)
+    let mut by_name: HashMap<String, usize> = HashMap::new();
+    for (i, n) in skel.names.iter().enumerate() {
+        by_name.insert(n.to_lowercase(), i);
+    }
+    let mut node_names: Vec<String> = Vec::new();
+    let mut node_anchor: Vec<i64> = Vec::new();
+    if let Some(fe) = fe.filter(|f| !f.at("m_CtrlName").is_empty()) {
+        node_names = fe.at("m_CtrlName").strings();
+        let count = node_names.len();
+        let mut parents = vec![-1i64; count];
+        for o in fe.at("m_CtrlOffsets").arr() {
+            let child = o.at("nCtrlChild").int();
+            if child >= 0 && (child as usize) < count {
+                parents[child as usize] = o.at("nCtrlParent").int();
+            }
+        }
+        for (node, &p) in fe.at("m_SkelParents").ints().iter().enumerate().take(count) {
+            if p >= 0 {
+                parents[node] = p;
+            }
+        }
+        let animated: Vec<i64> = node_names
+            .iter()
+            .map(|n| match by_name.get(&n.to_lowercase()) {
+                Some(&b) if !is_pc(b) => b as i64,
+                _ => -1,
+            })
+            .collect();
+        node_anchor = vec![-1; count];
+        for node in 0..count {
+            let mut p = parents[node];
+            let mut depth = 0;
+            while depth < count && p >= 0 && (p as usize) < count {
+                if animated[p as usize] >= 0 {
+                    node_anchor[node] = animated[p as usize];
+                    break;
+                }
+                p = parents[p as usize];
+                depth += 1;
+            }
+        }
+    }
+    // model-space bind poses (rotation and translation only, like Bone.BindPose)
+    let mut world = vec![Mat4::IDENTITY; skel.len()];
+    for &i in &skel.order {
+        let p = skel.parents[i];
+        world[i] = if p >= 0 { world[p as usize] * skel.bind_local(i) } else { skel.bind_local(i) };
+    }
+    let mut pins = Vec::new();
+    for r in roots {
+        let mut anchor = fallback.map(|f| f as i64).unwrap_or(-1);
+        if let Some(node) = node_names.iter().position(|n| *n == skel.names[r]) {
+            if node_anchor[node] >= 0 {
+                anchor = node_anchor[node];
+            }
+        }
+        if anchor < 0 {
+            continue;
+        }
+        let a = anchor as usize;
+        pins.push(ClothPin { bone: r, anchor: a, offset: invert(&world[a]) * skel.bind_local(r) });
+    }
+    pins
+}
+
 // ---------------------------------------------------------------- AnimGraph 2 clip discovery
 
 fn collect_clips(loader: &Loader, graph: &str, visited: &mut HashSet<String>, clips: &mut Vec<String>) {
@@ -1042,6 +1169,201 @@ fn collect_clips(loader: &Loader, graph: &str, visited: &mut HashSet<String>, cl
     }
 }
 
+// ---------------------------------------------------------------- legacy sequence sources
+
+/// One block of segment-compressed animation data with its decode key (and the sequence descriptions of an
+/// embedded group).
+struct AnimSet {
+    anim: KV,
+    key: KV,
+    seqs: Option<KV>,
+}
+
+/// The model's embedded animation (CTRL embedded_animation: ANIM, AGRP and ASEQ blocks).
+fn embedded_set(res: &Resource) -> Option<AnimSet> {
+    let ctrl = res.kv("CTRL").ok()?;
+    let e = ctrl.at("embedded_animation");
+    if e.is_null() {
+        return None;
+    }
+    let group = block_kv(res, e.at("group_data_block").int())?;
+    let anim = block_kv(res, e.at("anim_data_block").int())?;
+    let si = e.at("seqgroup_data_block").int();
+    let seqs = if si > 0 { block_kv(res, si) } else { None };
+    Some(AnimSet { anim, key: group.at("m_decodeKey").clone(), seqs })
+}
+
+/// The standalone animation groups (.vagrp) a model references (AnimationGroupLoader): the group's own ANIM
+/// block, or else each animation file of m_localHAnimArray, all with the group's decode key.
+fn group_sets(loader: &Loader, data: &KV) -> Vec<Option<AnimSet>> {
+    let mut out = Vec::new();
+    for g in data.at("m_refAnimGroups").strings() {
+        if g.is_empty() {
+            continue;
+        }
+        let Some(res) = loader.read_compiled(&g).and_then(|b| Resource::parse(b).ok()) else { continue };
+        let Ok(gd) = res.kv("DATA") else { continue };
+        let key = gd.at("m_decodeKey").clone();
+        if res.block("ANIM").is_some() {
+            out.push(res.kv("ANIM").ok().map(|anim| AnimSet { anim, key: key.clone(), seqs: None }));
+        } else {
+            for f in gd.at("m_localHAnimArray").strings() {
+                if f.is_empty() {
+                    continue;
+                }
+                let anim = loader.read_compiled(&f).and_then(|b| Resource::parse(b).ok()).and_then(|r| r.kv("DATA").ok());
+                out.push(anim.map(|anim| AnimSet { anim, key: key.clone(), seqs: None }));
+            }
+        }
+    }
+    out
+}
+
+// ---------------------------------------------------------------- AnimGraph 1 additive sequences
+
+/// Sequence names an AnimGraph 1 graph (the model key values' anim_graph_resource) only ever plays as additive
+/// layers (AnimationGraph1Additive): what sits under an add node's additive input or an additive aim matrix,
+/// lower-cased and without the '@' prefix. `included` are the names of the sequences of included models, which
+/// follow the model's own in a compiled graph's sequence indices.
+fn ag1_additive_sequences(loader: &Loader, model: &Model, included: &[String]) -> HashSet<String> {
+    let out = HashSet::new();
+    let text = model.data.at("m_modelInfo").at("m_keyValueText").str();
+    if !text.starts_with("<!-- kv3 ") || text.len() < 140 {
+        return out;
+    }
+    let Ok(kv) = crate::kv3::parse(text) else { return out };
+    let kv = KV::from_kv3(&kv);
+    let graph = kv.at("anim_graph_resource").str();
+    if graph.is_empty() {
+        return out;
+    }
+    let Some(root) = loader.read_compiled(graph).and_then(|b| Resource::parse(b).ok()).and_then(|r| r.kv("DATA").ok()) else { return out };
+    // a compiled graph's m_hSequence indexes the model's non-empty local sequence names, then the included
+    // models' sequences
+    let ctrl = model.res.kv("CTRL").ok();
+    let si = ctrl.as_ref().map(|c| c.at("embedded_animation").at("seqgroup_data_block").int()).unwrap_or(-1);
+    let seqs = if si > 0 { block_kv(&model.res, si) } else { None };
+    let mut names: Vec<String> = seqs.map(|s| s.at("m_localSequenceNameArray").strings()).unwrap_or_default();
+    names.extend(included.iter().cloned());
+    names.retain(|n| !n.is_empty());
+    ag1_additive_in(&root, &names)
+}
+
+/// The additive-only sequences of an AnimGraph 1 graph's DATA (`names`: sequence index to name).
+fn ag1_additive_in(root: &KV, names: &[String]) -> HashSet<String> {
+    let mut out = HashSet::new();
+    let mut add = |name: &str| {
+        if !name.is_empty() {
+            out.insert(name.strip_prefix('@').unwrap_or(name).to_lowercase());
+        }
+    };
+    if root.at("_class").str() == "CAnimationGraph" {
+        // uncompiled: nodes keyed by id, links are { m_id } under keys naming a child or node
+        let mut nodes: HashMap<i64, &KV> = HashMap::new();
+        for e in root.at("m_nodes").arr() {
+            nodes.insert(e.at("key").at("m_id").int(), e.at("value"));
+        }
+        fn links(v: &KV, key: Option<&str>, out: &mut Vec<i64>) {
+            let child_key = key.is_some_and(|k| {
+                let k = k.to_lowercase();
+                k.contains("child") || k.contains("node")
+            });
+            if child_key && matches!(v, KV::Obj(_)) && v.get("m_id").is_some() {
+                out.push(v.at("m_id").int());
+                return;
+            }
+            match v {
+                KV::Obj(o) => o.iter().for_each(|(k, x)| links(x, Some(k), out)),
+                KV::Arr(a) => a.iter().for_each(|x| links(x, None, out)),
+                _ => {}
+            }
+        }
+        let mut roots = Vec::new();
+        let mut ids: Vec<&i64> = nodes.keys().collect();
+        ids.sort();
+        for id in ids {
+            let n = nodes[id];
+            match n.at("_class").str() {
+                "CAddAnimNode" if n.get("m_additiveChildID").is_some() => roots.push(n.at("m_additiveChildID").at("m_id").int()),
+                "CAimMatrixAnimNode" if n.at("m_blendMode").str().contains("Additive") => add(n.at("m_sequenceName").str()),
+                _ => {}
+            }
+        }
+        let mut visited = HashSet::new();
+        let mut stack: Vec<i64> = roots.into_iter().rev().collect();
+        while let Some(id) = stack.pop() {
+            if id == 0xFFFF_FFFF || !visited.insert(id) {
+                continue;
+            }
+            let Some(n) = nodes.get(&id) else { continue };
+            match n.at("_class").str() {
+                "CSubtractAnimNode" => continue,
+                "CSequenceAnimNode" => add(n.at("m_sequenceName").str()),
+                _ => {}
+            }
+            let mut kids = Vec::new();
+            if let KV::Obj(o) = n {
+                o.iter().for_each(|(k, x)| links(x, Some(k), &mut kids));
+            }
+            stack.extend(kids.into_iter().rev());
+        }
+    } else {
+        // compiled: nodes by index, links are { m_nodeIndex } anywhere under a node
+        let container = root.get("m_pSharedData").unwrap_or(root);
+        let nodes = container.at("m_nodes").arr();
+        let seq_of = |n: &KV, add: &mut dyn FnMut(&str)| {
+            if let Some(i) = n.get("m_hSequence").map(|h| h.int()).filter(|&i| i >= 0) {
+                match names.get(i as usize) {
+                    Some(s) => add(s),
+                    None => add(&format!("sequence_{i}")),
+                }
+            }
+        };
+        fn links(v: &KV, out: &mut Vec<i64>) {
+            let kids: Vec<&KV> = match v {
+                KV::Obj(o) => o.iter().map(|(_, x)| x).collect(),
+                KV::Arr(a) => a.iter().collect(),
+                _ => return,
+            };
+            for x in kids {
+                if matches!(x, KV::Obj(_)) && x.get("m_nodeIndex").is_some() {
+                    out.push(x.at("m_nodeIndex").int());
+                } else {
+                    links(x, out);
+                }
+            }
+        }
+        let mut roots = Vec::new();
+        for n in nodes {
+            match n.at("_class").str() {
+                "CAddUpdateNode" => {
+                    if let Some(c) = n.get("m_pChild2").filter(|c| c.get("m_nodeIndex").is_some()) {
+                        roots.push(c.at("m_nodeIndex").int());
+                    }
+                }
+                "CAimMatrixUpdateNode" if n.at("m_opFixedSettings").at("m_eBlendMode").str().contains("Additive") => seq_of(n, &mut add),
+                _ => {}
+            }
+        }
+        let mut visited = HashSet::new();
+        let mut stack: Vec<i64> = roots.into_iter().rev().collect();
+        while let Some(i) = stack.pop() {
+            if i < 0 || i as usize >= nodes.len() || !visited.insert(i) {
+                continue;
+            }
+            let n = &nodes[i as usize];
+            if n.at("_class").str() == "CSubtractUpdateNode" {
+                continue;
+            }
+            seq_of(n, &mut add);
+            let mut kids = Vec::new();
+            links(n, &mut kids);
+            stack.extend(kids.into_iter().rev());
+        }
+    }
+    out
+}
+
 // ---------------------------------------------------------------- export
 
 /// Every animation of the hero as glTF animations (bone i is node `bone_nodes[i]`), written into `w`.
@@ -1051,14 +1373,7 @@ pub fn export(loader: &Loader, model: &Model, bone_nodes: &[usize], w: &mut Writ
         return Ok(Vec::new());
     }
     let d = &model.data;
-    // what this port leaves to Source 2 Viewer
-    let flags = d.at("m_modelSkeleton").at("m_nFlag").ints();
-    if (0..skel.len()).any(|i| skel.root(i) && flags.get(i).is_some_and(|f| f & 0x400008 == 0x400008)) {
-        return Err("cloth root bones are not supported natively".into());
-    }
-    if !d.at("m_refAnimGroups").arr().is_empty() || d.at("m_refAnimIncludeModels").arr().iter().any(|m| !m.str().is_empty()) {
-        return Err("external animation groups are not supported natively".into());
-    }
+    let pins = cloth_pins(model, &skel);
 
     // AnimGraph 2 clips, loaded in parallel
     let mut visited = HashSet::new();
@@ -1070,36 +1385,43 @@ pub fn export(loader: &Loader, model: &Model, bone_nodes: &[usize], w: &mut Writ
         }
     }
     let clips: Vec<Clip> = crate::vdecode::parallel_vec(&clip_names, |c| Clip::load(loader, c)).into_iter().flatten().collect();
-    let additive_stems: HashSet<String> = clips
-        .iter()
-        .filter(|c| c.additive)
-        .map(|c| c.name.rsplit('/').next().unwrap_or(&c.name).to_lowercase())
-        .collect();
+    // legacy sequences (Model.GetAllAnimations order: embedded, standalone animation groups, then the models
+    // whose animations this one includes), each set decoded onto this skeleton
+    let mut sets: Vec<AnimSet> = embedded_set(&model.res).into_iter().chain(group_sets(loader, d).into_iter().flatten()).collect();
+    let own = sets.len();
+    for m in d.at("m_refAnimIncludeModels").strings() {
+        if m.is_empty() {
+            continue;
+        }
+        let Some(res) = loader.read_compiled(&m).and_then(|b| Resource::parse(b).ok()) else { continue };
+        let Ok(md) = res.kv("DATA") else { continue };
+        sets.extend(embedded_set(&res));
+        sets.extend(group_sets(loader, &md).into_iter().flatten());
+    }
+    let segments: Vec<Vec<Segment>> = sets.iter().map(|s| segments_of(&s.anim, &s.key, &skel)).collect();
+    let mut list: Vec<Sequence> = Vec::new();
+    let mut included_names = Vec::new();
+    for (i, (set, segs)) in sets.iter().zip(&segments).enumerate() {
+        let seqs = embedded(model, &set.anim, set.seqs.as_ref(), segs);
+        if i >= own {
+            included_names.extend(seqs.iter().map(|s| s.name.clone()));
+        }
+        list.extend(seqs);
+    }
 
-    // embedded sequences
+    // additive flags: AnimGraph 1 additive inputs, clips of the same name, both through '@' aliases
+    let mut additive_stems = ag1_additive_sequences(loader, model, &included_names);
+    additive_stems.extend(clips.iter().filter(|c| c.additive).map(|c| c.name.rsplit('/').next().unwrap_or(&c.name).to_lowercase()));
+    for s in &mut list {
+        let stem = s.name.strip_prefix('@').unwrap_or(&s.name).to_lowercase();
+        s.additive |= additive_stems.contains(&stem);
+    }
     let mut anims: Vec<Anim> = Vec::new();
     let mut written = HashSet::new();
-    let ctrl = model.res.kv("CTRL").ok();
-    let emb = ctrl.as_ref().map(|c| c.at("embedded_animation"));
-    if let Some(e) = emb.filter(|e| !e.is_null()) {
-        let group = block_kv(&model.res, e.at("group_data_block").int());
-        let anim = block_kv(&model.res, e.at("anim_data_block").int());
-        let si = e.at("seqgroup_data_block").int();
-        let seqs = if si > 0 { block_kv(&model.res, si) } else { None };
-        if let (Some(group), Some(anim)) = (group, anim) {
-            let key = group.at("m_decodeKey");
-            let segments = segments_of(&anim, key, &skel);
-            let mut list = embedded(model, &anim, seqs.as_ref(), &segments);
-            for s in &mut list {
-                let stem = s.name.strip_prefix('@').unwrap_or(&s.name).to_lowercase();
-                s.additive |= additive_stems.contains(&stem);
-            }
-            let done = crate::vdecode::parallel_vec(&list, |s| write_core(&skel, s, s.name.clone(), None));
-            for a in done {
-                written.insert(a.name.clone());
-                anims.push(a);
-            }
-        }
+    let done = crate::vdecode::parallel_vec(&list, |s| write_core(&skel, s, s.name.clone(), None, &pins));
+    for a in done {
+        written.insert(a.name.clone());
+        anims.push(a);
     }
 
     // clips, retargeted from their skeletons
@@ -1118,7 +1440,7 @@ pub fn export(loader: &Loader, model: &Model, bone_nodes: &[usize], w: &mut Writ
     let todo: Vec<&Clip> = todo.into_iter().filter(|c| seen.insert(c.name.clone())).collect();
     let done = crate::vdecode::parallel_vec(&todo, |c| {
         let rt = retargets.get(c.skeleton.as_str()).and_then(|r| r.as_ref())?;
-        Some(write_core(&skel, *c, c.name.clone(), Some(rt)))
+        Some(write_core(&skel, *c, c.name.clone(), Some(rt), &pins))
     });
     anims.extend(done.into_iter().flatten());
 
@@ -1158,4 +1480,133 @@ fn anim_json(w: &mut Writer, a: Anim) -> Value {
         v["extras"] = json!({ "additive": true, "additive_base": "bindpose", "additive_composed": false });
     }
     v
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn obj(v: Vec<(&str, KV)>) -> KV {
+        KV::Obj(v.into_iter().map(|(k, x)| (k.to_string(), x)).collect())
+    }
+    fn link(key: &str, i: i64) -> (&str, KV) {
+        (key, obj(vec![("m_nodeIndex", KV::Int(i))]))
+    }
+
+    struct Frames {
+        frames: Vec<Vec<FrameBone>>,
+        additive: bool,
+    }
+    impl Source for Frames {
+        fn frame_count(&self) -> usize {
+            self.frames.len()
+        }
+        fn fps(&self) -> f32 {
+            30.0
+        }
+        fn additive(&self) -> bool {
+            self.additive
+        }
+        fn is_clip(&self) -> bool {
+            false
+        }
+        fn has_movement(&self) -> bool {
+            false
+        }
+        fn movement(&self, _: usize) -> Movement {
+            Movement { pos: Vec3::ZERO, angle: 0.0 }
+        }
+        fn decode(&self, frame: usize, bones: &mut [FrameBone]) {
+            bones.copy_from_slice(&self.frames[frame]);
+        }
+    }
+
+    /// root -> arm, and a procedural cloth root whose cloth node hangs from the arm's node
+    fn skel() -> (Skel, Vec<i64>, KV) {
+        let s = Skel::new(
+            vec!["root".into(), "arm".into(), "cape".into()],
+            vec![-1, 0, -1],
+            vec![Vec3::ZERO, Vec3::new(0.0, 0.0, 10.0), Vec3::new(0.0, 0.0, 12.0)],
+            vec![Quat::IDENTITY; 3],
+            vec![1.0; 3],
+        );
+        let flags = vec![0x40, 0x40, FLAG_PROCEDURAL_CLOTH];
+        let fe = obj(vec![
+            ("m_CtrlName", KV::Arr(vec![KV::Str("arm".into()), KV::Str("$cloth_0".into()), KV::Str("cape".into())])),
+            ("m_SkelParents", KV::Arr(vec![KV::Int(-1), KV::Int(0), KV::Int(-1)])),
+            ("m_CtrlOffsets", KV::Arr(vec![obj(vec![("nCtrlParent", KV::Int(1)), ("nCtrlChild", KV::Int(2))])])),
+        ]);
+        (s, flags, fe)
+    }
+
+    #[test]
+    fn cloth_roots_pin_to_the_animated_bone_above_their_cloth_node() {
+        let (s, flags, fe) = skel();
+        let pins = pins_of(&s, &flags, Some(&fe));
+        assert_eq!(pins.len(), 1);
+        assert_eq!((pins[0].bone, pins[0].anchor), (2, 1));
+        // without a cloth model nothing is a plain cloth bone, so there is no anchor to fall back on
+        assert!(pins_of(&s, &flags, None).is_empty());
+        let mut f2 = flags.clone();
+        f2[1] = FLAG_CLOTH;
+        assert_eq!(pins_of(&s, &f2, None)[0].anchor, 1);
+    }
+
+    #[test]
+    fn pinned_cloth_root_follows_its_anchor() {
+        let (s, flags, fe) = skel();
+        let pins = pins_of(&s, &flags, Some(&fe));
+        let turn = Quat::from_rotation_x(std::f32::consts::FRAC_PI_2);
+        let mut frame = bind_frame(&s);
+        frame[0].rot = turn;
+        // the cape's own (solver-less) data is ignored
+        frame[2].pos = Vec3::new(100.0, 0.0, 0.0);
+        let src = Frames { frames: vec![frame.clone(), frame], additive: false };
+        let a = write_core(&s, &src, "turn".into(), None, &pins);
+        let t = a.tracks.iter().find(|t| t.node == 3 && t.path == "translation").unwrap();
+        let r = a.tracks.iter().find(|t| t.node == 3 && t.path == "rotation").unwrap();
+        let (bp, br) = bake(turn * Vec3::new(0.0, 0.0, 12.0), turn, true);
+        assert!(Vec3::from_slice(&t.values[..3]).distance(bp) < 1e-5, "{:?} vs {bp:?}", &t.values[..3]);
+        assert!(Quat::from_slice(&r.values[..4]).dot(br).abs() > 0.99999);
+        // additive deltas are written as they are
+        let mut d = vec![FrameBone { pos: Vec3::ZERO, rot: Quat::IDENTITY, scale: 1.0 }; 3];
+        d[2].pos = Vec3::new(1.0, 0.0, 0.0);
+        let a = write_core(&s, &Frames { frames: vec![d], additive: true }, "d".into(), None, &pins);
+        let t = a.tracks.iter().find(|t| t.node == 3 && t.path == "translation").unwrap();
+        assert!(Vec3::from_slice(&t.values[..3]).distance(bake(Vec3::X, Quat::IDENTITY, true).0) < 1e-6);
+    }
+
+    #[test]
+    fn ag1_additive_inputs_of_a_compiled_graph() {
+        let nodes = KV::Arr(vec![
+            obj(vec![("_class", KV::Str("CAddUpdateNode".into())), link("m_pChild1", 6), link("m_pChild2", 1)]),
+            obj(vec![("_class", KV::Str("CBlendUpdateNode".into())), ("m_children", KV::Arr(vec![obj(vec![link("m_pChild", 2)]), obj(vec![("m_nodeIndex", KV::Int(3))])]))]),
+            obj(vec![("_class", KV::Str("CSequenceUpdateNode".into())), ("m_hSequence", KV::Int(1))]),
+            obj(vec![("_class", KV::Str("CSubtractUpdateNode".into())), link("m_pChild1", 4)]),
+            obj(vec![("_class", KV::Str("CSequenceUpdateNode".into())), ("m_hSequence", KV::Int(0))]),
+            obj(vec![("_class", KV::Str("CAimMatrixUpdateNode".into())), ("m_opFixedSettings", obj(vec![("m_eBlendMode", KV::Str("AimMatrixBlendMode_Additive".into()))])), ("m_hSequence", KV::Int(2))]),
+            obj(vec![("_class", KV::Str("CSequenceUpdateNode".into())), ("m_hSequence", KV::Int(3))]),
+        ]);
+        let root = obj(vec![("m_pSharedData", obj(vec![("m_nodes", nodes)]))]);
+        let names: Vec<String> = ["idle", "@flinch", "aim", "run"].iter().map(|s| s.to_string()).collect();
+        let got = ag1_additive_in(&root, &names);
+        let mut got: Vec<_> = got.into_iter().collect();
+        got.sort();
+        assert_eq!(got, ["aim", "flinch"]);
+    }
+
+    #[test]
+    fn ag1_additive_inputs_of_an_uncompiled_graph() {
+        let id = |i: i64| obj(vec![("m_id", KV::Int(i))]);
+        let node = |i: i64, v: KV| obj(vec![("key", id(i)), ("value", v)]);
+        let nodes = KV::Arr(vec![
+            node(1, obj(vec![("_class", KV::Str("CAddAnimNode".into())), ("m_baseChildID", id(4)), ("m_additiveChildID", id(2))])),
+            node(2, obj(vec![("_class", KV::Str("CChoiceAnimNode".into())), ("m_children", KV::Arr(vec![obj(vec![("m_nodeID", id(3))]), obj(vec![("m_nodeID", id(0xFFFF_FFFF))])])), ("m_paramID", id(4))])),
+            node(3, obj(vec![("_class", KV::Str("CSequenceAnimNode".into())), ("m_sequenceName", KV::Str("@Gesture_Wave".into()))])),
+            node(4, obj(vec![("_class", KV::Str("CSequenceAnimNode".into())), ("m_sequenceName", KV::Str("idle".into()))])),
+        ]);
+        let root = obj(vec![("_class", KV::Str("CAnimationGraph".into())), ("m_nodes", nodes)]);
+        let got: Vec<_> = ag1_additive_in(&root, &[]).into_iter().collect();
+        assert_eq!(got, ["gesture_wave"]);
+    }
 }

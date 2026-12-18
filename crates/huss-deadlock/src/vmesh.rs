@@ -96,8 +96,13 @@ fn buffer_data(res: &Resource, b: &KV, vertex: bool) -> Result<(usize, usize, Ve
     Ok((count, size, data))
 }
 
-/// The vertex and index buffers of one embedded mesh entry of a CTRL block (the MVTX/MIDX layout).
+/// The vertex and index buffers of one embedded mesh entry of a CTRL block (the MVTX/MIDX layout, or the older
+/// binary VBIB block an entry's `vbib_block` names).
 pub fn embedded_buffers(res: &Resource, entry: &KV) -> Result<(Vec<VertexBuffer>, Vec<IndexBuffer>), String> {
+    if let Some(b) = entry.get("vbib_block").map(|b| b.int()) {
+        let block = res.blocks.get(usize::try_from(b).map_err(|_| "bad VBIB block index")?).ok_or("VBIB block index out of range")?;
+        return vbib(res.bytes_of(block));
+    }
     let mut vbs = Vec::new();
     for b in entry.at("m_vertexBuffers").arr() {
         let (count, stride, data) = buffer_data(res, b, true)?;
@@ -122,6 +127,60 @@ pub fn embedded_buffers(res: &Resource, entry: &KV) -> Result<(Vec<VertexBuffer>
             2 => data.chunks_exact(2).take(count).map(|c| u16::from_le_bytes([c[0], c[1]]) as u32).collect(),
             4 => data.chunks_exact(4).take(count).map(|c| u32::from_le_bytes(c.try_into().unwrap())).collect(),
             _ => return Err(format!("index size {size} is not supported")),
+        };
+        ibs.push(IndexBuffer { indices });
+    }
+    Ok((vbs, ibs))
+}
+
+fn u32_at(d: &[u8], o: usize) -> Result<u32, String> {
+    d.get(o..o + 4).map(|b| u32::from_le_bytes(b.try_into().unwrap())).ok_or_else(|| "the VBIB block is cut short".to_string())
+}
+
+/// A binary VBIB block (VRF's VBIB.Read): vertex and index buffer headers, each `count, size, attribute offset,
+/// attribute count, data offset, data size` with offsets relative to the field, then 56-byte attribute records
+/// (a 32-byte semantic name, index, format, offset, slot, slot type, step rate). A buffer whose data is shorter
+/// than count x size is meshopt-compressed.
+pub fn vbib(d: &[u8]) -> Result<(Vec<VertexBuffer>, Vec<IndexBuffer>), String> {
+    let headers = |at: usize| -> Result<Vec<(usize, usize, Vec<Field>, Vec<u8>)>, String> {
+        let off = at + u32_at(d, at)? as usize;
+        let n = u32_at(d, at + 4)? as usize;
+        let mut out = Vec::with_capacity(n);
+        for i in 0..n {
+            let h = off + i * 24;
+            let count = u32_at(d, h)? as usize;
+            let size = u32_at(d, h + 4)? as usize;
+            let attr_at = h + 8 + u32_at(d, h + 8)? as usize;
+            let attr_n = u32_at(d, h + 12)? as usize;
+            let data_at = h + 16 + u32_at(d, h + 16)? as usize;
+            let total = u32_at(d, h + 20)? as usize;
+            let mut fields = Vec::with_capacity(attr_n);
+            for k in 0..attr_n {
+                let a = attr_at + k * 56;
+                let name = d.get(a..a + 32).ok_or("the VBIB block is cut short")?;
+                let name = String::from_utf8_lossy(&name[..name.iter().position(|&c| c == 0).unwrap_or(32)]).to_uppercase();
+                fields.push(Field { name, index: u32_at(d, a + 32)? as i32, format: u32_at(d, a + 36)?, offset: u32_at(d, a + 40)? as usize });
+            }
+            let data = d.get(data_at..data_at + total).ok_or("the VBIB block is cut short")?.to_vec();
+            out.push((count, size, fields, data));
+        }
+        Ok(out)
+    };
+    let mut vbs = Vec::new();
+    for (count, stride, fields, data) in headers(0)? {
+        let data = if data.len() == count * stride { data } else { meshopt::decode_vertex_buffer(count, stride, &data)? };
+        vbs.push(VertexBuffer { count, stride, fields, data });
+    }
+    let mut ibs = Vec::new();
+    for (count, size, _, data) in headers(8)? {
+        let indices = if data.len() == count * size {
+            match size {
+                2 => data.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]]) as u32).collect(),
+                4 => data.chunks_exact(4).map(|c| u32::from_le_bytes(c.try_into().unwrap())).collect(),
+                _ => return Err(format!("index size {size} is not supported")),
+            }
+        } else {
+            meshopt::decode_index_buffer(count, &data)?
         };
         ibs.push(IndexBuffer { indices });
     }
@@ -263,4 +322,46 @@ fn normal_v2(p: u32) -> [f32; 3] {
     let y = y + neg * (1.0 - yp) + -neg * yp;
     let l = (x * x + y * y + z * z).sqrt();
     [x / l, y / l, z / l]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn put(d: &mut Vec<u8>, at: usize, v: u32) {
+        d[at..at + 4].copy_from_slice(&v.to_le_bytes());
+    }
+
+    #[test]
+    fn reads_a_binary_vbib_block() {
+        // header (16) | vertex buffer header (24) | index buffer header (24) | one attribute (56) | data
+        let mut d = vec![0u8; 16 + 24 + 24 + 56];
+        let (vb, ib, attr) = (16usize, 40usize, 64usize);
+        let vdata = d.len();
+        let pos: [f32; 9] = [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 2.0, 0.0];
+        d.extend(pos.iter().flat_map(|f| f.to_le_bytes()));
+        let idata = d.len();
+        d.extend([0u16, 1, 2].iter().flat_map(|i| i.to_le_bytes()));
+        put(&mut d, 0, vb as u32);
+        put(&mut d, 4, 1);
+        put(&mut d, 8, (ib - 8) as u32);
+        put(&mut d, 12, 1);
+        for (h, count, size, attr_at, attr_n, data_at, total) in [(vb, 3, 12, attr, 1, vdata, 36), (ib, 3, 2, 0, 0, idata, 6)] {
+            put(&mut d, h, count);
+            put(&mut d, h + 4, size);
+            put(&mut d, h + 8, if attr_n > 0 { (attr_at - (h + 8)) as u32 } else { 0 });
+            put(&mut d, h + 12, attr_n);
+            put(&mut d, h + 16, (data_at - (h + 16)) as u32);
+            put(&mut d, h + 20, total);
+        }
+        d[attr..attr + 8].copy_from_slice(b"position");
+        put(&mut d, attr + 36, R32G32B32_FLOAT);
+        let (vbs, ibs) = vbib(&d).unwrap();
+        assert_eq!((vbs.len(), ibs.len()), (1, 1));
+        let f = &vbs[0].fields[0];
+        assert_eq!((f.name.as_str(), f.index, f.offset), ("POSITION", 0, 0));
+        assert_eq!(vbs[0].vec3(f).unwrap(), vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 2.0, 0.0]]);
+        assert_eq!(ibs[0].indices, vec![0, 1, 2]);
+        assert!(vbib(&d[..30]).is_err());
+    }
 }
