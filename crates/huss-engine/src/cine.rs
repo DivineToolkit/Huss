@@ -126,6 +126,25 @@ pub struct Landmarks {
     pub head: Vec3,
 }
 
+impl From<crate::pose::Landmarks> for Landmarks {
+    /// The rig's landmarks (pose::Rig::landmarks), for frame_shot.
+    fn from(l: crate::pose::Landmarks) -> Self {
+        let center = Vec3::new(l.center.0 as f32, ((l.feet + l.top) * 0.5) as f32, l.center.1 as f32);
+        Self {
+            top: l.top as f32,
+            head_top: l.head_top as f32,
+            chin: l.chin as f32,
+            chest: l.chest as f32,
+            pelvis: l.pelvis as f32,
+            knee: l.knee as f32,
+            feet: l.feet as f32,
+            height: l.height as f32,
+            center,
+            head: l.head.as_vec3(),
+        }
+    }
+}
+
 impl Landmarks {
     /// A guess from a standing body's box, on usual proportions (no joints known).
     pub fn from_box(lo: Vec3, hi: Vec3) -> Self {

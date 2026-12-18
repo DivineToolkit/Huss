@@ -55,6 +55,28 @@ fn main() {
 
     let cine = RefCell::new(Cine::new(device, queue, caps));
     cine.borrow_mut().set_model(&model);
+
+    // HUSS_POSE=1: pose with the skin's idle at its calmest frame (the rig from pose/)
+    if std::env::var("HUSS_POSE").is_ok() {
+        let (clips, _) = lib.load_clips(lib.models[0].id).expect("clips");
+        let named: Vec<(&str, &huss_core::anim::Clip)> = clips.iter().map(|c| (c.name.as_str(), c)).collect();
+        match huss_engine::pose::find_idle(&named) {
+            Some(i) => {
+                let clip = std::sync::Arc::new(clips[i].clone());
+                let mut rig = huss_engine::pose::Rig::new(&model);
+                let best = huss_engine::pose::best_time(&mut rig, &clip, true);
+                rig.pose_from(Some(&clip), best.time, None);
+                let mut c = cine.borrow_mut();
+                c.set_skin_matrices(rig.skin_matrices());
+                let l = rig.landmarks();
+                c.focus_point = Some(l.head.as_vec3());
+                c.set_landmarks(Some(l.into()));
+                c.frame_default();
+                println!("posed with {} at {:.2}s", clip.name, best.time);
+            }
+            None => println!("no idle clip among {} clips", clips.len()),
+        }
+    }
     for look in &looks {
         let mut s = settings::defaults();
         settings::apply_look(&mut s, look);
