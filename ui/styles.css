@@ -63,11 +63,14 @@ label.inline { display: inline-flex; gap: 6px; align-items: center; color: var(-
 /* left panel (6A): icon tabs, two-across preview tiles, blue ring + check on the chosen one */
 #tools { display: flex; justify-content: space-around; margin: 0 14px; padding: 4px 0 0; border: 0; position: relative; flex-wrap: nowrap; gap: 0; }
 #tools::after { content: ""; position: absolute; left: 4px; right: 4px; bottom: 0; height: 1px; background: var(--line); }
-#tools button { all: unset; position: relative; z-index: 1; display: grid; place-items: center; padding: 13px 10px 12px; color: var(--icon); cursor: pointer; border-radius: 8px 8px 0 0; }
+#tools button { all: unset; position: relative; z-index: 1; display: grid; place-items: center; padding: 13px 10px 12px; color: var(--icon); cursor: pointer; border-radius: 8px 8px 0 0; transition: color .2s var(--ease); }
+#tools button svg { transition: transform .25s var(--ease); }
+#tools button:hover svg { transform: translateY(-1px); }
+#tools button:active svg { transform: scale(.88); transition-duration: .08s; }
+#tools .tools-ink { position: absolute; z-index: 2; left: 0; bottom: 0; width: 20px; height: 2px; border-radius: 2px; background: var(--text); pointer-events: none; transition: transform .35s var(--ease); }
 #tools button:hover { color: var(--text); }
 #tools button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 #tools button.on { color: var(--text); }
-#tools button.on::after { content: ""; position: absolute; left: 50%; bottom: 0; width: 20px; height: 2px; margin-left: -10px; background: var(--text); border-radius: 2px; }
 #left .body { padding: 0 14px 14px; scrollbar-width: thin; scrollbar-color: rgb(255 255 255 / .15) transparent; }
 #left .pane > h2 { font-size: 14px; font-weight: 600; margin: 0; padding: 16px 4px 10px; }
 #left .pane > h2 small { font-size: 11.5px; color: var(--text-2); background: var(--bg-3); border-radius: 6px; padding: 1px 7px; }
