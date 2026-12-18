@@ -9,8 +9,9 @@ const S = ctx.state;
 
 /** Sizes the frame to the export shape inside the viewport (app.js layout). */
 export function layout() {
-  const vp = $('viewport'), pad = 16;
-  const availW = vp.clientWidth - pad * 2, availH = vp.clientHeight - pad * 2;
+  // room around the picture: the floating bar sits above it, the size readout below it
+  const vp = $('viewport'), pad = 16, top = 68, bottom = 30;
+  const availW = vp.clientWidth - pad * 2, availH = vp.clientHeight - top - bottom;
   if (availW < 32 || availH < 32) return;
   const [ew, eh] = ctx.exportSize(), aspect = ew / eh;
   let w = availW, h = w / aspect;
@@ -253,9 +254,8 @@ export function setAngle(name) {
 ctx.setAngle = setAngle;
 
 ui.seg($('frame-seg'), FRAMINGS.map(([value, label]) => ({ value, label })), { get: () => S.framing, set: (v) => frameShot(v) });
-$('btn-thirds').addEventListener('click', () => { settings.view.guides = settings.view.guides === 'none' ? 'thirds' : 'none'; ctx.changed(); });
-ui.onRefresh(() => { if (!settings.view) return; if (settings.view.backdrop === 'light') settings.view.backdrop = 'dark'; $('btn-thirds').classList.toggle('on', settings.view.guides !== 'none'); $('backdrop').value = settings.view.backdrop; });
-$('backdrop').addEventListener('change', (e) => { settings.view.backdrop = e.target.value; ctx.changed(); });
+// the preview background is always dark (its picker is gone); thirds stay on the G key
+ui.onRefresh(() => { if (settings.view && settings.view.backdrop !== 'dark') settings.view.backdrop = 'dark'; });
 
 ctx.updateReadout = () => {
   const [w, h] = ctx.exportSize();

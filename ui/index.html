@@ -3,54 +3,41 @@
 <head>
   <meta charset="utf-8">
   <title>Huss</title>
-  <!-- Functional shell (2.0 wave 2): every 1.2.7 feature, plain layout. The real look comes in the UI/UX rework. -->
   <link rel="stylesheet" href="styles.css">
 </head>
 <body class="empty" data-mode="picture">
-  <header id="topbar">
-    <div class="grp">
-      <b class="brand">Huss</b>
-      <div class="menu-wrap" id="skin-menu-wrap">
-        <button id="btn-skin" type="button" title="Open a skin">Skin ▾</button>
-        <div class="menu" id="skin-menu"></div>
-      </div>
-      <img id="skin-icon" class="skin-icon" alt="" hidden>
-      <span id="skin-name" class="skin-name"></span>
-      <span id="model-row" hidden></span>
-      <span id="form-row" hidden></span>
-    </div>
-    <div class="grp" id="mode"></div>
-    <div class="grp">
-      <button id="btn-live" type="button" hidden title="Open the Deadlock live panel beside the game">Deadlock live</button>
-      <div class="btn-group">
-        <button id="btn-undo" type="button" class="icon" data-icon="undo-2" aria-label="Undo" title="Undo (Ctrl Z)" disabled></button>
-        <button id="btn-redo" type="button" class="icon" data-icon="redo-2" aria-label="Redo" title="Redo (Ctrl Y)" disabled></button>
-      </div>
-    </div>
-  </header>
 
   <div id="recovered" class="banner" hidden></div>
 
   <main id="main">
     <aside id="left">
-      <nav id="tools" class="tabs"></nav>
+      <div class="lhead">
+        <div class="menu-wrap" id="skin-menu-wrap">
+          <button id="btn-skin" class="skin-card" type="button" title="Open a skin (Ctrl O)">
+            <span class="sc-av"><img id="skin-icon" alt="" hidden></span>
+            <span class="sc-text"><b id="skin-name">Open a skin</b><small id="skin-sub">Huss</small></span>
+            <span class="sc-chev" data-icon="chevrons-up-down"></span>
+          </button>
+          <div class="menu" id="skin-menu"></div>
+        </div>
+        <div id="model-row" class="lrow" hidden></div>
+        <div id="form-row" class="lrow" hidden></div>
+      </div>
+      <nav id="tools"></nav>
       <div id="left-body" class="body"></div>
     </aside>
 
     <section id="center">
-      <div id="viewbar">
-        <div id="frame-seg" class="seg picture-only"></div>
-        <div class="viewtools picture-only">
-          <button id="btn-thirds" type="button" title="Rule of thirds (G)">Thirds</button>
-          <label class="inline">Preview
-            <select id="backdrop" title="Preview background (not in the PNG)">
-              <option value="dark">Dark</option><option value="grey">Grey</option><option value="checker">See-through</option>
-            </select>
-          </label>
+      <div id="frame-seg-home" hidden><div id="frame-seg" class="seg"></div></div>
+      <div id="viewport">
+        <div id="floatbar">
+          <div id="mode"></div>
+          <span class="fb-sep"></span>
+          <button id="btn-undo" type="button" class="icon" data-icon="undo-2" aria-label="Undo" title="Undo (Ctrl Z)" disabled></button>
+          <button id="btn-redo" type="button" class="icon" data-icon="redo-2" aria-label="Redo" title="Redo (Ctrl Y)" disabled></button>
+          <button id="btn-live" type="button" class="icon" data-icon="monitor-play" aria-label="Deadlock live" title="Deadlock live&#10;Opens the live panel beside the game" hidden></button>
         </div>
         <div id="readout"><span id="ro-left"></span><span id="ro-right"></span></div>
-      </div>
-      <div id="viewport">
         <div id="frame">
           <canvas id="view"></canvas>
           <canvas id="overlay"></canvas>

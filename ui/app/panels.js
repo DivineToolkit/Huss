@@ -99,32 +99,44 @@ export function showTool(id) {
 ctx.showTool = showTool;
 
 function buildToolTabs() {
+  // one row of buttons across the panel: the chosen tool shows its name, the others only their icon
   const host = $('tools');
   host.replaceChildren();
   for (const t of TOOLS[S.mode]) {
-    const b = ui.el('button', { type: 'button', 'data-v': t.value, title: `${t.label} (${t.key})`, 'aria-label': t.label }, [icon(t.value) || t.label]);
+    const b = ui.el('button', { type: 'button', 'data-v': t.value, title: `${t.label} (${t.key})`, 'aria-label': t.label }, [icon(t.value, 16), ui.el('span', { class: 'lbl', text: t.label })]);
     b.addEventListener('click', () => showTool(t.value));
     host.append(b);
   }
-  const ink = ui.el('span', { class: 'tools-ink', 'aria-hidden': 'true' });
-  host.append(ink);
   host.hidden = TOOLS[S.mode].length < 2;
+  host.dataset.still = '1'; // freshly built: place without animating
   if (!host.dataset.bound) {
     host.dataset.bound = '1';
-    // the underline slides to the chosen tab; it jumps without sliding when the tabs were just rebuilt
-    const moveInk = () => {
-      const ink = host.querySelector('.tools-ink');
-      const on = [...host.querySelectorAll('button')].find((b) => b.dataset.v === S.tool);
-      for (const b of host.querySelectorAll('button')) b.classList.toggle('on', b === on);
-      if (!ink || !on || !on.offsetWidth) return;
-      const x = on.offsetLeft + on.offsetWidth / 2 - 10;
-      if (!ink.dataset.placed) { ink.style.transition = 'none'; ink.style.transform = `translateX(${x}px)`; ink.offsetWidth; ink.style.transition = ''; ink.dataset.placed = '1'; }
-      else ink.style.transform = `translateX(${x}px)`;
-    };
-    ui.onRefresh(moveInk);
-    new ResizeObserver(() => { const ink = host.querySelector('.tools-ink'); if (ink) delete ink.dataset.placed; moveInk(); }).observe(host);
+    ui.onRefresh(() => layoutToolTabs(host));
+    new ResizeObserver(() => { host.dataset.still = '1'; layoutToolTabs(host); }).observe(host);
   }
   ui.refreshAll();
+}
+
+/** Exact pixel widths, so the change animates smoothly: the chosen button is as wide as its icon and name,
+ *  the others share the rest with their icon centred. */
+function layoutToolTabs(host) {
+  const btns = [...host.querySelectorAll('button')];
+  const cs = getComputedStyle(host);
+  const W = host.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
+  if (!btns.length || W <= 0) return;
+  const GAP = 6, ICON = 16, PAD_ON = 12;
+  const on = btns.find((b) => b.dataset.v === S.tool);
+  const onW = on ? Math.ceil(PAD_ON + ICON + 6 + on.querySelector('.lbl').scrollWidth + PAD_ON + 2) : 0;
+  const rest = (W - GAP * (btns.length - 1) - onW) / (btns.length - (on ? 1 : 0));
+  const still = host.dataset.still === '1';
+  if (still) host.classList.add('still');
+  for (const b of btns) {
+    const isOn = b === on;
+    b.classList.toggle('on', isOn);
+    b.style.width = (isOn ? onW : rest) + 'px';
+    b.style.paddingLeft = (isOn ? PAD_ON : (rest - ICON) / 2) + 'px';
+  }
+  if (still) { host.offsetWidth; host.classList.remove('still'); delete host.dataset.still; }
 }
 
 /** Loads a wave-2 add-on module; null when it is not installed yet. */
@@ -314,7 +326,9 @@ export function buildPanel() {
   model.append(ui.el('div', { id: 'parts-list', class: 'parts' }));
 
   /* ===== Camera ===== */
-  ui.header(L.camera, 'Camera', { count: Object.keys(TABLES.angles).length });
+  // framing (how much of the character the picture shows) lives with the camera
+  L.camera.append(ui.el('div', { class: 'sub-h', text: 'Framing' }), $('frame-seg'));
+  ui.header(L.camera, 'Angle', { count: Object.keys(TABLES.angles).length });
   ui.tiles(L.camera, Object.keys(TABLES.angles).map((name) => ({ name, desc: ANGLE_INFO[name], media: previewCanvas('camera', name) })), { onPick: (n) => ctx.setAngle(n), isActive: (n) => S.angle === n });
   const camHead = ui.header(R.camera, 'Camera');
   ui.onRefresh(() => camHead.setTitle(S.angle || 'Custom angle'));
