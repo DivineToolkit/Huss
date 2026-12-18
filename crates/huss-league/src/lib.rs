@@ -1,12 +1,16 @@
 //! League of Legends adapter.
 
+pub mod anm;
 pub mod bin;
+pub mod game;
+pub mod mapgeo;
 pub mod package;
 pub mod reader;
 pub mod skin;
 pub mod skl;
 pub mod skn;
 pub mod tex;
+pub mod text;
 pub mod wad;
 
 use huss_core::adapter::{Claim, GameAdapter};

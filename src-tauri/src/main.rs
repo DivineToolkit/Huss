@@ -10,6 +10,7 @@ mod settings_store;
 mod shell;
 mod updater;
 mod winproc;
+mod league;
 
 use huss_core::adapter::{self, GameAdapter};
 use serde::Serialize;
@@ -208,6 +209,15 @@ fn main() {
             aftereffects::ae_save_thumbnail,
             updater::update_get,
             updater::update_install,
+            league::list_animations,
+            league::load_animations,
+            league::load_animation,
+            league::league_game,
+            league::load_map,
+            league::champions,
+            league::champion_icon,
+            league::champion_icons,
+            league::ability_icons,
         ])
         .build(tauri::generate_context!())
         .expect("Huss failed to start")
