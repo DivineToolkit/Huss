@@ -63,21 +63,17 @@ fn main() {
     cine.borrow_mut().set_settings(Settings::from_value(&s));
     block_on(huss_engine::jobs::auto_exposure(&cine));
 
-    let v = RefCell::new(VideoRender::new(&model, false));
-    {
-        let mut v = v.borrow_mut();
-        v.set_clips(clips);
-        let idle = v.auto_idle();
-        // the idle is also the chosen animation (as when an idle is picked in Poses)
-        v.set_chosen(idle, 0.0);
-        println!("idle: {:?}", idle.map(|i| v.clips[i].name.clone()));
-    }
-    let frames = v.borrow_mut().begin(&mut cine.borrow_mut()).expect("begin");
-    let (w, h, fps, motion) = {
-        let v = v.borrow();
-        (v.opts.width, v.opts.height, v.opts.fps, v.opts.motion_blur)
-    };
-    let sub = v.borrow().subject.clone().unwrap();
+    let clips: Vec<std::sync::Arc<huss_core::anim::Clip>> = clips.into_iter().map(std::sync::Arc::new).collect();
+    let mut rig = huss_engine::pose::Rig::new(&model);
+    let mut v = VideoRender::new(false);
+    let idle = video_render::auto_idle(&clips, false);
+    println!("idle: {:?}", idle.map(|i| clips[i].name.clone()));
+    // the idle is also the chosen animation (as when an idle is picked in Poses)
+    let idle = idle.map(|i| clips[i].clone());
+    v.set_clips(idle.clone(), idle, 0.0);
+    let frames = v.begin(&mut cine.borrow_mut(), &mut rig).expect("begin");
+    let (w, h, fps, motion) = (v.opts.width, v.opts.height, v.opts.fps, v.opts.motion_blur);
+    let sub = v.subject.clone().unwrap();
     println!("{frames} frames {w}x{h} @ {fps} fps, {samples} samples, motion blur {motion}, subject height {:.1}", sub.height);
 
     // the encoder's mp4 arguments (src-tauri encoder.rs format("mp4")), one piece
@@ -97,7 +93,7 @@ fn main() {
     let mut render_time = 0.0;
     for f in 0..frames {
         let t = Instant::now();
-        let mut px = block_on(video_render::render_frame(&cine, &v, f)).expect("frame");
+        let mut px = block_on(video_render::render_frame(&cine, &mut rig, &v, f)).expect("frame");
         render_time += t.elapsed().as_secs_f64();
         assert_eq!(px.len(), (w * h * 4) as usize);
         pipe.write_all(&px).expect("ffmpeg pipe");
@@ -111,7 +107,7 @@ fn main() {
     }
     drop(pipe);
     let ok = ff.wait().expect("ffmpeg").success();
-    v.borrow_mut().end(&mut cine.borrow_mut());
+    v.end(&mut cine.borrow_mut());
     let all = t0.elapsed().as_secs_f64();
     println!(
         "{frames} frames in {all:.2} s: {:.2} fps overall, {:.2} fps rendering (pose + {samples} samples + read back); ffmpeg ok: {ok} -> {out}",

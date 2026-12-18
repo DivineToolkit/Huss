@@ -22,7 +22,6 @@ use crate::pose::{find_idle, Rig};
 use crate::readback::read_buffer;
 use glam::{Quat, Vec3};
 use huss_core::anim::Clip;
-use huss_core::model::Model;
 use serde_json::Value;
 use std::cell::RefCell;
 use std::sync::Arc;
@@ -161,31 +160,62 @@ pub fn camera_override(cam: &ShotCamera, blur: f64) -> CameraOverride {
     }
 }
 
-/// The video studio's state: its own rig of the model, the animations, and the subject measured once.
+/// The video studio's state: the animations, the timing and the subject measured once. The rig is the page's
+/// own (web_pose.rs), passed in: the user's pose sliders and joint tweaks stay on top of the animation.
+#[derive(Default)]
 pub struct VideoRender {
-    pub rig: Rig,
     pub anim: VideoAnim,
     pub opts: VideoOpts,
     pub subject: Option<Subject>,
     /// Deadlock heroes: moves measured in metres use the game's scale.
     pub deadlock: bool,
-    /// Clips handed over by the page (pack_clips order), by index.
-    pub clips: Vec<Arc<Clip>>,
     /// What the environment layer was before a transparent export turned it off.
     env_was: Option<bool>,
 }
 
-impl VideoRender {
-    pub fn new(model: &Model, deadlock: bool) -> Self {
-        VideoRender {
-            rig: Rig::new(model),
-            anim: VideoAnim::default(),
-            opts: VideoOpts::default(),
-            subject: None,
-            deadlock,
-            clips: Vec::new(),
-            env_was: None,
+/// The model's base idle among `clips` (app.js idleClips + video.js findIdle): a Deadlock hero takes the first
+/// of the game's standing idles it has; else every idle (not frenzy, exits, transitions or variants) whose end
+/// meets its start, best named first.
+pub fn auto_idle(clips: &[Arc<Clip>], deadlock: bool) -> Option<usize> {
+    let names: Vec<&str> = clips.iter().map(|c| c.name.as_str()).collect();
+    if deadlock {
+        let found = crate::pose::analysis::DEADLOCK_IDLES.iter().find_map(|p| {
+            let r = regex_lite::Regex::new(&format!("(?i){p}")).ok()?;
+            names.iter().position(|n| r.is_match(n))
+        });
+        if found.is_some() {
+            return found;
         }
+    }
+    let idle = regex_lite::Regex::new("(?i)idle").unwrap();
+    let skip = regex_lite::Regex::new(r"(?i)frenzy|exit|to_?idle|_in\d*$|_var\d*$").unwrap();
+    let list: Vec<usize> = (0..names.len()).filter(|&i| idle.is_match(names[i]) && !skip.is_match(names[i])).collect();
+    let named: Vec<(&str, &Clip)> = list.iter().map(|&i| (names[i], &*clips[i])).collect();
+    find_idle(&named).map(|k| list[k])
+}
+
+/// After the rig was posed: skin matrices, smooth bends and the subject to the renderer (app.js updateSubject).
+/// The page does this with web_pose::push; native tools with this.
+pub fn push_pose(cine: &mut Cine, rig: &mut Rig, smooth: f64) {
+    cine.set_skin_matrices(rig.skin_matrices());
+    if rig.refine(smooth) {
+        cine.set_deformed(rig.refined_mesh());
+    } else {
+        cine.set_deformed(None);
+    }
+    let (lo, hi) = rig.pose_bounds();
+    cine.set_subject(CineSubject {
+        center: ((lo + hi) * 0.5).as_vec3(),
+        anchor: Vec3::ZERO,
+        radius: rig.radius as f32,
+        height: rig.height as f32,
+        ground_y: 0.0,
+    });
+}
+
+impl VideoRender {
+    pub fn new(deadlock: bool) -> Self {
+        VideoRender { deadlock, ..Default::default() }
     }
 
     /// The opts from the renderer's settings (call when the settings changed).
@@ -195,62 +225,18 @@ impl VideoRender {
         self.anim.outro = self.opts.shot().outro;
     }
 
-    pub fn set_clips(&mut self, clips: Vec<Clip>) {
-        self.clips = clips.into_iter().map(Arc::new).collect();
-        self.anim.chosen = None;
-        self.anim.idle = None;
-    }
-
-    /// The animation picked in the Poses panel (None: the bind pose), and the Poses timeline time
-    /// used when "Play the animation" is off.
-    pub fn set_chosen(&mut self, index: Option<usize>, pose_time: f32) {
-        self.anim.chosen = index.and_then(|i| self.clips.get(i).cloned());
+    /// The animation picked in Poses (None: the bind pose), the base idle, and the Poses timeline time used
+    /// when "Play the animation" is off. Pass the same Arc for both when the idle is the chosen clip.
+    pub fn set_clips(&mut self, chosen: Option<Arc<Clip>>, idle: Option<Arc<Clip>>, pose_time: f32) {
+        self.anim.chosen = chosen;
+        self.anim.idle = idle;
         self.anim.pose_time = pose_time;
-        // the base idle may be the chosen clip itself (video.js compares the clips)
-        if let (Some(c), Some(i)) = (&self.anim.chosen, &self.anim.idle) {
-            if c.path == i.path && c.name == i.name && !Arc::ptr_eq(c, i) {
-                self.anim.idle = Some(c.clone());
-            }
-        }
-    }
-
-    pub fn set_idle(&mut self, index: Option<usize>) {
-        self.anim.idle = index.and_then(|i| self.clips.get(i).cloned());
-        if let (Some(c), Some(i)) = (&self.anim.chosen, &self.anim.idle) {
-            if c.path == i.path && c.name == i.name {
-                self.anim.idle = Some(c.clone());
-            }
-        }
-    }
-
-    /// The model's base idle among the clips (app.js idleClips + video.js findIdle): a Deadlock hero
-    /// takes the first of the game's standing idles it has; else every idle (not frenzy, exits,
-    /// transitions or variants) whose end meets its start, best named first. Sets and returns it.
-    pub fn auto_idle(&mut self) -> Option<usize> {
-        let names: Vec<&str> = self.clips.iter().map(|c| c.name.as_str()).collect();
-        let found = if self.deadlock {
-            crate::pose::analysis::DEADLOCK_IDLES.iter().find_map(|p| {
-                let r = regex_lite::Regex::new(&format!("(?i){p}")).ok()?;
-                names.iter().position(|n| r.is_match(n))
-            })
-        } else {
-            None
-        };
-        let found = found.or_else(|| {
-            let idle = regex_lite::Regex::new("(?i)idle").unwrap();
-            let skip = regex_lite::Regex::new(r"(?i)frenzy|exit|to_?idle|_in\d*$|_var\d*$").unwrap();
-            let list: Vec<usize> = (0..names.len()).filter(|&i| idle.is_match(names[i]) && !skip.is_match(names[i])).collect();
-            let named: Vec<(&str, &Clip)> = list.iter().map(|&i| (names[i], &*self.clips[i])).collect();
-            find_idle(&named).map(|k| list[k])
-        });
-        self.set_idle(found);
-        found
     }
 
     /// video.js measure(): sizes the character up over the whole shot, then poses it at 0.
-    pub fn measure(&mut self) -> &Subject {
+    pub fn measure(&mut self, rig: &mut Rig) -> &Subject {
         let metre = self.deadlock.then_some(DEADLOCK_METRE);
-        let s = measure(&mut self.rig, &self.anim, self.opts.length, 0.0, metre);
+        let s = measure(rig, &self.anim, self.opts.length, 0.0, metre);
         self.subject = Some(s);
         self.subject.as_ref().unwrap()
     }
@@ -262,77 +248,56 @@ impl VideoRender {
         Some(shots::camera_at(o.shot(), t, o.length, s, &o.shot_options(o.width as f64 / o.height as f64)))
     }
 
-    /// Poses the character for `t` and hands the pose to the renderer (video.js poseAt + app.js updateSubject).
-    pub fn pose_at(&mut self, cine: &mut Cine, t: f64) {
-        self.anim.pose(&mut self.rig, t);
-        cine.set_skin_matrices(self.rig.skin_matrices());
-        if self.rig.refine(self.opts.smooth) {
-            cine.set_deformed(self.rig.refined_mesh());
-        } else {
-            cine.set_deformed(None);
-        }
-        let (lo, hi) = self.rig.pose_bounds();
-        cine.set_subject(CineSubject {
-            center: ((lo + hi) * 0.5).as_vec3(),
-            anchor: Vec3::ZERO,
-            radius: self.rig.radius as f32,
-            height: self.rig.height as f32,
-            ground_y: 0.0,
-        });
+    /// Poses the rig for `t` (video.js poseOnly); push it to the renderer afterwards.
+    pub fn pose(&self, rig: &mut Rig, t: f64) {
+        self.anim.pose(rig, t.clamp(0.0, self.opts.length));
     }
 
     /// video.js applyCamera: the shot camera, the background's blur and the corner darkening.
-    pub fn apply_camera(&self, cine: &mut Cine, cam: Option<ShotCamera>) {
-        let Some(cam) = cam else { return };
+    pub fn apply_camera(&self, cine: &mut Cine, t: f64) {
+        let Some(cam) = self.camera_at(t) else { return };
         cine.set_camera_override(Some(camera_override(&cam, self.opts.blur)));
         cine.env.blur = (self.opts.bg_blur * 5.0) as f32;
         cine.env.vignette = self.opts.vignette as f32;
-    }
-
-    /// video.js setFrame: the preview at `t` (pose + camera).
-    pub fn set_frame(&mut self, cine: &mut Cine, t: f64) {
-        let t = t.clamp(0.0, self.opts.length);
-        self.pose_at(cine, t);
-        let cam = self.camera_at(t);
-        self.apply_camera(cine, cam);
         cine.invalidate();
     }
 
-    /// Back to the orbit camera (video.js leave).
+    /// Back to the orbit camera (video.js leave). The page re-poses its picture afterwards.
     pub fn leave(&mut self, cine: &mut Cine) {
         cine.set_camera_override(None);
-        cine.set_deformed(None);
-        cine.focus_point = None;
     }
 
     /// Starts an export (cine.beginSequence + measure). A transparent MOV turns the map off.
-    pub fn begin(&mut self, cine: &mut Cine) -> Result<u32, String> {
+    pub fn begin(&mut self, cine: &mut Cine, rig: &mut Rig) -> Result<u32, String> {
         self.read_settings(cine);
         cine.begin_sequence(self.opts.width, self.opts.height)?;
         if self.opts.transparent() {
             self.env_was = Some(cine.env.on);
             cine.env.on = false;
         }
-        self.measure();
+        self.measure(rig);
         Ok(self.opts.frames())
     }
 
-    /// Encodes frame `f` (exportVideo's loop body); returns the read-back buffer (rows padded, top first).
-    pub fn encode_frame(&mut self, cine: &mut Cine, f: u32) -> (wgpu::Buffer, u32, u32) {
+    /// The time of frame `f`.
+    pub fn frame_time(&self, f: u32) -> f64 {
+        f as f64 / self.opts.fps
+    }
+
+    /// Renders frame `f` after the rig was posed (`pose(rig, frame_time(f))` + push): the shot camera, the
+    /// samples (each at its own moment of the shutter when motion blur is on), the post chain and the copy for
+    /// read-back (rows padded, top first).
+    pub fn encode_frame(&self, cine: &mut Cine, f: u32) -> (wgpu::Buffer, u32, u32) {
         let dt = 1.0 / self.opts.fps;
         let t = f as f64 * dt;
-        self.pose_at(cine, t);
-        let cam = self.camera_at(t);
-        self.apply_camera(cine, cam);
+        self.apply_camera(cine, t);
         // a 180 degree shutter, as film cameras use
         let shutter = if self.opts.motion_blur { 0.5 * dt } else { 0.0 };
-        let samples = self.opts.quality;
-        let seed = frame_seed(f);
+        let (samples, seed) = (self.opts.quality, frame_seed(f));
         if shutter > 0.0 {
-            let this = &*self;
             let mut per = |c: &mut Cine, i: u32, n: u32| {
-                if let Some(cam) = this.camera_at(sample_time(t, i, n, shutter)) {
-                    c.set_camera_override(Some(camera_override(&cam, this.opts.blur)));
+                if let Some(cam) = self.camera_at(sample_time(t, i, n, shutter)) {
+                    c.set_camera_override(Some(camera_override(&cam, self.opts.blur)));
                 }
             };
             cine.sequence_frame(samples, seed, Some(&mut per))
@@ -352,17 +317,24 @@ impl VideoRender {
     }
 }
 
-/// One finished frame, RGBA8 straight alpha, bottom row first (what `video_frame` takes).
-pub async fn render_frame(c: &RefCell<Cine>, v: &RefCell<VideoRender>, f: u32) -> Result<Vec<u8>, String> {
-    let (buf, w, h) = {
-        let mut cine = c.borrow_mut();
-        v.borrow_mut().encode_frame(&mut cine, f)
-    };
-    let device = c.borrow().device.clone();
-    let data = read_buffer(&device, &buf).await?;
+/// Reads an encoded frame back: RGBA8 straight alpha, bottom row first (what `video_frame` takes).
+pub async fn read_frame(device: &wgpu::Device, buf: &wgpu::Buffer, w: u32, h: u32) -> Result<Vec<u8>, String> {
+    let data = read_buffer(device, buf).await?;
     let mut px = unpad(&data, w, h);
     flip_rows(&mut px, w, h);
     Ok(px)
+}
+
+/// Native tools: poses, pushes and renders frame `f` and reads it back.
+pub async fn render_frame(c: &RefCell<Cine>, rig: &mut Rig, v: &VideoRender, f: u32) -> Result<Vec<u8>, String> {
+    v.pose(rig, v.frame_time(f));
+    let (buf, w, h) = {
+        let mut cine = c.borrow_mut();
+        push_pose(&mut cine, rig, v.opts.smooth);
+        v.encode_frame(&mut cine, f)
+    };
+    let device = c.borrow().device.clone();
+    read_frame(&device, &buf, w, h).await
 }
 
 #[cfg(test)]
