@@ -63,7 +63,6 @@ function buildModelRow() {
     ui.select(row, null, pick, 'id', S.models.map((m) => [m.id, m.label + (m.duplicates ? ` (+${m.duplicates} same)` : '')]), { onChange: (id) => loadModel(id, {}) });
   }
   $('skin-name').textContent = skinTitle(S.root);
-  $('btn-skin').title = S.root + '\nClick to open another skin (Ctrl O)';
   ctx.refreshSkinCard();
   $('st-skin').textContent = S.root.split(/[\\/]/).pop(); $('st-skin').title = S.root;
   $('btn-live').hidden = S.game !== 'deadlock';
@@ -216,7 +215,7 @@ function buildRecent() {
     const parts = r.split(/[\\/]/).filter(Boolean);
     const ext = (parts.at(-1).match(/\.(modpkg|fantome|zip|vpk|client|wad)$/i)?.[1] || 'folder').toLowerCase();
     const where = parts.slice(-3, -1).join(' / ');
-    host.append(ui.el('button', { type: 'button', title: r, onclick: () => openSkin(r) }, [ui.el('b', { text: skinTitle(r) }), ui.el('span', { text: (ext === 'folder' ? 'Folder' : '.' + ext) + (where ? '  ·  ' + where : '') })]));
+    host.append(ui.el('button', { type: 'button', onclick: () => openSkin(r) }, [ui.el('b', { text: skinTitle(r) }), ui.el('span', { text: (ext === 'folder' ? 'Folder' : '.' + ext) + (where ? '  ·  ' + where : '') })]));
   }
 }
 

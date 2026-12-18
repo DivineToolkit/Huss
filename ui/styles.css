@@ -9,7 +9,7 @@
 }
 * { box-sizing: border-box; }
 html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text); font: 12.5px/1.4 "Segoe UI", system-ui, sans-serif; overflow: hidden; }
-body { display: grid; grid-template-rows: auto minmax(0, 1fr) 24px; }
+body { display: grid; grid-template-rows: auto minmax(0, 1fr); }
 #recovered { grid-row: 1; } #main { grid-row: 2; } #statusbar { grid-row: 3; }
 [hidden] { display: none !important; }
 select, input[type=text] { background: var(--bg-2); color: inherit; border: 1px solid var(--line); border-radius: 8px; padding: 4px 9px; font: inherit; }
@@ -32,7 +32,7 @@ button:where(:not(.hthumb *)).icon:hover:not(:disabled) { background: var(--hove
 .btn-group, .seg { display: inline-flex; align-items: center; gap: 2px; width: fit-content; padding: 2px; border-radius: 8px; background: var(--field); }
 .seg > button { min-height: 0; height: 28px; padding: 0 14px; border-radius: 5px; background: transparent; color: var(--text-3); }
 .seg > button:hover:not(:disabled) { background: transparent; color: var(--text); }
-.seg > button.on { background: var(--bg-3); color: var(--text); box-shadow: none; }
+.seg > button.on { background: var(--bg-3); color: var(--text); box-shadow: 0 0 0 1px var(--bg-4); }
 .btn-group > button.icon { border-radius: 6px; }
 select { padding: 3px 6px; }
 input[type=color] { width: 36px; height: 22px; padding: 0; border: 1px solid var(--line); background: none; border-radius: 4px; }
@@ -67,7 +67,7 @@ label.inline { display: inline-flex; gap: 6px; align-items: center; color: var(-
 #main { display: grid; grid-template-columns: 300px 1fr 330px; min-height: 0; }
 #left, #right { display: flex; flex-direction: column; min-height: 0; background: var(--bg-1); }
 #left { background: var(--bg-1); }
-#right { border-left: 1px solid var(--line); }
+#right { border-left: 0; }
 .body { flex: 1; overflow: auto; padding: 10px; min-height: 0; scrollbar-width: thin; scrollbar-color: rgb(255 255 255 / .15) transparent; }
 .tabs { display: flex; flex-wrap: wrap; gap: 4px; padding: 8px 10px; border-bottom: 1px solid var(--line); }
 .tabs button { padding: 3px 8px; }
@@ -171,7 +171,7 @@ body[data-mode=video] .picture-only, body[data-mode=thumbnail] .picture-only { d
 #statusbar .bad { color: var(--danger); }
 
 #drop { position: fixed; inset: 0; display: grid; place-items: center; background: #000a; z-index: 40; font-size: 18px; pointer-events: none; }
-#toasts { position: fixed; right: 14px; bottom: 34px; display: flex; flex-direction: column; gap: 6px; z-index: 50; max-width: 420px; }
+#toasts { position: fixed; right: 14px; bottom: 14px; display: flex; flex-direction: column; gap: 6px; z-index: 50; max-width: 420px; }
 .toast { background: var(--bg-2); border: 1px solid var(--line); border-radius: 6px; padding: 8px 12px; box-shadow: 0 6px 20px #0008; display: flex; gap: 10px; align-items: center; }
 .toast.error { border-color: var(--danger); color: var(--danger); }
 .toast span { flex: 1; }
@@ -283,7 +283,7 @@ body .ht-btn.wide { justify-content: flex-start; }
 
 #viewport { padding: 68px 16px 30px; }
 #floatbar { position: absolute; top: 12px; left: 50%; transform: translateX(-50%); z-index: 8; display: flex; align-items: center; gap: 2px; height: 44px; padding: 0 5px;
-  border-radius: 12px; background: var(--bg-2); box-shadow: 0 0 0 1px rgb(255 255 255 / .06), 0 10px 30px rgb(0 0 0 / .5); }
+  border-radius: 12px; background: var(--bg-2); box-shadow: 0 0 0 1px rgb(255 255 255 / .06); }
 #floatbar #mode { background: transparent; padding: 0; }
 #floatbar #mode > button { height: 32px; }
 #floatbar .fb-sep { width: 1px; height: 20px; background: var(--line); margin: 0 6px; }
@@ -342,12 +342,16 @@ details > summary:focus-visible { outline: 2px solid var(--accent); outline-offs
 #right .btns > button, .exportbar .btns > button, .exportbar > button { flex: 1 1 0; min-width: 0; height: var(--row); min-height: var(--row); padding: 0 12px; border-radius: var(--r); }
 #right .pane > h2 button { height: 28px; min-height: 28px; padding: 0 12px; border-radius: 7px; font-size: 12.5px; }
 #right .btns > button > svg, .exportbar .btns > button > svg { margin-left: -2px; }
+/* a row of 4 or more buttons (Time of day) becomes a 3-column grid instead of squeezing */
+#right .btns:has(> :nth-child(4)) { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); }
+#right .btns:has(> :nth-child(4)) > button { padding: 0 8px; font-size: 12.5px; }
+#right .btns > button > span, #right .btns > button { overflow: hidden; text-overflow: ellipsis; }
 
 /* a choice of one across a panel: sunken track, chosen one raised (Yaqut's segmented control) */
-.seg.full { display: flex; width: 100%; height: var(--row); padding: 2px; gap: 2px; border-radius: var(--r); }
-.seg.full > button { flex: 1 1 0; min-width: 0; height: 28px; min-height: 0; padding: 0 8px; border-radius: 6px; background: transparent; color: var(--text-2); box-shadow: none; }
+.seg.full { display: flex; width: 100%; height: var(--row); padding: 2px; gap: 2px; border-radius: var(--r); background: var(--win); box-shadow: inset 0 0 0 1px var(--line); }
+.seg.full > button { flex: 1 1 0; min-width: 0; height: 28px; min-height: 0; padding: 0 8px; border-radius: 6px; background: transparent; color: var(--text-3); font-weight: 500; box-shadow: none; }
 .seg.full > button:hover:not(:disabled) { background: transparent; color: var(--text); }
-.seg.full > button.on { background: var(--bg-3); color: var(--text); box-shadow: none; }
+.seg.full > button.on { background: var(--bg-3); color: var(--text); box-shadow: 0 0 0 1px var(--bg-4); }
 
 /* the box: label at the left, its value or control at the right */
 .ctl.box { position: relative; display: flex; align-items: center; gap: 10px; height: var(--row); padding: 0 10px 0 12px; border-radius: var(--r); background: var(--bg-2); overflow: hidden; }
@@ -362,7 +366,9 @@ details > summary:focus-visible { outline: 2px solid var(--accent); outline-offs
 .ctl.slide.mid .fill { border-radius: 0; }
 .ctl.slide.empty .fill { opacity: 0; }
 .ctl.slide::after { content: ""; position: absolute; left: calc(var(--x, 12px) - 1px); top: 50%; z-index: 1; width: 2px; height: 14px; margin-top: -7px; border-radius: 1px; background: var(--text-2); pointer-events: none; transition: background-color .15s, height .15s, margin .15s, opacity .12s; }
-.ctl.slide.clash::after { opacity: 0; }
+.ctl.slide.empty:not(.mid)::after { opacity: 0; } /* a plain slider at 0 has nothing to mark */
+/* text near the handle steps aside (ui.js paint sets the shift) */
+.ctl.slide .lbl, .ctl.slide .val { transition: transform .14s var(--ease), color .15s; }
 .ctl.slide:hover .fill { background: rgb(255 255 255 / .08); }
 .ctl.slide:hover::after, .ctl.slide:focus-within::after { background: var(--text); height: 18px; margin-top: -9px; }
 /* the real input lies over the box; its 24px thumb makes the pointer map onto the same 12 … width-12 track */
@@ -451,8 +457,8 @@ input.switch:focus-visible { outline: 2px solid var(--accent); outline-offset: 2
 .seg > button { border-radius: 6px; color: var(--text-2); }
 
 /* the busy pill matches the floating bar; the hint is Yaqut's note, below the bar */
-#busy { top: 12px; right: 12px; height: 44px; gap: 10px; padding: 0 14px; border: 0; border-radius: 12px; background: var(--bg-2); color: var(--text-2); box-shadow: 0 0 0 1px rgb(255 255 255 / .06), 0 10px 30px rgb(0 0 0 / .5); }
-#hint { top: 68px; display: flex; gap: 8px; align-items: flex-start; padding: 8px 12px; border: 0; border-radius: var(--r); background: color-mix(in srgb, var(--bg-2) 92%, var(--text)); color: var(--text-2); font: 400 12px/16px "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; box-shadow: 0 10px 30px rgb(0 0 0 / .4); }
+#busy { top: 12px; right: 12px; height: 44px; gap: 10px; padding: 0 14px; border: 0; border-radius: 12px; background: var(--bg-2); color: var(--text-2); box-shadow: 0 0 0 1px rgb(255 255 255 / .06); }
+#hint { top: 68px; display: flex; gap: 8px; align-items: flex-start; padding: 8px 12px; border: 0; border-radius: var(--r); background: color-mix(in srgb, var(--bg-2) 92%, var(--text)); color: var(--text-2); font: 400 12px/16px "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; box-shadow: none; }
 
 /* timeline: inset 12 like the panels, 32px controls, its top rule inset */
 #timeline { position: relative; padding: 8px var(--inset) 12px; border-top: 0; }
@@ -476,3 +482,22 @@ input.switch:focus-visible { outline: 2px solid var(--accent); outline-offset: 2
 /* menus: a faint edge ring so they don't melt into what is under them; visible separators */
 .menu { box-shadow: 0 0 0 1px rgb(255 255 255 / .06), 0 12px 32px rgb(0 0 0 / .5); }
 .menu hr { border-top-color: rgb(255 255 255 / .07); margin: 4px 8px; }
+
+
+/* no status bar (the user removed it); the element stays so the code that fills it keeps working */
+#statusbar { display: none !important; }
+
+/* ------------------------------------------------------------ colour picker (app/colorpick.js) */
+.pop.cpick { width: 244px; max-height: none; padding: 12px; display: grid; gap: 12px; overflow: visible; box-shadow: 0 0 0 1px rgb(255 255 255 / .06), 0 12px 32px rgb(0 0 0 / .5); }
+.cpick .cp-sv { position: relative; height: 148px; border-radius: 6px; background: linear-gradient(to top, #000, transparent), linear-gradient(to right, #fff, var(--hue)); box-shadow: inset 0 0 0 1px rgb(255 255 255 / .06); cursor: crosshair; touch-action: none; }
+.cpick .cp-hue { position: relative; height: 12px; border-radius: 6px; background: linear-gradient(to right, #f00, #ff0, #0f0, #0ff, #00f, #f0f, #f00); cursor: pointer; touch-action: none; }
+.cpick .cp-sv i, .cpick .cp-hue i { position: absolute; box-sizing: border-box; width: 14px; height: 14px; margin: -7px 0 0 -7px; border: 2px solid #fff; border-radius: 50%; box-shadow: 0 0 0 1px rgb(0 0 0 / .35), 0 1px 3px rgb(0 0 0 / .4); pointer-events: none; }
+.cpick .cp-hue i { top: 50%; }
+.cpick .cp-row { display: flex; gap: 6px; }
+.cpick .cp-hex { flex: 1 1 auto; min-width: 0; display: flex; align-items: center; gap: 8px; height: var(--row); padding: 0 10px 0 var(--inset); border-radius: var(--r); background: var(--bg-3); cursor: text; transition: box-shadow .15s; }
+.cpick .cp-hex:focus-within { box-shadow: inset 0 0 0 1px var(--accent); }
+.cpick .cp-hex-lbl { color: var(--text-2); font-size: 12.5px; }
+.cpick input.cp-hex-in { flex: 1 1 auto; min-width: 0; width: auto; height: 100%; min-height: 0; padding: 0; border: 0; border-radius: 0; background: none; outline: 0; box-shadow: none; color: var(--text); font: 500 12.5px/1 "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; font-variant-numeric: tabular-nums; letter-spacing: .02em; text-align: right; text-transform: uppercase; }
+.cpick button.cp-pip { flex: none; display: grid; place-items: center; width: var(--row); height: var(--row); min-height: 0; padding: 0; border: 0; border-radius: var(--r); background: var(--bg-3); color: var(--icon); }
+.cpick button.cp-pip:hover { background: var(--bg-4); color: var(--text); }
+.ctl.colour { cursor: pointer; }

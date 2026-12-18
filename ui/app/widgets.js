@@ -2,6 +2,7 @@
 // Each native <select> stays in the page, hidden, as the source of truth: code keeps reading and setting
 // .value and listening for 'change'; the styled trigger mirrors it and writes picks back with a 'change' event.
 import { icon } from './icons.js';
+import { initColorPicker } from './colorpick.js';
 
 const GAP = 6, EDGE = 8, TIP_GAP = 10, TIP_DELAY = 250;
 
@@ -233,6 +234,7 @@ function addIcon(el) {
 }
 
 export function initWidgets() {
+  initColorPicker();
   document.querySelectorAll('select').forEach(enhanceSelect);
   document.querySelectorAll('[data-icon]').forEach(addIcon);
   new MutationObserver((list) => {

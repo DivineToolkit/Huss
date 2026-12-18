@@ -91,8 +91,16 @@ export function slider(host, label, obj, key, o = {}) {
       if (t > nR + 8 && t < vL - 8) ticks.push(`linear-gradient(#ffffff17, #ffffff17) ${t}px 50% / 1px 6px no-repeat`);
     }
     row.style.setProperty('--ticks', ticks.join(', ') || 'none');
-    const near = (a, b) => x > a - 6 && x < b + 6;
-    row.classList.toggle('clash', near(n.left - rl, nR) || near(vL, v.right - rl));
+    // The handle always shows; text near it steps aside so it never sits on a letter. Positions without the
+    // shift come from offsetLeft (a transform does not change it).
+    const GAP = 8, lblEl = name.parentElement;
+    const nL0 = lblEl.offsetLeft, nR0 = nL0 + Math.min(name.offsetWidth, lblEl.offsetWidth);
+    const vL0 = val.offsetLeft, vR0 = vL0 + val.offsetWidth;
+    const hidden = z == null && f === 0;
+    const dl = !hidden && x > nL0 - GAP && x < nR0 + GAP ? x + GAP - nL0 : 0;
+    const dv = !hidden && x > vL0 - GAP && x < vR0 + GAP ? Math.min(0, x - GAP - vR0) : 0;
+    lblEl.style.transform = dl ? `translateX(${dl}px)` : '';
+    val.style.transform = dv ? `translateX(${dv}px)` : '';
   };
   new ResizeObserver(() => paint()).observe(row);
   input.addEventListener('input', () => {

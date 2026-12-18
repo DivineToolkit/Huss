@@ -517,7 +517,7 @@ export function mountVideo(ctx, { motion, shotLeft, shotRight, exportBar }) {
   const idleNote = ui.note(motion, '');
   ui.onRefresh(() => {
     const i = ctx.engine?.videoOn() ? ctx.engine.videoInfo().idle : -1;
-    idleNote.textContent = i >= 0 ? `Then the character carries on in ${ctx.state.clips[i] ? (ctx.prettyName ?? String)(ctx.state.clips[i].name) : 'its idle'}.` : 'No idle that loops cleanly was found, so the last pose is held.';
+    idleNote.textContent = i >= 0 ? `Then it carries on in ${ctx.state.clips[i] ? (ctx.prettyName ?? String)(ctx.state.clips[i].name) : 'its idle'}.` : 'No clean idle, so the last pose is held.';
   });
   ui.showWhen(idleNote, () => v.animate && v.animEnd === 'idle' && !isOutro(ctx));
 

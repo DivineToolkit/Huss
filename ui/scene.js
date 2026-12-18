@@ -52,7 +52,8 @@ export function mountScenePanel(left, right, ctx) {
   const isMap = (id) => id && id !== 'none' && !id.startsWith('studio/');
 
   // progress of map loading
-  ctx.listen?.('huss://map-progress', (e) => { if (st.loading) ctx.busy(String(e.payload)); });
+  // (after the textures reach 100% the map is still being built: say so instead of sitting on "100%")
+  ctx.listen?.('huss://map-progress', (e) => { if (st.loading) ctx.busy(/100%$/.test(String(e.payload)) ? 'Setting up the map' : String(e.payload)); });
 
   /* ----- loading ----- */
 
@@ -238,7 +239,7 @@ export function mountScenePanel(left, right, ctx) {
   els.minimap = ui.el('canvas', { class: 'minimap', width: 512, height: 512, title: 'Click where the character should stand' });
   els.minimap.style.width = '100%';
   els.minimap.addEventListener('click', placeFromMinimap);
-  els.mapNote = ui.el('div', { class: 'note', text: 'Click the map where the character should stand.' });
+  els.mapNote = ui.el('div', { class: 'note', text: 'Click where the character should stand.' });
   els.placeBox.append(els.minimap, els.mapNote);
   ui.slider(els.placeBox, 'Turn the view', v, 'turn', { min: -180, max: 180, step: 1, unit: '°', onChange: () => { v.scene = ''; changed(); }, title: 'Turns the map around the character to choose what is behind them' });
   ui.slider(els.placeBox, 'Sun', v, 'sun', { min: -180, max: 180, step: 1, unit: '°', onChange: () => changed(), title: 'Where the sun stands. 0 shines from the camera, 180 from behind the character' });

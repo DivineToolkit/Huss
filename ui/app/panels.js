@@ -319,7 +319,7 @@ export function buildPanel() {
     { label: 'Edit on picture', onClick: () => ctx.setPoseMode(!S.poseMode), ref: (b) => { b.id = 'btn-pose'; }, isOn: () => S.poseMode, title: 'Shows the joints as dots on the character' },
     { label: 'Reset joint', onClick: () => { const i = S.selectedBone; if (S.loaded && i >= 0) { ctx.engine.clearTweak(i); ctx.engine.beginTweak(i); ctx.emit('pose'); } }, title: 'Undoes the changes to the selected joint' },
   ]);
-  g.append(ui.el('div', { id: 'bone-name', class: 'note', text: 'Click a dot on the character, then drag to turn that joint.' }));
+  g.append(ui.el('div', { id: 'bone-name', class: 'note', text: 'Click a dot, then drag to turn that joint.' }));
   const model = ui.more(R.pose, 'Model');
   model.open = true;
   ui.slider(model, 'Smooth bends', s.model, 'smooth', { min: 0, max: 1, step: 0.01, ...ui.pct, onChange: () => { ctx.changed(); ctx.engine?.repose(); }, title: 'Repairs creases at hips, chest and armpits when joints bend' });
@@ -355,7 +355,7 @@ export function buildPanel() {
   });
   const lightHead = ui.header(R.light, 'Lighting', { action: ui.el('button', { type: 'button', text: 'Reset', title: 'Reset the light', onclick: () => { merge(s.light, clone(DEFAULTS.light)); merge(s.highlights, clone(DEFAULTS.highlights)); ctx.changed(); } }) });
   ui.onRefresh(() => lightHead.setTitle(Object.keys(TABLES.lighting).find((n) => isPreset(s.light, TABLES.lighting[n])) || 'Custom light'));
-  ui.showWhen(ui.note(R.light, 'This video has a scene, so the character is lit by it. Switch off "Light the character from the scene" under Map to use these lights.'), () => S.mode === 'video' && s.video.sceneLight && s.video.background !== 'none');
+  ui.showWhen(ui.note(R.light, 'The map lights the character. Change it in Map.'), () => S.mode === 'video' && s.video.sceneLight && s.video.background !== 'none');
   g = ui.group(R.light, 'Main light');
   ui.slider(g, 'Lighting', s.light, 'relight', { min: 0, max: 1, step: 0.01, ...ui.pct, ...on, title: '0 keeps the flat painted texture from the game, 100 lights the model fully' });
   ui.slider(g, 'Strength', s.light, 'key', { min: 0, max: 4, step: 0.01, ...ui.pct, ...on });
@@ -406,7 +406,7 @@ export function buildPanel() {
   });
   const lookHead = ui.header(R.look, 'Color', { action: ui.el('button', { type: 'button', text: 'Reset', title: 'Reset the colour', onclick: () => { merge(s.grade, clone(DEFAULTS.grade)); ctx.changed(); } }) });
   ui.onRefresh(() => lookHead.setTitle(Object.keys(TABLES.looks).find((n) => isLook(s, n)) || 'Custom look'));
-  ui.showWhen(ui.note(R.look, 'The colour applies to the whole frame, scene included. The scene still does the lighting.'), () => S.mode === 'video');
+  ui.showWhen(ui.note(R.look, 'In videos this colours the scene too.'), () => S.mode === 'video');
   g = ui.group(R.look, 'Colour');
   ui.slider(g, 'Brightness', s.grade, 'exposure', { min: -2, max: 2, step: 0.05, unit: ' EV', ...on, title: 'In camera stops: +1 is twice as bright' });
   ui.slider(g, 'Contrast', s.grade, 'contrast', { min: 0.6, max: 1.5, step: 0.01, ...ui.pct, ...on });
@@ -429,7 +429,7 @@ export function buildPanel() {
   });
   const finishHead = ui.header(R.finish, 'Effects', { action: ui.el('button', { type: 'button', text: 'Reset', title: 'Reset the finish', onclick: () => { merge(s.fx, clone(DEFAULTS.fx)); ctx.changed(); } }) });
   ui.onRefresh(() => finishHead.setTitle(Object.keys(TABLES.effects).find((n) => isPreset(s.fx, TABLES.effects[n])) || 'Custom finish'));
-  ui.showWhen(ui.note(R.finish, 'Whole frame effects cover the scene too. The rest act on the character.'), () => S.mode === 'video');
+  ui.showWhen(ui.note(R.finish, 'Whole frame effects cover the scene too.'), () => S.mode === 'video');
   g = ui.group(R.finish, 'Fine-tune');
   ui.slider(g, 'Soft glow', s.fx, 'bloom', { min: 0, max: 1.5, step: 0.01, ...ui.pct, ...on, title: 'Bright areas bleed softly into their surroundings' });
   ui.slider(g, 'Soft focus', s.fx, 'mist', { min: 0, max: 1, step: 0.01, ...ui.pct, ...on, title: 'A gentle haze, like a diffusion filter' });
@@ -438,7 +438,7 @@ export function buildPanel() {
   ui.slider(g, 'Fade', s.fx, 'fade', { min: 0, max: 1, step: 0.01, ...ui.pct, ...on, title: 'Lifts the blacks a little' });
   ui.slider(g, 'Colour fringe', s.fx, 'fringe', { min: 0, max: 1, step: 0.01, ...ui.pct, ...on, title: 'Slight colour separation toward the edges' });
   g = ui.group(R.finish, 'Whole frame');
-  ui.showWhen(ui.note(g, 'These show on videos with a scene. A transparent picture has no frame to put them on.'), () => S.mode !== 'video' || s.video.background === 'none');
+  ui.showWhen(ui.note(g, 'These only show on videos with a scene.'), () => S.mode !== 'video' || s.video.background === 'none');
   ui.slider(g, 'Halation', s.fx, 'halation', { min: 0, max: 1, step: 0.01, ...ui.pct, ...on, title: 'Bright lights bleed a warm red glow, as on film' });
   ui.slider(g, 'Lens streaks', s.fx, 'streak', { min: 0, max: 1, step: 0.01, ...ui.pct, ...on, title: 'Long thin blue lines through bright spots' });
   ui.slider(g, 'Light leak', s.fx, 'leak', { min: 0, max: 1, step: 0.01, ...ui.pct, ...on, title: 'Warm light spilling in from the edge of the frame' });
