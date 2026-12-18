@@ -1,0 +1,649 @@
+// The video studio (1.2.7 video.js) and "Send to After Effects" (aftereffects.js), on the engine's video API
+// (crates/huss-engine/src/web_video.rs) and the backend's encoder and After Effects commands
+// (docs/port/services-api.md).
+//
+// Page entry: mountVideo(ctx, { motion, shotLeft, shotRight, exportBar }) builds the Animation panel, the Camera path
+// tiles and settings, the export bar and the After Effects dialog, and sets ctx.video = { enter, leave, exportVideo,
+// sendToAfterEffects, setFrame }, ctx.videoTimeline, ctx.videoSize, ctx.tickVideo, ctx.videoPlaying, ctx.videoMoving.
+//
+// Also usable without the panels (W1/W4/tests), with W3's ctx (ui/app/core.js):
+//   renderVideo(ctx, { out?, dir?, pick?, format?, signal? }, onProgress) → saved path | null
+//   renderIntro / renderOutro(ctx, out, format, seconds, onProgress, signal)
+//   chooseShot(ctx, name)                       the camera move, with the League outro's own place swapped in/out
+//   aeForm(ctx) → { form, suggestions, icons }  the After Effects dialog's starting values
+//   aeChecks(ctx, form) → [{ level, text }]
+//   sendToAfterEffects(ctx, form, { icons, onStep, signal }) → { ok, folder, ran?, message? }
+//
+// The map behind the character (scene, background, mood, spot) belongs to ui/scene.js (W1): this module only changes
+// settings.video's place keys for the outro, then calls ctx.scene?.showBackground?.() (and ctx.changed() when it is
+// the user's own pick, which emits 'settings').
+
+const V = (ctx) => ctx.settings.video;
+const deadlockOf = (ctx) => ctx.state.game === 'deadlock';
+
+/* ------------------------------------------------------------------ shots and places */
+
+let shotList = null;
+/** The camera moves (shots.js SHOTS): name -> { name, hint, duration, fov, outro }. */
+export function shots(ctx) {
+  if (!shotList) shotList = Object.fromEntries(ctx.Engine.videoShots().map((s) => [s.name, s]));
+  return shotList;
+}
+/** One line under each camera move tile (video.js MOVE_INFO). */
+const MOVE_INFO = {
+  'Hero rise': 'Rises from the ground', 'Push in': 'Moves in to waist-up', 'Pull back': 'Face out to full body',
+  'Orbit': 'Half circle, right side to left', 'Low sweep': 'Low arc to the front', 'Crane down': 'Drops to eye level',
+  'Outro': 'Still frame, standing idle',
+};
+
+// What the intro and the outro each keep for themselves (video.js SCENE_KEYS)
+const SCENE_KEYS = ['scene', 'background', 'mood', 'sun', 'turn', 'spotX', 'spotZ', 'placedOn', 'side', 'face'];
+// Where the user recorded their own outro: just inside the Baron pit mouth on the classic Rift
+export const OUTRO_PLACE = { scene: 'outro', background: 'map11/base', mood: 'Natural', sun: 125, turn: -165, spotX: -4590, spotZ: 9900, placedOn: 'map11/base', side: 0, face: 0 };
+const placeNow = (v) => Object.fromEntries(SCENE_KEYS.map((k) => [k, v[k]]));
+const isOutro = (ctx) => !!shots(ctx)[V(ctx).shot]?.outro;
+
+/** Settings changed only for a render (length, format, outro): to the engine, not saved, no undo. */
+const pushQuiet = (ctx) => ctx.engine.setSettings(JSON.stringify(ctx.settings));
+
+/**
+ * video.js chooseShot: picks a camera move and its own length. On League the Outro keeps its own place (map, spot,
+ * angle, light): moving onto it swaps that place in, moving off it swaps the intro's back. `quiet`: for a render.
+ */
+export async function chooseShot(ctx, name, quiet = false) {
+  const v = V(ctx), all = shots(ctx), league = !deadlockOf(ctx);
+  const shot = all[name];
+  if (!shot) throw new Error('No camera move called ' + name);
+  const toOutro = league && !!shot.outro, fromOutro = league && !!all[v.shot]?.outro;
+  if (toOutro && !fromOutro) v.introPlace = placeNow(v);
+  if (fromOutro && !toOutro) v.outroPlace = placeNow(v);
+  v.shot = name; v.length = shot.duration;
+  let place = null;
+  if (toOutro && !fromOutro) place = v.outroPlace || OUTRO_PLACE;
+  if (fromOutro && !toOutro) place = v.introPlace;
+  if (place) Object.assign(v, place);
+  if (quiet) pushQuiet(ctx); else ctx.changed();
+  if (place) await ctx.scene?.showBackground?.();
+  if (ctx.engine.videoOn()) ctx.engine.videoUpdate();
+}
+
+/* ------------------------------------------------------------------ names and keys */
+
+const clean = (t) => String(t || '').replace(/[^a-z0-9]+/gi, '-').replace(/^-|-$/g, '').toLowerCase();
+/** `<champion>_<shot>_<WxH>` (app.js exportName). */
+export function exportName(ctx, w, h) {
+  return [clean(ctx.state.modelLabel) || 'skin', clean(V(ctx).shot), `${w}x${h}`].join('_');
+}
+const animName = (ctx) => (ctx.state.clipIndex >= 0 ? ctx.state.clips[ctx.state.clipIndex]?.name || '' : '');
+
+/** Everything that changes the frames as one short code (video.js renderKey): only the same export resumes. */
+export function renderKey(ctx, frames) {
+  const s = JSON.stringify({ skin: ctx.state.root || '', model: ctx.state.modelLabel || '', anim: animName(ctx), settings: { ...ctx.settings, view: null }, frames, mods: ctx.state.autoEV || 0 });
+  let h1 = 0xdeadbeef, h2 = 0x41c6ce57;
+  for (let i = 0; i < s.length; i++) { const c = s.charCodeAt(i); h1 = Math.imul(h1 ^ c, 2654435761); h2 = Math.imul(h2 ^ c, 1597334677); }
+  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+  return (h2 >>> 0).toString(16) + (h1 >>> 0).toString(16);
+}
+
+/* ------------------------------------------------------------------ the studio */
+
+const st = { time: 0, playing: false, exporting: false, abort: null };
+
+function ensureOn(ctx) {
+  if (!ctx.engine.videoOn()) ctx.engine.videoEnter(deadlockOf(ctx));
+}
+function setFrame(ctx, t) {
+  st.time = Math.min(Math.max(t, 0), Math.max(0.5, V(ctx).length));
+  ensureOn(ctx);
+  ctx.engine.videoSetFrame(st.time);
+  ctx.syncTimeline?.();
+}
+
+/* ------------------------------------------------------------------ the export */
+
+/**
+ * Renders the move on screen into a video (video.js exportVideo). Resolves with the saved path, or null when it was
+ * cancelled, the save dialog was closed, or it failed (onProgress then gets { error }).
+ * opts: out (a full path: resumes a stopped run of the same export), dir (a folder; the file goes there under
+ *       exportName), pick (ask with the save dialog), format ('mp4' | 'mov' transparent | 'edit' ProRes 422),
+ *       signal (AbortSignal: Cancel).
+ * onProgress({ frame, frames, from, secondsLeft, fraction, text }) per frame; { resumed } at the start;
+ *            { done, path } / { cancelled } / { error } at the end.
+ */
+export async function renderVideo(ctx, opts = {}, onProgress = () => {}) {
+  if (st.exporting) return null;
+  const v = V(ctx), engine = ctx.engine;
+  const fmt = opts.format || v.format;
+  const formatWas = v.format;
+  v.format = fmt; // a transparent MOV leaves the map out (the engine reads it from the settings)
+  pushQuiet(ctx);
+  ensureOn(ctx);
+  const { width: w, height: h, fps, frames } = engine.videoUpdate();
+  const name = exportName(ctx, w, h) + (fmt === 'mp4' ? '.mp4' : '.mov');
+  let out = opts.out || null;
+  if (!out && opts.dir) out = opts.dir.replace(/[\\/]+$/, '') + '\\' + name;
+  if (!out && opts.pick) {
+    out = await ctx.invoke('pick_save', { name, ext: fmt === 'mp4' ? 'mp4' : 'mov' });
+    if (!out) { v.format = formatWas; pushQuiet(ctx); return null; }
+  }
+  st.exporting = true; st.playing = false;
+  ctx.state.exporting = true;
+  let id = null, result = null, began = false;
+  const cancelled = () => !!opts.signal?.aborted;
+  try {
+    onProgress({ text: 'Starting the video', frame: 0, frames, fraction: 0 });
+    const job = await ctx.invoke('video_start', { w, h, fps, format: fmt, name, key: renderKey(ctx, frames), out });
+    id = job.id;
+    engine.videoBegin();
+    began = true;
+    // an earlier run of this same export stopped part way (the app or the PC went down): its frames are kept
+    const from = Math.min(frames, Math.max(0, job.resumeFrom | 0));
+    if (from) onProgress({ resumed: from, frames, text: `Carrying on where the last render stopped: frame ${from + 1} of ${frames}.` });
+    const t0 = performance.now();
+    // one frame in flight to the encoder while the next renders (a send resolves once ffmpeg took the frame)
+    let sending = null;
+    for (let f = from; f < frames && !cancelled(); f++) {
+      const raw = await engine.videoRenderFrame(f);
+      if (sending) await sending;
+      sending = ctx.invoke('video_frame', raw, { headers: { 'x-id': id } });
+      const left = (performance.now() - t0) / (f + 1 - from) * (frames - f - 1) / 1000;
+      const eta = f - from > 4 ? ` · about ${left < 90 ? Math.ceil(left) + ' s' : Math.ceil(left / 60) + ' min'} left` : '';
+      onProgress({ frame: f + 1, frames, from, secondsLeft: f - from > 4 ? left : null, fraction: (f + 1) / frames, text: `Rendering frame ${f + 1} of ${frames}${eta}` });
+      await new Promise((r) => setTimeout(r, 0)); // lets Cancel work
+    }
+    if (sending) await sending;
+    const done = await ctx.invoke('video_end', { id, cancel: cancelled() });
+    id = null;
+    if (done.cancelled) onProgress({ cancelled: true, text: 'Export cancelled.' });
+    else { result = done.path; ctx.state.lastExport = done.path; onProgress({ done: true, path: done.path, frames: done.frames, resumedFrom: done.resumedFrom, text: 'Saved ' + done.path }); }
+  } catch (err) {
+    const msg = String(err?.message || err);
+    console.error(err);
+    onProgress({ error: msg, text: 'Video export failed: ' + msg });
+    if (id) ctx.invoke('video_end', { id, cancel: true }).catch(() => {});
+  } finally {
+    if (began) engine.videoEnd();
+    v.format = formatWas;
+    pushQuiet(ctx);
+    engine.videoUpdate();
+    st.exporting = false;
+    ctx.state.exporting = false;
+    setFrame(ctx, st.time);
+  }
+  return result;
+}
+
+/** Renders the move on screen into `out` for `seconds` (the move stretches to fit); the length is put back. */
+export async function renderIntro(ctx, out, format, seconds, onProgress, signal) {
+  const v = V(ctx), wasLength = v.length;
+  if (seconds > 0) v.length = seconds;
+  pushQuiet(ctx);
+  try { return await renderVideo(ctx, { out, format, signal }, onProgress); }
+  finally { v.length = wasLength; pushQuiet(ctx); if (ctx.engine.videoOn()) ctx.engine.videoUpdate(); }
+}
+
+/** Renders the outro (the character idling at the outro's own place) into `out`; the move and place are put back. */
+export async function renderOutro(ctx, out, format, seconds, onProgress, signal) {
+  const v = V(ctx), was = v.shot, wasLength = v.length;
+  await chooseShot(ctx, 'Outro', true);
+  if (seconds > 0) v.length = seconds;
+  pushQuiet(ctx);
+  try { return await renderVideo(ctx, { out, format, signal }, onProgress); }
+  finally {
+    if (was !== 'Outro') await chooseShot(ctx, was, true);
+    v.length = wasLength;
+    pushQuiet(ctx);
+    if (ctx.engine.videoOn()) ctx.engine.videoUpdate();
+  }
+}
+
+/* ------------------------------------------------------------------ After Effects: the form */
+
+/** "Ezreal Gojo v1.0.0 by x.fantome" -> "Ezreal Gojo" (app.js skinTitle). */
+export function skinTitle(path) {
+  let t = String(path || '').split(/[\\/]/).filter(Boolean).pop() || '';
+  t = t.replace(/\.(modpkg|fantome|zip|client|wad|vpk)$/i, '');
+  t = t.replace(/[-_]+/g, ' ').replace(/\s+by\s+.*$/i, '').replace(/\bv?\d+(\.\d+)+\b/gi, '').replace(/\b(main|final)\s*$/i, '').replace(/\s+/g, ' ').trim();
+  return t.replace(/\b[a-z]/g, (c) => c.toUpperCase()) || 'Skin';
+}
+
+/** "Rimuru Tempest Talon" -> "Rimuru Tempest": the champion's whole name comes out of the skin name. */
+export function withoutChampion(skin, champ) {
+  const c = String(champ || '').trim();
+  const s = String(skin || '').trim().replace(/\s+/g, ' ');
+  if (!c) return s;
+  const esc = c.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\s+/g, '\\s+');
+  const kept = s.replace(new RegExp('(^|\\s)' + esc + '(?=\\s|$)', 'gi'), ' ').replace(/\s+/g, ' ').trim();
+  return kept || s;
+}
+
+/** The folder and the project carry both: "Rimuru Tempest Talon", "Lawliet Pocket". */
+export function fullName(form, deadlock) {
+  return [String(form.skin || '').trim(), String((deadlock ? form.hero : form.champion) || '').trim()].filter(Boolean).join(' ') || 'Skin';
+}
+
+let champions = null;
+/** Every champion of the installed game: [{ id: 'monkeyking', name: 'Wukong' }]. */
+export async function loadChampions(ctx) {
+  if (champions) return champions;
+  try { champions = (await ctx.invoke('champions')).champions || []; } catch { champions = []; }
+  return champions;
+}
+const nameOf = (id) => champions?.find((c) => c.id === id)?.name || (id ? id.charAt(0).toUpperCase() + id.slice(1) : '');
+/** The model's champion id ("Ezreal" -> "ezreal"; the champion list's own id when the name matches one). */
+function championId(ctx) {
+  const label = String(ctx.state.modelLabel || '');
+  const hit = champions?.find((c) => c.name.toLowerCase() === label.toLowerCase());
+  return hit ? hit.id : label.toLowerCase().replace(/[^a-z0-9]/g, '');
+}
+
+/** Accent suggestions from a 160x200 render of the character (aftereffects.js skinColours; thumb.rs does the maths). */
+export async function skinColours(ctx) {
+  const img = await ctx.engine.renderThumb(160, 200, 2).catch(() => null);
+  if (!img) return [];
+  try { return await ctx.invoke('thumb_accent_swatches', img.pixels, { headers: { 'x-width': String(img.width), 'x-height': String(img.height) } }); } catch { return []; }
+}
+
+const fromBase64 = (b64) => Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+/** Ability icons: League's own for the chosen champion, the skin's custom ones for its champion. P = passive. */
+export async function loadAbilityIcons(ctx, champId, skinChampion) {
+  const sets = { league: {}, skin: {} };
+  if (!champId) return sets;
+  try {
+    const r = await ctx.invoke('ability_icons', { c: champId, sc: skinChampion || champId });
+    for (const k of ['league', 'skin']) {
+      for (const [slot, ic] of Object.entries(r[k] || {})) {
+        try {
+          const png = ctx.Engine.encodePng(fromBase64(ic.rgba), ic.width, ic.height);
+          sets[k][slot] = { png, url: URL.createObjectURL(new Blob([png], { type: 'image/png' })), name: ic.name };
+        } catch { /* that one stays empty */ }
+      }
+    }
+  } catch { /* no icons: After Effects downloads them by name */ }
+  return sets;
+}
+/** The set the form asks for: the skin's own when chosen and there are any, else League's. */
+export const chosenIcons = (form, sets) => (form.icons === 'skin' && Object.keys(sets.skin).length ? sets.skin : sets.league);
+
+const CREDIT_KEY = 'ae.credit';
+const formKey = (ctx) => 'ae.' + (ctx.state.root || '');
+
+/** The dialog's starting values (aftereffects.js open). → { form, suggestions, icons: { league, skin } } */
+export async function aeForm(ctx) {
+  const deadlock = deadlockOf(ctx), root = ctx.state.root || '';
+  const form = { champion: '', champId: '', skin: '', accent: '#e2c89e', text: '#ffffff', icons: 'league', intro: true, introSeconds: 0, outro: true, outroSeconds: 5, hero: '', credit: '', gameplay: '' };
+  const saved = await ctx.invoke('settings_get', { key: formKey(ctx) }).catch(() => null);
+  const credit = (await ctx.invoke('settings_get', { key: CREDIT_KEY }).catch(() => null)) || '';
+  const suggestions = await skinColours(ctx);
+  let icons = { league: {}, skin: {} };
+  if (deadlock) {
+    const hero = ctx.state.modelLabel || '';
+    Object.assign(form, { hero, skin: withoutChampion(skinTitle(root), hero), credit });
+    form.accent = suggestions[0] || '#0b3bff';
+    if (saved) Object.assign(form, { hero: saved.hero || form.hero, skin: saved.skin || form.skin, accent: saved.accent || form.accent, gameplay: saved.gameplay || '', introSeconds: saved.introSeconds || 0, intro: saved.intro !== false });
+    if (!(form.introSeconds > 0)) form.introSeconds = 2.5; // the template's start clip
+    return { form, suggestions, icons };
+  }
+  await loadChampions(ctx);
+  const champ = championId(ctx);
+  Object.assign(form, { champId: champ, champion: nameOf(champ), skin: withoutChampion(withoutChampion(skinTitle(root), champ), nameOf(champ)), text: '#ffffff', icons: 'league' });
+  form.accent = suggestions[0] || '#e2c89e';
+  if (saved) { Object.assign(form, saved); if (!form.champId) form.champId = champ; form.champion = nameOf(form.champId) || form.champion; form.skin = withoutChampion(form.skin, form.champion); }
+  icons = await loadAbilityIcons(ctx, form.champId, champ || form.champId);
+  if (!form.credit) form.credit = credit;
+  // the intro length starts at the camera move's own length
+  if (!(form.introSeconds > 0)) form.introSeconds = Math.min(20, Math.max(2, Math.round(V(ctx).length * 2) / 2));
+  return { form, suggestions, icons };
+}
+
+/** The form's own checks and the app's (files, disk, After Effects): [{ level: 'stop'|'warn'|'info', text }], stops first. */
+export async function aeChecks(ctx, form) {
+  const deadlock = deadlockOf(ctx), out = [];
+  const who = deadlock ? form.hero : form.champion;
+  if (!String(who || '').trim() || !String(form.skin || '').trim()) out.push({ level: 'stop', text: `Fill in the ${deadlock ? 'hero' : 'champion'} and the skin name.` });
+  if (!String(form.credit || '').trim()) out.push({ level: 'warn', text: 'Made by is empty, so the outro credit keeps the name that is in the template.' });
+  try { out.push(...((await ctx.invoke('ae_check', { game: deadlock ? 'deadlock' : 'league', skin: fullName(form, deadlock) })) || [])); } catch { /* none from the app */ }
+  const order = { stop: 0, warn: 1, info: 2 };
+  return out.sort((a, b) => order[a.level] - order[b.level]);
+}
+
+/* ------------------------------------------------------------------ After Effects: the send */
+
+const writeAe = (ctx, name, bytes) => ctx.invoke('ae_write', bytes, { headers: { 'x-name': encodeURIComponent(name) } });
+
+/**
+ * "Render and send" (aftereffects.js send / sendDeadlock): renders the intro (League: and the outro) into
+ * Footages\<Skin Champion>\Videos, writes Icons\*.png (League) and SkinShot\skinshot.json, asks After Effects to load
+ * it (ae_send) and waits for its answer (ae_result).
+ * onStep({ step, text, level?, progress?, folder? }): 'check' | 'render-intro' | 'render-outro' | 'icons' | 'json' |
+ *   'send' | 'wait' | 'done' | 'saved' (After Effects not run) | 'error'.
+ */
+export async function sendToAfterEffects(ctx, form, { icons = { league: {}, skin: {} }, onStep = () => {}, signal } = {}) {
+  const deadlock = deadlockOf(ctx), game = deadlock ? 'deadlock' : 'league';
+  const fail = (text, folder) => { onStep({ step: 'error', level: 'error', text, folder }); return { ok: false, folder, message: text }; };
+  for (const k of ['champion', 'skin', 'hero', 'credit']) form[k] = String(form[k] || '').trim();
+  if (deadlock ? !form.hero || !form.skin : !form.champion || !form.skin) return fail(`Fill in the ${deadlock ? 'hero' : 'champion'} and the skin name first.`);
+  onStep({ step: 'check', text: 'Checking' });
+  const stop = (await aeChecks(ctx, form)).find((c) => c.level === 'stop');
+  if (stop) return fail(stop.text);
+  try {
+    await ctx.invoke('settings_set', { key: formKey(ctx), value: form });
+    if (form.credit) await ctx.invoke('settings_set', { key: CREDIT_KEY, value: form.credit });
+  } catch { /* not kept */ }
+  const info = await ctx.invoke('ae_info', { game });
+  if (!info.ready) return fail(deadlock ? 'The Deadlock template was not found: ' + info.project : 'The Spotlight project folder or the Ability Bar script was not found.');
+  let dir;
+  try { dir = await ctx.invoke('ae_prepare', { skin: fullName(form, deadlock), game }); } catch (err) { return fail(String(err?.message || err)); }
+  // ProRes 422 unless the user chose a transparent MOV: After Effects previews it far more lightly than MP4
+  const fmt = V(ctx).format === 'mov' ? 'mov' : 'edit';
+  const progress = (step) => (p) => onStep({ step, text: p.text, progress: p, level: p.error ? 'error' : undefined });
+  let file = null, outro = null;
+  const onOutro = !deadlock && V(ctx).shot === 'Outro';
+  // the intro is the move on screen with the animation chosen in Poses, for the length set in the form; with the Outro
+  // move on screen only the outro is rendered
+  if (form.intro && !onOutro) {
+    file = await renderIntro(ctx, dir + '\\Videos\\Intro.mov', fmt, Number(form.introSeconds) || (deadlock ? 2.5 : 0), progress('render-intro'), signal);
+    if (!file) return { ok: false, folder: dir, message: 'The intro was not rendered.' };
+  }
+  if (!deadlock && (form.outro || onOutro)) {
+    outro = await renderOutro(ctx, dir + '\\Videos\\Outro.mov', fmt, Number(form.outroSeconds) || 5, progress('render-outro'), signal);
+    if (!outro) return { ok: false, folder: dir, message: 'The outro was not rendered.' };
+  }
+  try {
+    let data;
+    if (deadlock) {
+      data = {
+        app: 'SkinShot Studio', version: 2, game: 'deadlock', created: new Date().toISOString(),
+        hero: form.hero, skin: form.skin, name: fullName(form, true), credit: form.credit, accent: form.accent,
+        video: file ? 'Videos/Intro.mov' : '', gameplay: form.gameplay || '',
+      };
+    } else {
+      onStep({ step: 'icons', text: 'Writing the ability icons' });
+      const have = [], set = chosenIcons(form, icons);
+      for (const k of ['Q', 'W', 'E', 'R', 'P']) if (set[k]) { await writeAe(ctx, 'Icons/' + (k === 'P' ? 'Passive' : k) + '.png', set[k].png); have.push(k); }
+      // paths are relative to the skin folder
+      data = {
+        app: 'SkinShot Studio', version: 2, created: new Date().toISOString(),
+        champion: form.champion, skin: form.skin, name: fullName(form, false), accent: form.accent, text: form.text, credit: form.credit || '',
+        video: file ? 'Videos/Intro.mov' : '', outro: outro ? 'Videos/Outro.mov' : '', iconFolder: 'Icons', icons: have,
+      };
+    }
+    onStep({ step: 'json', text: 'Writing skinshot.json' });
+    await writeAe(ctx, 'SkinShot/skinshot.json', new TextEncoder().encode(JSON.stringify(data, null, 2)));
+    onStep({ step: 'send', text: 'Sending to After Effects' });
+    const r = await ctx.invoke('ae_send');
+    if (!r.ran) {
+      onStep({ step: 'saved', text: r.exe ? 'Saved in Footages.' : 'Saved in Footages. After Effects was not found on this PC.', folder: r.folder });
+      return { ok: true, ran: false, folder: r.folder };
+    }
+    onStep({ step: 'wait', text: r.started ? `Starting After Effects and opening the ${deadlock ? 'Deadlock' : 'Spotlight'} project…` : 'Loading it into After Effects…', folder: r.folder });
+    const res = await waitForAfterEffects(ctx, r.started ? 300 : 120);
+    if (res.ok) onStep({ step: 'done', text: `After Effects is updated and saved as ${fullName(form, deadlock)}.aep.`, folder: r.folder });
+    else if (res.timeout) onStep({ step: 'done', text: 'After Effects has not answered yet. It may still be starting; check it there.', folder: r.folder });
+    else onStep({ step: 'error', level: 'error', text: 'After Effects could not finish: ' + String(res.message || '').split('\n')[0], folder: r.folder });
+    return { ok: !!res.ok, ran: true, folder: r.folder, message: res.message };
+  } catch (err) {
+    return fail('Could not finish: ' + (err?.message || err), dir);
+  }
+}
+
+/** Polls After Effects' small log every 1.5 s: { ok, message } when it is done, { timeout: true } after `seconds`. */
+export async function waitForAfterEffects(ctx, seconds) {
+  const until = Date.now() + seconds * 1000;
+  while (Date.now() < until) {
+    await new Promise((res) => setTimeout(res, 1500));
+    const r = await ctx.invoke('ae_result');
+    if (r.done) return { ok: !!r.ok, message: r.message || '' };
+  }
+  return { ok: false, timeout: true };
+}
+
+/* ------------------------------------------------------------------ the page: panels, export bar, dialog */
+
+/** Mounts the studio into W3's panels (panels.js setMode) and plugs it into ctx. */
+export function mountVideo(ctx, { motion, shotLeft, shotRight, exportBar }) {
+  const ui = ctx.ui, v = V(ctx);
+  injectStyle();
+  const changed = () => ctx.changed();
+
+  /* ----- Animation (right side of Poses in Video mode) ----- */
+  let g = ui.group(motion, 'In the video');
+  ui.toggle(g, 'Play the animation', v, 'animate', { onChange: changed, title: 'Off keeps the character frozen in the pose you picked for the whole video' });
+  const timing = ui.group(motion, 'Timing');
+  ui.slider(timing, 'Wait first', v, 'animDelay', { min: 0, max: 6, step: 0.05, unit: ' s', onChange: changed, title: 'The character idles for this long, then begins the animation' });
+  ui.slider(timing, 'Speed', v, 'speed', { min: 0.1, max: 3, step: 0.05, unit: '×', onChange: changed, title: 'How fast the animation plays. 1 is as in the game' });
+  ui.select(timing, 'Afterwards', v, 'animEnd', [['idle', 'Carry on in idle'], ['hold', 'Hold the last pose'], ['loop', 'Repeat']], { onChange: changed });
+  ui.slider(timing, 'Start at', v, 'animStart', { min: 0, max: 1, step: 0.01, ...ui.pct, onChange: changed, title: 'Starts the animation part-way through' });
+  ui.showWhen(timing, () => v.animate && !isOutro(ctx));
+  const idleNote = ui.note(motion, '');
+  ui.onRefresh(() => {
+    const i = ctx.engine?.videoOn() ? ctx.engine.videoInfo().idle : -1;
+    idleNote.textContent = i >= 0 ? `Afterwards the character idles in ${ctx.state.clips[i]?.name || 'its idle'}.` : 'No idle that loops cleanly was found: the last pose is held.';
+  });
+
+  /* ----- Camera path: the moves on the left ----- */
+  const all = shots(ctx);
+  ui.header(shotLeft, 'Camera path', { count: Object.keys(all).length });
+  ui.tiles(shotLeft, Object.keys(all).map((name) => ({ name, desc: all[name].hint, media: ui.el('span', { class: 'vmove', text: MOVE_INFO[name] || '' }) })), {
+    onPick: (name) => { if (!st.exporting) chooseShot(ctx, name).then(() => setFrame(ctx, 0)); },
+    isActive: (name) => v.shot === name,
+  });
+
+  /* ----- Camera path: its settings on the right ----- */
+  const head = ui.header(shotRight, 'Camera path');
+  ui.onRefresh(() => head.setTitle(v.shot || 'Camera move'));
+  g = ui.group(shotRight, 'Timing and focus');
+  ui.slider(g, 'Length', v, 'length', { min: 2, max: 15, step: 0.05, unit: ' s', onChange: changed, title: 'How long the whole move takes' });
+  ui.slider(g, 'Background blur', v, 'blur', { min: 0, max: 2.5, step: 0.01, unit: '×', onChange: changed, title: 'How far out of focus everything behind the character is. The character always stays sharp' });
+  const fine = ui.group(shotRight, 'Fine-tune');
+  // turning the character in place = the camera and the map both going the other way around them by the same angle
+  const wrap = (a) => ((a + 540) % 360) - 180;
+  let faceWas = v.face || 0;
+  ui.onRefresh(() => { faceWas = v.face || 0; });
+  ui.slider(fine, 'Turn character', v, 'face', {
+    min: -180, max: 180, step: 1, unit: '°',
+    onChange: () => { const d = v.face - faceWas; faceWas = v.face; v.side = wrap(v.side - d); v.turn = wrap(v.turn - d); v.scene = ''; changed(); },
+    title: 'Spins the character where they stand. The camera and the scene stay as they are',
+  });
+  ui.slider(fine, 'Camera side', v, 'side', { min: -180, max: 180, step: 1, unit: '°', onChange: changed, title: 'Where the camera stands around the character. 0 is straight in front' });
+  ui.slider(fine, 'Distance', v, 'zoom', { min: 0.6, max: 2, step: 0.01, unit: '×', onChange: changed, title: 'Closer or further away than the move was designed' });
+  ui.slider(fine, 'Height', v, 'lift', { min: -0.4, max: 0.4, step: 0.01, ...ui.pct, onChange: changed, title: 'Moves the whole move up or down the character' });
+  ui.showWhen(ui.slider(fine, 'Pull back at end', v, 'reveal', { min: 0, max: 1, step: 0.01, ...ui.pct, onChange: changed, title: 'Backs away further at the end to finish on the whole body' }), () => v.shot === 'Hero rise');
+  ui.slider(fine, 'Dark corners', v, 'vignette', { min: 0, max: 1, step: 0.01, ...ui.pct, onChange: changed, title: 'Darkens the corners of the picture. Shows when a scene is on' });
+  ui.toggle(fine, 'Motion blur', v, 'motionBlur', { onChange: changed, title: 'Fast camera moves smear a little, as on film. Shows in the exported video' });
+
+  /* ----- export bar ----- */
+  const row = (label, node) => exportBar.append(ui.el('div', { class: 'row' }, [ui.el('span', { text: label }), node]));
+  const sel = (key, opts, after) => { const h = ui.el('div'); ui.select(h, null, v, key, opts, { onChange: () => { changed(); after?.(); } }); return h.firstChild; };
+  row('Size', sel('size', [['1920x1080', '1920 × 1080', 'HD'], ['2560x1440', '2560 × 1440', '2K'], ['3840x2160', '3840 × 2160', '4K'], ['1280x720', '1280 × 720'], '-', ['1080x1920', '1080 × 1920', 'Story'], ['1080x1080', '1080 × 1080', 'Square']], () => ctx.layout?.()));
+  row('Frame rate', sel('fps', [[60, '60 fps', 'Smooth'], [30, '30 fps'], [24, '24 fps', 'Film']]));
+  row('Quality', sel('quality', [[8, 'Draft', 'Fast'], [24, 'High'], [64, 'Best', 'Slow']]));
+  row('Format', sel('format', [['mp4', 'MP4', 'With scene'], ['mov', 'MOV', 'Transparent']]));
+  const cancelBtn = ui.el('button', { type: 'button', text: 'Cancel render', hidden: true, onclick: () => { st.abort?.abort(); cancelBtn.hidden = true; ctx.busy('Stopping'); } });
+  ui.buttons(exportBar, [
+    { label: 'Export video', onClick: () => exportVideo(), ref: (b) => { b.id = 'btn-export-video'; } },
+    { label: 'Send to After Effects', onClick: () => openAeDialog(ctx), ref: (b) => { b.id = 'btn-ae'; } },
+  ]);
+  exportBar.append(cancelBtn);
+
+  /** A render with its progress on the view's spinner and a Cancel button. fn(signal, busy) */
+  const runRender = async (fn) => {
+    st.abort = new AbortController();
+    cancelBtn.hidden = false;
+    try { return await fn(st.abort.signal, (p) => { if (p?.text && !p.done && !p.cancelled && !p.error) ctx.busy(p.text); }); }
+    finally { cancelBtn.hidden = true; ctx.busy(null); st.abort = null; }
+  };
+  ctx.runVideoRender = runRender;
+  async function exportVideo() {
+    if (!ctx.state.loaded || st.exporting) return null;
+    const check = await ctx.invoke('video_check').catch(() => ({ ffmpeg: false }));
+    if (!check.ffmpeg) { ctx.toast('ffmpeg is not installed, so videos cannot be saved yet. Install it with: winget install ffmpeg', 'error'); return null; }
+    let last = null;
+    const path = await runRender((signal, busy) => renderVideo(ctx, { pick: true, signal }, (p) => { busy(p); last = p; }));
+    if (path) ctx.toast('Saved ' + path.split(/[\\/]/).pop(), '', { label: 'Show in folder', run: () => ctx.invoke('show_file', { path }) });
+    else if (last?.cancelled) ctx.toast('Export cancelled.');
+    else if (last?.error) ctx.toast(last.text, 'error');
+    return path;
+  }
+
+  /* ----- the studio in ctx ----- */
+  const length = () => Math.max(0.5, v.length);
+  const enter = () => {
+    if (!ctx.state.loaded || !ctx.engine) return;
+    st.playing = false; st.time = 0;
+    ctx.engine.videoEnter(deadlockOf(ctx));
+    setFrame(ctx, 0);
+    ui.refreshAll();
+    ctx.invoke('video_check').then((j) => { if (!j.ffmpeg) ctx.toast('ffmpeg is not installed, so videos cannot be saved yet. Install it with: winget install ffmpeg', 'error'); }).catch(() => {});
+  };
+  const leave = () => { st.playing = false; ctx.engine?.videoLeave(); };
+  ctx.video = { enter, leave, exportVideo, sendToAfterEffects: () => openAeDialog(ctx), setFrame: (t) => setFrame(ctx, t), get time() { return st.time; } };
+  ctx.videoSize = () => { const m = /^(\d+)x(\d+)$/.exec(v.size); return m ? [Number(m[1]), Number(m[2])] : [1920, 1080]; };
+  ctx.videoPlaying = () => ctx.state.mode === 'video' && st.playing;
+  ctx.videoMoving = () => ctx.state.mode === 'video' && st.playing;
+  ctx.videoTimeline = {
+    get time() { return st.time; }, get length() { return length(); },
+    get name() { return v.shot; }, get rate() { return `${v.fps} fps`; }, get playing() { return st.playing; },
+    togglePlay() { if (!st.playing && st.time >= length() - 1e-3) st.time = 0; st.playing = !st.playing; },
+    step(dir) { st.playing = false; setFrame(ctx, st.time + dir / v.fps); },
+    scrub(p) { st.playing = false; setFrame(ctx, p * length()); },
+  };
+  // playback in real time; plays once and rests on the last frame
+  ctx.tickVideo = (ms) => {
+    if (ctx.state.mode !== 'video' || st.exporting || !st.playing || !ctx.state.loaded) return;
+    let t = st.time + Math.min(0.5, ms / 1000);
+    if (t >= length()) { t = length(); st.playing = false; }
+    setFrame(ctx, t);
+  };
+  // settings, pose and model changes while the studio is on
+  const live = () => ctx.state.mode === 'video' && !st.exporting && ctx.engine?.videoOn();
+  ctx.on('settings', () => { if (live()) { ctx.engine.videoUpdate(); setFrame(ctx, st.time); } });
+  ctx.on('pose', () => { if (live()) { ctx.engine.videoUpdate(ctx.state.clipIndex, ctx.state.time || 0); setFrame(ctx, st.time); } });
+  ctx.on('model', () => { if (ctx.state.mode === 'video' && !st.exporting) { ctx.engine.videoLeave(); enter(); } });
+  ui.refreshAll();
+}
+
+/* ----- the Send to After Effects dialog (aftereffects.js build / buildDeadlock) ----- */
+
+let dialog = null;
+async function openAeDialog(ctx) {
+  if (!ctx.state.loaded || st.exporting) return;
+  const ui = ctx.ui, deadlock = deadlockOf(ctx);
+  ctx.busy('Getting the skin ready');
+  let start;
+  try { start = await aeForm(ctx); } finally { ctx.busy(null); }
+  const { form, suggestions, icons } = start;
+  dialog?.remove();
+  const sheet = ui.el('div', { class: 'vsheet', role: 'dialog', 'aria-label': 'Send to After Effects' });
+  dialog = ui.el('div', { class: 'vveil' }, [sheet]);
+  document.body.append(dialog);
+  let timer = 0;
+  const close = () => { clearInterval(timer); dialog?.remove(); dialog = null; };
+  dialog.addEventListener('pointerdown', (e) => { if (e.target === dialog) close(); });
+  const where = ui.el('div', { class: 'note' });
+  const folderLine = () => { where.textContent = 'Footages\\' + fullName(form, deadlock); };
+  const text = (host, label, key, placeholder) => {
+    const input = ui.el('input', { type: 'text', spellcheck: 'false', placeholder });
+    input.value = form[key] || '';
+    input.addEventListener('input', () => { form[key] = input.value; folderLine(); });
+    input.addEventListener('keydown', (e) => e.stopPropagation());
+    host.append(ui.el('label', { class: 'ctl wide' }, [ui.el('span', { text: label }), input]));
+  };
+  const sec = (title) => { const s = ui.el('div', { class: 'vsec' }, [ui.el('h3', { text: title })]); sheet.append(s); return s; };
+  sheet.append(ui.el('h2', { text: 'Send to After Effects' }), ui.el('p', { class: 'note', text: deadlock
+    ? "Renders the intro, then loads it into the Deadlock project with these names and colour, saved as the skin's own project."
+    : "Renders the videos, then loads them into the Spotlight project with these names, colours and icons, saved as the skin's own project." }));
+  let drawIcons = () => {};
+  const names = sec('Names');
+  if (deadlock) text(names, 'Hero', 'hero', 'Pocket');
+  else {
+    const list = (await loadChampions(ctx)).map((c) => [c.id, c.name]);
+    if (form.champId && !list.some(([id]) => id === form.champId)) list.unshift([form.champId, form.champion || form.champId]);
+    ui.select(names, 'Champion', form, 'champId', list, { onChange: async () => {
+      form.skin = withoutChampion(form.skin, nameOf(form.champId)); form.champion = nameOf(form.champId); folderLine(); ui.refreshAll();
+      Object.assign(icons, await loadAbilityIcons(ctx, form.champId, championId(ctx))); drawIcons();
+    } });
+  }
+  text(names, 'Skin', 'skin', deadlock ? 'Lawliet' : 'Pool Party');
+  text(names, 'Made by', 'credit', deadlock ? 'airtomaszb98' : 'Daka');
+  const colours = sec(deadlock ? 'Colour' : 'Colours');
+  ui.color(colours, deadlock ? 'Theme colour' : 'Accent colour', form, 'accent');
+  colours.append(ui.el('div', { class: 'vswatch' }, [ui.el('span', { class: 'note', text: 'From the skin' }),
+    ...suggestions.map((c) => ui.el('button', { type: 'button', title: c.toUpperCase(), style: `background:${c}`, onclick: () => { form.accent = c; ui.refreshAll(); } }))]));
+  if (!deadlock) ui.color(colours, 'Text colour', form, 'text');
+  const videos = sec('Videos');
+  ui.toggle(videos, 'Render the intro', form, 'intro', { onChange: () => ui.refreshAll() });
+  ui.showWhen(ui.slider(videos, 'Intro length', form, 'introSeconds', deadlock ? { min: 1, max: 10, step: 0.5, unit: ' s' } : { min: 2, max: 20, step: 0.5, unit: ' s' }), () => form.intro);
+  if (!deadlock) {
+    ui.toggle(videos, 'Render the outro', form, 'outro', { onChange: () => ui.refreshAll() });
+    ui.showWhen(ui.slider(videos, 'Outro length', form, 'outroSeconds', { min: 2, max: 10, step: 0.5, unit: ' s' }), () => form.outro);
+  } else {
+    const clipName = ui.el('span');
+    const show = () => { clipName.textContent = form.gameplay ? form.gameplay.split(/[\\/]/).pop() : 'Keep the one in the project'; };
+    show();
+    videos.append(ui.el('div', { class: 'ctl wide' }, [ui.el('span', { text: 'Gameplay' }), clipName,
+      ui.el('button', { type: 'button', text: 'Choose', onclick: async () => { const f = await ctx.invoke('pick_clip'); if (f) { form.gameplay = f; show(); } } }),
+      ui.el('button', { type: 'button', text: '×', title: 'Leave the recording in the project as it is', onclick: () => { form.gameplay = ''; show(); } })]));
+  }
+  if (!deadlock) {
+    const box = sec('Ability icons');
+    const pick = ui.el('div');
+    box.append(pick);
+    ui.seg(pick, [{ value: 'league', label: 'League icons' }, { value: 'skin', label: "Skin's icons" }], { get: () => form.icons, set: (x) => { form.icons = x; ui.refreshAll(); drawIcons(); } });
+    const row = ui.el('div', { class: 'vicons' }), src = ui.el('div', { class: 'note' });
+    box.append(row, src);
+    drawIcons = () => {
+      const set = chosenIcons(form, icons), fromSkin = set === icons.skin, hasSkin = Object.keys(icons.skin).length > 0;
+      const skinBtn = pick.querySelector('button[data-v=skin]');
+      if (skinBtn) { skinBtn.disabled = !hasSkin; skinBtn.title = hasSkin ? "Use the skin's custom icons" : 'This skin has no ability icons of its own'; }
+      const slots = ['Q', 'W', 'E', 'R'], missing = slots.filter((k) => !set[k]);
+      row.replaceChildren(...slots.map((k) => ui.el('div', { class: 'vic' }, [set[k] ? ui.el('img', { src: set[k].url, alt: k }) : ui.el('span', { text: '?' }), ui.el('b', { text: k })])));
+      src.textContent = missing.length === slots.length ? "After Effects downloads League's icons from the wiki by the champion name."
+        : missing.length ? `${missing.join(', ')} from the wiki, the rest ${fromSkin ? 'from the skin' : 'from the game'}.`
+          : fromSkin ? "The skin's custom icons." : "League's own icons, from the game." + (hasSkin ? '' : ' This skin has none of its own.');
+    };
+    drawIcons();
+  }
+  const checks = ui.el('div', { class: 'vchecks' });
+  const send = ui.el('button', { type: 'button', class: 'on', text: 'Render and send' });
+  sheet.append(checks, where, ui.el('div', { class: 'btns' }, [ui.el('button', { type: 'button', text: 'Cancel', onclick: close }), send]));
+  // the checks again every 3 s while the dialog is open (files, disk, After Effects)
+  const runChecks = async () => {
+    const list = await aeChecks(ctx, form);
+    checks.replaceChildren(...list.map((c) => ui.el('div', { class: 'vchk ' + c.level, text: c.text })));
+    send.disabled = list.some((c) => c.level === 'stop');
+  };
+  folderLine(); runChecks(); ui.refreshAll();
+  timer = setInterval(runChecks, 3000);
+  send.addEventListener('click', async () => {
+    close();
+    const res = await ctx.runVideoRender((signal, busy) => sendToAfterEffects(ctx, form, { icons, signal, onStep: (s) => {
+      if (s.progress) busy(s.progress);
+      else if (s.step === 'error') ctx.toast(s.text, 'error');
+      else if (s.step === 'saved' || s.step === 'done') ctx.toast(s.text, '', { label: 'Show folder', run: () => ctx.invoke('ae_show') }, 9000);
+      else if (s.step === 'wait') { ctx.toast(s.text); busy({ text: 'Waiting for After Effects' }); }
+      else busy(s);
+    } }));
+    if (!res.ok && /not rendered/.test(res.message || '')) ctx.toast('Nothing was sent: ' + res.message);
+  });
+}
+
+function injectStyle() {
+  if (document.getElementById('video-style')) return;
+  document.head.append(Object.assign(document.createElement('style'), { id: 'video-style', textContent: `
+.vmove { display: flex; align-items: center; justify-content: center; height: 100%; padding: 6px; text-align: center; opacity: .7; font-size: 11px; }
+.vveil { position: fixed; inset: 0; z-index: 50; background: #0008; display: flex; align-items: center; justify-content: center; }
+.vsheet { width: 440px; max-height: 88vh; overflow: auto; background: var(--bg-1); border: 1px solid var(--line); border-radius: 8px; padding: 14px 16px; box-shadow: 0 16px 48px #000a; }
+.vsheet h2 { margin: 0 0 4px; font-size: 14px; }
+.vsec { margin-top: 12px; display: flex; flex-direction: column; gap: 4px; }
+.vsec h3 { margin: 0 0 2px; font-size: 11px; text-transform: uppercase; letter-spacing: .06em; opacity: .6; }
+.vswatch { display: flex; gap: 6px; align-items: center; }
+.vswatch button { width: 22px; height: 22px; padding: 0; border-radius: 50%; }
+.vicons { display: flex; gap: 8px; }
+.vic { width: 44px; text-align: center; } .vic img, .vic span { display: block; width: 40px; height: 40px; border-radius: 6px; background: var(--bg-3); line-height: 40px; }
+.vchecks { margin-top: 12px; display: flex; flex-direction: column; gap: 3px; }
+.vchk { padding: 4px 8px; border-radius: 4px; background: var(--bg-2); } .vchk.stop { color: #ff6b6b; } .vchk.info { opacity: .7; }
+.vsheet .btns { margin-top: 12px; display: flex; justify-content: flex-end; gap: 6px; }
+` }));
+}
