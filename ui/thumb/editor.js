@@ -9,7 +9,7 @@
 //   ed.close();
 //
 // host      an empty element; the editor fills it (give it a height).
-// engine    the wasm Engine of the 3D view (renderStill for the character, renderThumb for the accent swatches).
+// engine    the wasm Engine of the 3D view (renderStill for the character, renderPreview for the accent swatches).
 //           Optional: without it the template is shown with whatever character the session already has.
 // game      'league' | 'deadlock'
 // root      the open skin's path (edits are kept under settings key `thumb.<root lower>`).
@@ -875,11 +875,12 @@ export async function openThumbnailEditor(host, opts = {}) {
       toast('The character could not be rendered: ' + (err?.message || err), 'error');
     } finally { busy(null); }
   }
-  // accent suggestions from a small render of the skin (as 1.2.7: 160x200)
+  // accent suggestions from a small render of the skin (as 1.2.7: 160x200, waist up from the 3D view's direction:
+  // app.js previewView)
   async function swatches() {
-    if (!engine?.renderThumb) return;
+    if (!engine?.renderPreview) return;
     try {
-      const p = await engine.renderThumb(160, 200, 6);
+      const p = await engine.renderPreview(engine.getSettings(), 160, 200, 2, undefined, undefined);
       if (!p) return;
       T.swatches = await invoke('thumb_accent_swatches', p.pixels, { headers: { 'x-width': String(p.width), 'x-height': String(p.height) } });
     } catch { T.swatches = []; }

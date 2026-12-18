@@ -92,6 +92,7 @@ export function showTool(id) {
   if (id !== 'pose' && S.poseMode) ctx.setPoseMode(false);
   renderVisiblePreviews();
   ui.refreshAll();
+  ctx.emit('tool', id);
 }
 ctx.showTool = showTool;
 
@@ -411,9 +412,12 @@ export function buildPartsList() {
     const cb = ui.el('input', { type: 'checkbox' });
     cb.checked = p.visible;
     cb.addEventListener('change', () => { p.visible = cb.checked; ctx.engine.setPartShown(i, cb.checked); ctx.emit('pose'); ctx.touchPreviews(); });
-    const alpha = ui.el('select', { title: 'How see-through parts are drawn' }, [['', 'Auto'], ['opaque', 'Solid'], ['cutout', 'Cut-out'], ['blend', 'Blend']].map(([v, t]) => ui.el('option', { value: v, text: t })));
-    alpha.value = p.alpha || '';
-    alpha.addEventListener('change', () => { p.alpha = alpha.value; if (alpha.value) ctx.engine.setPartAlpha(i, alpha.value, undefined); ctx.engine.invalidate(); });
+    // the mode the part draws with now (the model's own, a see-through texture makes it a cut-out), as 1.2.7 listed it
+    const now = ctx.engine.partAlpha?.(i);
+    if (now && p.cutoff == null) p.cutoff = now.cutoff;
+    const alpha = ui.el('select', { title: 'How see-through parts are drawn' }, [['opaque', 'Solid'], ['cutout', 'Cut-out'], ['blend', 'Blend']].map(([v, t]) => ui.el('option', { value: v, text: t })));
+    alpha.value = p.alpha || now?.mode || 'opaque';
+    alpha.addEventListener('change', () => { p.alpha = alpha.value; ctx.engine.setPartAlpha(i, alpha.value, alpha.value === 'cutout' ? p.cutoff ?? undefined : undefined); ctx.engine.invalidate(); ctx.touchPreviews(); });
     wrap.append(ui.el('label', { class: p.effect ? 'effect' : '' }, [cb, ui.el('span', { text: p.name, title: p.name }), alpha]));
   });
 }

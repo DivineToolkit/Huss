@@ -920,6 +920,11 @@ impl Scene {
         }
     }
 
+    /// The alpha mode a part draws with now (the model's own, or what set_part_alpha chose).
+    pub fn part_alpha(&self, part: usize) -> Option<AlphaMode> {
+        self.model.as_ref().and_then(|m| m.parts.get(part)).map(|p| p.alpha)
+    }
+
     pub fn set_part_alpha(&mut self, queue: &wgpu::Queue, part: usize, mode: AlphaMode) {
         if let Some(p) = self.model.as_mut().and_then(|m| m.parts.get_mut(part)) {
             p.alpha = mode;
