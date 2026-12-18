@@ -5,7 +5,7 @@
     "items": [
       "Huss now runs on its own engine instead of a browser page: skins open, pose and render with the same features as before.",
       "Deadlock heroes are read directly, without the separate decoder for most skins.",
-      "Your settings from Huss 1.x start fresh in this version."
+      "Your settings, saved skins and thumbnail edits from Huss 1.x come along on the first start."
     ]
   },
   {
