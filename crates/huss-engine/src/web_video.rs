@@ -228,6 +228,42 @@ impl Engine {
         }))
     }
 
+    /// One frame of a camera move's tile (video.js renderMovePreviews): the character at `t` seconds of move `shot`
+    /// (posed as the studio animates it, at most the studio's length), through that move's camera at
+    /// `width` x `height`, without the map and sharp. The pose goes back to `back` seconds of the studio's own
+    /// move. Resolves with `{ width, height, pixels }` (top row first), or null while an export runs.
+    #[wasm_bindgen(js_name = videoRenderMove)]
+    pub fn video_render_move(&mut self, shot: &str, t: f64, back: f64, width: u32, height: u32, samples: u32) -> Result<js_sys::Promise, JsError> {
+        let shot = crate::pose::shots::shot(shot).ok_or_else(|| JsError::new(&format!("No camera move called {shot}.")))?;
+        let st = STUDIO.with(|s| s.borrow_mut().take()).ok_or_else(|| JsError::new("The video studio is not open."))?;
+        let step = (|| {
+            let subject = st.v.subject.clone()?;
+            let o = &st.v.opts;
+            let opt = crate::pose::shots::ShotOptions { side: o.side, zoom: o.zoom, lift: o.lift, reveal: o.reveal, aspect: width as f64 / height.max(1) as f64, blur: o.blur };
+            self.video_pose(&st, t.min(o.length));
+            let cam = crate::pose::shots::camera_at(shot, t, shot.duration, &subject, &opt);
+            let mut c = self.cine.borrow_mut();
+            let center = c.subject.center;
+            let view = crate::cine::ThumbView { position: cam.position.as_vec3(), target: cam.target.as_vec3(), fov_deg: cam.fov as f32, center: Some(center) };
+            c.thumb(width, height, samples.max(1), Some(view))
+        })();
+        let back = back.clamp(0.0, st.v.opts.length);
+        self.video_pose(&st, back);
+        st.v.apply_camera(&mut self.cine.borrow_mut(), back);
+        STUDIO.with(|s| *s.borrow_mut() = Some(st));
+        let device = self.cine.borrow().device.clone();
+        Ok(wasm_bindgen_futures::future_to_promise(async move {
+            let Some((buf, w, h)) = step else { return Ok(JsValue::NULL) };
+            let d = crate::readback::read_buffer(&device, &buf).await.map_err(|e| JsValue::from(JsError::new(&e)))?;
+            let px = crate::cine::unpad(&d, w, h);
+            let o = js_sys::Object::new();
+            set(&o, "width", w.into());
+            set(&o, "height", h.into());
+            set(&o, "pixels", js_sys::Uint8Array::from(&px[..]).into());
+            Ok(o.into())
+        }))
+    }
+
     /// Ends an export (the preview comes back). Safe to call twice.
     #[wasm_bindgen(js_name = videoEnd)]
     pub fn video_end(&mut self) {

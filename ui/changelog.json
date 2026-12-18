@@ -1,0 +1,92 @@
+[
+  {
+    "version": "2.0.0",
+    "date": "",
+    "items": [
+      "Huss now runs on its own engine instead of a browser page: skins open, pose and render with the same features as before.",
+      "Deadlock heroes are read directly, without the separate decoder for most skins.",
+      "Your settings from Huss 1.x start fresh in this version."
+    ]
+  },
+  {
+    "version": "1.2.7",
+    "date": "2026-12-14",
+    "items": [
+      "Deadlock live: the Far and Showcase cameras no longer fail with \"The game did not confirm citadel_camera_override_pivot_y_offset\", and the camera's height and field of view now really change in the game."
+    ]
+  },
+  {
+    "version": "1.2.6",
+    "date": "2026-12-12",
+    "items": [
+      "Deadlock skins whose parts are named like effects (the OSIC Elite Haze bodysuit is \"smoke_update\") show their whole body again instead of only the belts, straps and boots.",
+      "Big Deadlock skins made as one mesh open faster and use far less memory."
+    ]
+  },
+  {
+    "version": "1.2.5",
+    "date": "2026-12-11",
+    "items": [
+      "Deadlock skins that looked frozen in the same pose (like Elf Harrow) now move with every pose and animation."
+    ]
+  },
+  {
+    "version": "1.2.4",
+    "date": "2026-12-08",
+    "items": [
+      "League skins that keep their animation list inside the skin itself (like Tung Tung Sahur Nasus) show all their poses and animations again instead of only the rest pose."
+    ]
+  },
+  {
+    "version": "1.2.3",
+    "date": "2026-12-06",
+    "items": [
+      "Deadlock skins whose hero folder carries a version, like Vindicta's hornet_v3, open again instead of saying the .vpk does not replace a hero."
+    ]
+  },
+  {
+    "version": "1.2.2",
+    "date": "2026-12-04",
+    "items": [
+      "A third smaller installer: 97 MB instead of 150 MB.",
+      "The Deadlock decoder is no longer in the installer. Your first Deadlock skin downloads it once (68 MB, about half a minute).",
+      "What's new shows just the latest version. Earlier versions are on the releases page."
+    ]
+  },
+  {
+    "version": "1.2.1",
+    "date": "2026-12-04",
+    "items": [
+      "Thumbnail editing is smooth again: the colour adjustments from the template now run on the graphics card.",
+      "Updates install over the copy you're running, so Restart to update is quicker and no extra desktop shortcut appears.",
+      "Deadlock heroes start the way the game shows them: ability props such as Rat King's banner and sewer lid stay hidden until you turn them on in Model > Parts.",
+      "Parts coloured by the model's vertex colours, like Rat King's fur collar, are no longer plain white."
+    ]
+  },
+  {
+    "version": "1.2.0",
+    "date": "2026-12-04",
+    "items": [
+      "Deadlock skins have their own thumbnail template, with the Coolvetica titles and the Deadlock city behind the hero.",
+      "Thumbnails now show Curves and Color Balance from the template, so the colours match Photoshop."
+    ]
+  },
+  {
+    "version": "1.1.0",
+    "date": "2026-12-03",
+    "items": [
+      "Huss now updates itself. A new version downloads in the background; click Restart to update when it's ready.",
+      "This What's new page. Click the version number next to the name to open it again.",
+      "New icons throughout the app.",
+      "A cleaner start screen: drop a skin, open a recent one, or start Deadlock live.",
+      "Thumbnail is simpler: change the titles, the character and the shape behind it, each with a small preview in the list."
+    ]
+  },
+  {
+    "version": "1.0.0",
+    "date": "2026-12-03",
+    "items": [
+      "First public release of Huss, with a Windows installer."
+    ]
+  }
+]

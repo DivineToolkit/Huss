@@ -353,6 +353,10 @@ impl Cine {
         self.dirty = true;
     }
 
+    pub fn part_alpha(&self, part: usize) -> Option<AlphaMode> {
+        self.scene.part_alpha(part)
+    }
+
     pub fn set_part_alpha(&mut self, part: usize, mode: AlphaMode) {
         self.scene.set_part_alpha(&self.queue, part, mode);
         self.dirty = true;

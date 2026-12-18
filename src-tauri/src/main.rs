@@ -60,6 +60,9 @@ struct ModelInfo {
     id: usize,
     label: String,
     duplicates: u32,
+    /// League: the champion's internal name ("ezreal"), for its icon beside the skin name.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    champion: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -82,7 +85,7 @@ async fn open_skin(path: String, app: tauri::AppHandle) -> Result<Opened, String
         Some("league") => deadlock::set_inactive(&app),
         Some("deadlock") => {
             let (root, name, labels) = deadlock::open(&app, path).await?;
-            let models = labels.into_iter().enumerate().map(|(id, label)| ModelInfo { id, label, duplicates: 0 }).collect();
+            let models = labels.into_iter().enumerate().map(|(id, label)| ModelInfo { id, label, duplicates: 0, champion: None }).collect();
             return Ok(Opened { game: "deadlock", root, name, models });
         }
         _ => return Err("Huss can't open this kind of file.".into()),
@@ -95,7 +98,7 @@ async fn open_skin(path: String, app: tauri::AppHandle) -> Result<Opened, String
         game: "league",
         root: path.clone(),
         name: PathBuf::from(&path).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default(),
-        models: lib.models.iter().map(|m| ModelInfo { id: m.id, label: m.label.clone(), duplicates: m.duplicates }).collect(),
+        models: lib.models.iter().map(|m| ModelInfo { id: m.id, label: m.label.clone(), duplicates: m.duplicates, champion: (!m.champion.is_empty()).then(|| m.champion.clone()) }).collect(),
     };
     *app.state::<App>().league.lock().unwrap() = Some(lib);
     Ok(opened)
