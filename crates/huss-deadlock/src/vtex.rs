@@ -58,7 +58,7 @@ fn mip_bytes(format: u8, w: usize, h: usize, d: usize) -> usize {
 }
 
 #[derive(Default, Clone, Copy)]
-struct Codec {
+pub(crate) struct Codec {
     ycocg: bool,
     hemi_oct: bool,
     blue_to_alpha: bool,
@@ -66,7 +66,7 @@ struct Codec {
     swap_ra: bool,
 }
 
-fn codec_of(res: &Resource, format: u8) -> Codec {
+pub(crate) fn codec_of(res: &Resource, format: u8) -> Codec {
     let mut c = Codec::default();
     let (mut normal, mut aniso_rg) = (false, false);
     for (s, comp) in res.special_deps() {
@@ -110,7 +110,7 @@ fn unorm8(v: f32) -> u8 {
     (v * 255.0).round().clamp(0.0, 255.0) as u8
 }
 
-fn apply(px: &mut [[u8; 4]], c: Codec) {
+pub(crate) fn apply(px: &mut [[u8; 4]], c: Codec) {
     for p in px.iter_mut() {
         if c.swap_ra {
             p.swap(0, 3);
