@@ -11,3 +11,11 @@ authors = ["oldeeey"]
 [profile.release]
 lto = "thin"
 codegen-units = 1
+
+# The thumbnail compositor works pixel by pixel on the CPU: optimised even in dev builds.
+[profile.dev.package.huss-thumb]
+opt-level = 3
+[profile.dev.package.tiny-skia]
+opt-level = 3
+[profile.dev.package.png]
+opt-level = 3
