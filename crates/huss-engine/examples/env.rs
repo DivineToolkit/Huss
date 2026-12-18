@@ -5,7 +5,7 @@
 //!   1.2.7 cache), or "none".
 //! env HUSS_BG: JSON of settings.video fields (mood, sun, side, face, spotX, spotZ, turn, bgBlur, vignette, blend,
 //! sceneLight); HUSS_SETTINGS: settings merged over the defaults; HUSS_FRAME: a framing ("Full body");
-//! HUSS_ANGLE: [turn, height] degrees; HUSS_MINIMAP=<png>: also write the top view.
+//! HUSS_ANGLE: [turn, height] degrees; HUSS_MINIMAP=<png>: also write the top view; HUSS_NOAUTO: no auto exposure.
 
 use huss_core::settings::{self, Settings};
 use huss_engine::cine::{Cine, encode_png};
@@ -125,6 +125,11 @@ fn main() {
             std::fs::write(&p, encode_png(&px, 256, 256).unwrap()).unwrap();
             println!("minimap -> {p}");
         }
+    }
+    // the app measures the exposure once the light is set (app.js autoExposure); HUSS_NOAUTO=1 skips it
+    if std::env::var("HUSS_NOAUTO").is_err() {
+        let ev = block_on(jobs::auto_exposure(&cine));
+        println!("auto exposure {ev} EV");
     }
     let t = Instant::now();
     let px = block_on(jobs::render_still(&cine, w, h, samples, |_| {})).expect("render");
