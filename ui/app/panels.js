@@ -103,8 +103,9 @@ function buildToolTabs() {
 
 /** Loads a wave-2 add-on module; null when it is not installed yet. */
 const addons = {};
+// path is from ui/ ('./thumb/index.js' = ui/thumb/index.js), not from this file in ui/app/
 async function addon(path) {
-  if (!(path in addons)) addons[path] = await import(path).catch((e) => { console.info(`add-on ${path} not loaded:`, e.message || e); return null; });
+  if (!(path in addons)) addons[path] = await import(new URL('../' + path.replace(/^\.\//, ''), import.meta.url).href).catch((e) => { console.info(`add-on ${path} not loaded:`, e.message || e); return null; });
   return addons[path];
 }
 const missing = (host, text) => { if (!host.querySelector('.mount-missing')) host.append(ui.el('div', { class: 'mount-missing', text })); };
