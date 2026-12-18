@@ -173,10 +173,19 @@ pub fn prepare_map(name: &str, on_step: &dyn Fn(&str)) -> Result<PreparedMap, St
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
         on_step(&format!("Decoding the {label} map"));
-        let r = s2v::run(
+        // read natively first (mapglb.rs writes the PNGs already shrunk); Source 2 Viewer when that fails or is forced
+        let native = if crate::mapnative::forced_s2v() { Err("Source 2 Viewer forced".to_string()) } else { crate::mapglb::export(&vpk, game, name, &dir).map(|_| ()) };
+        if let Err(e) = &native {
+            if !crate::mapnative::forced_s2v() {
+                eprintln!("map not read natively, using Source 2 Viewer: {e}");
+            }
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        }
+        let r = if native.is_ok() { Ok(String::new()) } else { s2v::run(
             &["-i", &s(&vpk), "-f", &format!("maps/{name}.vmap_c"), "-o", &s(&dir), "--gltf_export_format", "glb", "--gltf_export_materials", "--gltf_textures_adapt", "--game", &s(game), "--threads", "8", "-q"],
             Duration::from_secs(900),
-        );
+        ) };
         if let Err(err) = r {
             // a texture or two the decoder cannot read does not stop the map
             if !glb.exists() && !walk(&dir).iter().any(|f| f.to_string_lossy().to_lowercase().ends_with(".glb")) {
@@ -185,14 +194,19 @@ pub fn prepare_map(name: &str, on_step: &dyn Fn(&str)) -> Result<PreparedMap, St
         }
         // the decoder keeps the folder structure (maps/<name>.glb): flatten it
         flatten(&dir);
-        on_step(&format!("Preparing the {label} textures"));
-        let pngs: Vec<PathBuf> = std::fs::read_dir(&dir).map(|rd| rd.flatten().map(|e| e.path()).filter(|p| is_png(p)).collect()).unwrap_or_default();
-        pool(&pngs, 6, |p| shrink_png(p));
+        if native.is_err() {
+            on_step(&format!("Preparing the {label} textures"));
+            let pngs: Vec<PathBuf> = std::fs::read_dir(&dir).map(|rd| rd.flatten().map(|e| e.path()).filter(|p| is_png(p)).collect()).unwrap_or_default();
+            pool(&pngs, 6, |p| shrink_png(p));
+        }
         std::fs::write(&done, &tag).map_err(|e| e.to_string())?;
     }
     let lm_dir = dir.join("lightmaps");
     if !fresh("light", 3) {
         on_step(&format!("Decoding the {label} light"));
+        let native = !crate::mapnative::forced_s2v()
+            && crate::mapnative::lightmaps(&vpk, game, name, &lm_dir, &LIGHTMAPS).map_err(|e| eprintln!("light not read natively, using Source 2 Viewer: {e}")).is_ok();
+        if !native {
         let _ = std::fs::remove_dir_all(&lm_dir);
         let files: Vec<String> = LIGHTMAPS
             .iter()
@@ -216,12 +230,16 @@ pub fn prepare_map(name: &str, on_step: &dyn Fn(&str)) -> Result<PreparedMap, St
         if let Err(e) = pack_probe_shadows(&lm_dir) {
             eprintln!("probe shadows not packed: {e}");
         }
+        }
         mark("light", 3);
     }
     let entities_file = dir.join("entities.json");
     if !fresh("entities", 4) {
         on_step(&format!("Reading the {label} entities"));
-        if let Err(e) = write_entities(&vpk, name, &dir, &entities_file) {
+        let native = !crate::mapnative::forced_s2v()
+            && crate::mapnative::entities(&vpk, game, name, &entities_file).map_err(|e| eprintln!("entities not read natively, using Source 2 Viewer: {e}")).is_ok();
+        if native {
+        } else if let Err(e) = write_entities(&vpk, name, &dir, &entities_file) {
             eprintln!("entities not read: {e}");
         }
         mark("entities", 4);
@@ -232,7 +250,10 @@ pub fn prepare_map(name: &str, on_step: &dyn Fn(&str)) -> Result<PreparedMap, St
     if !fresh("env", 1) {
         on_step(&format!("Decoding the {label} reflections and sky"));
         let sky = if entities["sky"].is_object() { Some(&entities["sky"]) } else { None };
-        if let Err(e) = prepare_env(&vpk, game, name, &env_dir, sky) {
+        let native = !crate::mapnative::forced_s2v()
+            && crate::mapnative::env(&vpk, game, name, &env_dir, sky).map_err(|e| eprintln!("reflections not read natively, using Source 2 Viewer: {e}")).is_ok();
+        if native {
+        } else if let Err(e) = prepare_env(&vpk, game, name, &env_dir, sky) {
             eprintln!("reflections and sky not prepared: {e}");
         }
         mark("env", 1);
@@ -241,7 +262,10 @@ pub fn prepare_map(name: &str, on_step: &dyn Fn(&str)) -> Result<PreparedMap, St
     let tex_dir = dir.join("mat");
     if !fresh("textures", 1) {
         on_step(&format!("Decoding the {label} material layers"));
-        if let Err(e) = prepare_material_textures(&vpk, game, &glb, &tex_dir, on_step) {
+        let native = !crate::mapnative::forced_s2v()
+            && crate::mapnative::material_textures(&vpk, game, &glb, &tex_dir).map_err(|e| eprintln!("material layers not read natively, using Source 2 Viewer: {e}")).is_ok();
+        if native {
+        } else if let Err(e) = prepare_material_textures(&vpk, game, &glb, &tex_dir, on_step) {
             eprintln!("material textures not prepared: {e}");
         }
         mark("textures", 1);
@@ -361,7 +385,7 @@ fn read_f32(file: &Path) -> Result<(u32, u32, Vec<f32>), String> {
 }
 
 /// Clamps to 0..1 in 1/65535 steps. (ffmpeg also dithered, so 1.2.7's values can differ by a step or two.)
-fn quantize16(px: &mut [f32]) {
+pub(crate) fn quantize16(px: &mut [f32]) {
     for v in px.iter_mut() {
         *v = (v.clamp(0.0, 1.0) * 65535.0).round() / 65535.0;
     }
@@ -387,7 +411,7 @@ pub fn exr_is_half(file: &Path) -> bool {
 }
 
 /// Area (box) resampling of RGBA f32, the way ffmpeg's flags=area averages what each output pixel covers.
-fn resize_area(src: &[f32], w: u32, h: u32, nw: u32, nh: u32) -> Vec<f32> {
+pub(crate) fn resize_area(src: &[f32], w: u32, h: u32, nw: u32, nh: u32) -> Vec<f32> {
     if w == nw && h == nh {
         return src.to_vec();
     }
@@ -757,7 +781,26 @@ fn prepare_assets(game: &Path, on_step: &dyn Fn(&str), effects: &[String]) -> Re
         std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
         let models = ASSET_MODELS.iter().map(|m| format!("{m}.vmdl_c")).collect::<Vec<_>>().join(",");
         let _ = s2v::run(&["-i", &s(&pak), "-f", &models, "-o", &s(&dir), "--gltf_export_format", "glb", "--gltf_export_materials", "--gltf_textures_adapt", "--game", &s(game), "-q"], Duration::from_secs(300));
-        prepare_effects(&pak, game, &dir, &roots);
+        // particle systems and their textures natively; their models and sprite sheets still go through Source 2 Viewer
+        let native = if crate::mapnative::forced_s2v() { Err("Source 2 Viewer forced".to_string()) } else { crate::mapnative::effects(game, &dir, &roots) };
+        match native {
+            Ok(left) => {
+                if !left.sheets.is_empty() {
+                    let list = left.sheets.iter().map(|t| format!("{t}_c")).collect::<Vec<_>>().join(",");
+                    let _ = s2v::run(&["-i", &s(&pak), "-f", &list, "-o", &s(&dir), "-d", "-q"], Duration::from_secs(300));
+                }
+                if !left.models.is_empty() {
+                    let list = left.models.iter().map(|m| format!("{m}_c")).collect::<Vec<_>>().join(",");
+                    let _ = s2v::run(&["-i", &s(&pak), "-f", &list, "-o", &s(&dir), "--gltf_export_format", "glb", "--gltf_export_materials", "--gltf_textures_adapt", "--game", &s(game), "-q"], Duration::from_secs(300));
+                }
+            }
+            Err(e) => {
+                if !crate::mapnative::forced_s2v() {
+                    eprintln!("effects not read natively, using Source 2 Viewer: {e}");
+                }
+                prepare_effects(&pak, game, &dir, &roots);
+            }
+        }
         std::fs::write(&marker, &tag).map_err(|e| e.to_string())?;
     }
     Ok(Assets { base: rel(&dir.join("models/npc/sewer_beast/sewer.glb")), effects: rel(&dir) + "/" })
