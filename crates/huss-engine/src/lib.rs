@@ -3,6 +3,7 @@
 pub mod camera;
 pub mod cine;
 mod dfg_lut;
+pub mod env;
 pub mod envmap;
 pub mod pose;
 mod gpu;
@@ -21,3 +22,5 @@ mod web;
 mod web_video;
 #[cfg(target_arch = "wasm32")]
 mod web_pose;
+#[cfg(target_arch = "wasm32")]
+mod web_env;

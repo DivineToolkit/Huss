@@ -9,4 +9,5 @@ pub mod hash;
 pub mod model;
 pub mod pack;
 pub mod scene;
+pub mod baked;
 pub mod settings;
