@@ -212,7 +212,7 @@ mod tests {
         std::fs::write(spot.join("Spotlight Template.aep"), b"x").unwrap();
         assert_eq!(templates_root_of(&d), Some(d.clone()));
         assert_eq!(templates_root_of(&spot), Some(d.clone()));
-        assert_eq!(templates_root_of(&d.join("nope")), None);
+        assert_eq!(templates_root_of(&d.join("Tools")), Some(d.clone())); // any folder inside the root
         assert_eq!(templates_root_of(&std::env::temp_dir()), None);
         std::fs::remove_dir_all(&d).unwrap();
     }
