@@ -75,6 +75,8 @@ canvas.addEventListener('dblclick', () => { engine?.resetCamera(); redraw(); });
 
 // --- opening skins
 let opened = null;
+// integration and test hook (ui/video.js callers, SKINSHOT_EVAL scripts)
+window.__huss = { get engine() { return engine; }, get opened() { return opened; }, invoke };
 
 async function openSkin(path) {
   busy('Opening ' + path.split(/[\\/]/).pop());

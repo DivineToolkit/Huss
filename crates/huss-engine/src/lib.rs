@@ -11,8 +11,11 @@ pub mod look;
 pub mod post;
 pub mod readback;
 pub mod scene;
+pub mod video_render;
 
 pub use gpu::{Caps, Gpu};
 
 #[cfg(target_arch = "wasm32")]
 mod web;
+#[cfg(target_arch = "wasm32")]
+mod web_video;
