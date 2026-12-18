@@ -11,6 +11,7 @@ mod shell;
 mod updater;
 mod winproc;
 mod league;
+mod thumb;
 
 use huss_core::adapter::{self, GameAdapter};
 use serde::Serialize;
@@ -163,6 +164,7 @@ fn main() {
             updater::setup(app.handle());
             Ok(())
         })
+        .manage(thumb::ThumbState::default())
         .manage(App {
             adapters: vec![Box::new(huss_league::League), Box::new(huss_deadlock::Deadlock)],
             league: Mutex::new(None),
@@ -218,6 +220,15 @@ fn main() {
             league::champion_icon,
             league::champion_icons,
             league::ability_icons,
+            thumb::thumb_template,
+            thumb::thumb_reset,
+            thumb::thumb_set_image,
+            thumb::thumb_render,
+            thumb::thumb_layer_bounds,
+            thumb::thumb_pick,
+            thumb::thumb_previews,
+            thumb::thumb_accent_swatches,
+            thumb::thumb_names,
         ])
         .build(tauri::generate_context!())
         .expect("Huss failed to start")
