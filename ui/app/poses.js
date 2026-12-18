@@ -2,6 +2,7 @@
 // animation, and the pose sliders (app.js buildPoseTiles, generatePoseThumbs, rankPoses, selectAnimation, pushAdjust).
 import { ctx, $, nextFrame, prettyName, putPixels } from './core.js';
 import * as ui from './ui.js';
+import { searchBox } from './widgets.js';
 
 const S = ctx.state;
 const POSE_W = 176, POSE_H = 208;
@@ -16,7 +17,7 @@ export function buildPoseList(host) {
   search = ui.el('input', { id: 'pose-search', type: 'text', placeholder: 'Search poses', spellcheck: 'false' });
   search.addEventListener('input', () => { S.poseFilterTouched = true; filterPoseTiles(); });
   search.addEventListener('keydown', (e) => { if (e.key === 'Escape') { search.value = ''; filterPoseTiles(); search.blur(); } e.stopPropagation(); });
-  const find = ui.el('div', { class: 'find' }, [search]);
+  const find = ui.el('div', { class: 'find' }, [searchBox(search)]);
   host.append(find);
   ui.select(find, null, S, 'poseFilter', POSE_FILTERS, { onChange: () => { S.poseFilterTouched = true; filterPoseTiles(); } });
   head = ui.el('div', { class: 'count' }, [ui.el('b'), ui.el('span')]);
