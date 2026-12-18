@@ -63,7 +63,7 @@ Rules: no League/Deadlock types outside their adapter crate. The renderer and ev
 
 Status 2026-12-18: all milestones built and merged on `tauri`. Open items:
 - M6: particles and pickups not ported; map surfaces have no normal maps; only the first Valve surface layer is drawn; the converted Deadlock map scene is not cached (about 50 s in a debug build).
-- M8: no updater signing key yet (updates switched off until one exists); 1.2.7 settings are not migrated; the 1.x to 2.x update has never been tested; a real After Effects handoff has never been run (tests stop before After Effects starts).
+- M8: no updater signing key yet (updates switched off until one exists); 1.2.7 settings are not migrated; the 1.x to 2.x update has never been tested. The real After Effects handoff was tested by the user on 2026-12-18 and works.
 - M9: s2v remains only as a fallback for models with external meshes, borrowed animation groups or cloth roots.
 - Untested by a person: real drag-and-drop, the Ctrl+Alt+H hotkey in game, a 1080p video export speed in the app.
 
