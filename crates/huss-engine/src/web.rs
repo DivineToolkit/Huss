@@ -22,11 +22,13 @@ pub fn start() {
 
 #[wasm_bindgen]
 pub struct Engine {
-    gpu: Gpu,
-    cine: Rc<RefCell<Cine>>,
-    model: Option<Model>,
+    pub(crate) gpu: Gpu,
+    pub(crate) cine: Rc<RefCell<Cine>>,
+    pub(crate) model: Option<Model>,
     /// The full settings object (1.2.7 shape), as last given to setSettings.
-    settings: Value,
+    pub(crate) settings: Value,
+    /// The rig and its clips (web_pose.rs: the pose API lives in its own impl block there).
+    pub(crate) pose: crate::web_pose::PoseState,
 }
 
 fn set(o: &js_sys::Object, k: &str, v: JsValue) {
@@ -69,6 +71,7 @@ impl Engine {
             cine: Rc::new(RefCell::new(cine)),
             model: None,
             settings,
+            pose: Default::default(),
         })
     }
 
@@ -158,6 +161,7 @@ impl Engine {
             parts.push(&po);
         }
         set(&o, "parts", parts.into());
+        crate::web_pose::model_loaded(self, &m);
         self.model = Some(m);
         Ok(o.into())
     }
@@ -236,7 +240,7 @@ impl Engine {
 
     #[wasm_bindgen(js_name = setPartVisible)]
     pub fn set_part_visible(&mut self, part: usize, visible: bool) {
-        self.cine.borrow_mut().set_part_visible(part, visible);
+        self.set_part_shown(part, visible);
     }
 
     /// `mode`: "opaque", "blend" or "cutout" (with `cutoff`, default 0.3).
@@ -260,14 +264,6 @@ impl Engine {
         self.cine
             .borrow_mut()
             .set_settings(Settings::from_value(&self.settings));
-    }
-
-    /// The video studio for the loaded model (web_video.rs; ui/video.js drives it). `deadlock`: the
-    /// hero's moves use the game's metre.
-    #[wasm_bindgen(js_name = videoStudio)]
-    pub fn video_studio(&self, deadlock: bool) -> Result<crate::web_video::VideoStudio, JsError> {
-        let m = self.model.as_ref().ok_or_else(|| JsError::new("No model is loaded."))?;
-        Ok(crate::web_video::VideoStudio::new(self.cine.clone(), m, deadlock))
     }
 
     // ------------------------------------------------------------ settings

@@ -1,172 +1,150 @@
+// Huss 2.0 main window: the functional shell with every 1.2.7 feature (the look comes in the UI/UX rework).
+//
+// Modules (ui/app/): core (shared ctx, undo, names), settings (1.2.7 settings.js on the settings store), ui (controls),
+// viewport (frame, render loop, orbit, joints, focus), timeline, poses, panels (tools and modes), skin (open / load),
+// exporter (PNG). Wave-2 add-ons plug into ctx (see core.js) and the mount points in panels.js setMode:
+//   W1 ui/scene.js        mountScenePanel(left, right, ctx)
+//   W2 ui/video.js        mountVideo(ctx, { motion, shotLeft, shotRight, exportBar }) (or renderVideo / sendToAfterEffects)
+//   W4 ui/thumb/index.js  openThumbnailEditor(host, ctx, { left, right }) → { leave(), exportPng() }
+//   live                  the "Deadlock live" button calls invoke('live_open')
 import init, { Engine } from './pkg/huss_engine.js';
+import { ctx, $, listen } from './app/core.js';
+import { initSettings, settings, getKey } from './app/settings.js';
+import * as ui from './app/ui.js';
+import { startLoop, layout } from './app/viewport.js';
+import './app/timeline.js';
+import { buildPanel, buildModeSwitch, showTool, setMode, TOOLS } from './app/panels.js';
+import { openSkin, loadRecent, pickSkin } from './app/skin.js';
+import './app/exporter.js';
 
-const tauri = window.__TAURI__;
-const invoke = (cmd, args) => tauri.core.invoke(cmd, args);
-const $ = (id) => document.getElementById(id);
-const log = (line) => { $('log').textContent = `${line}\n${$('log').textContent}`.slice(0, 4000); };
-const busy = (text) => { $('busy').hidden = !text; $('busy').textContent = text || ''; };
+const S = ctx.state;
+ctx.Engine = Engine;
 
-const canvas = $('view');
-function fit() {
-  const r = canvas.getBoundingClientRect(), dpr = devicePixelRatio || 1;
-  canvas.width = Math.max(1, Math.round(r.width * dpr));
-  canvas.height = Math.max(1, Math.round(r.height * dpr));
-}
-fit();
-
-let engine;
-// The engine keeps sampling until the picture converges; changes just restart it.
-const redraw = () => { engine?.invalidate(); };
-let lastFrame = 0;
-function loop(now) {
-  if (engine) {
-    try {
-      if (engine.render(!!drag, false)) {
-        engine.tuneBatch(now - lastFrame);
-        const s = engine.samples();
-        $('samples').textContent = `${s.samples} / ${s.target} samples`;
-      }
-      lastFrame = now;
-    } catch (e) { log(`Render: ${e.message || e}`); }
-  }
-  requestAnimationFrame(loop);
-}
-
-try {
-  await init();
-  engine = await Engine.create(canvas);
-  const i = engine.info();
-  $('gpu').textContent = `GPU: ${i.adapter || '(name hidden)'} · f32 blend ${i.float32Blendable} · BC ${i.bc}`;
-  const tables = JSON.parse(Engine.settingsTables());
-  const fill = (id, names) => $(id).replaceChildren(...names.map((n) => { const o = document.createElement('option'); o.textContent = n; return o; }));
-  fill('look', Object.keys(tables.looks));
-  fill('angle', Object.keys(tables.angles));
-  $('look').value = engine.currentLook() || 'Cinematic';
-  requestAnimationFrame(loop);
-} catch (e) {
-  $('gpu').textContent = `Renderer failed: ${e.message || e}`;
-}
-
-new ResizeObserver(() => { fit(); if (engine) { engine.resize(canvas.width, canvas.height); redraw(); } }).observe(canvas);
-
-// --- camera: drag to orbit, right/middle drag or shift-drag to pan, wheel to zoom, double-click to reset
-let drag = null;
-canvas.addEventListener('contextmenu', (e) => e.preventDefault());
-canvas.addEventListener('pointerdown', (e) => {
-  canvas.setPointerCapture(e.pointerId);
-  drag = { x: e.clientX, y: e.clientY, pan: e.button !== 0 || e.shiftKey };
-});
-canvas.addEventListener('pointermove', (e) => {
-  if (!drag || !engine) return;
-  const h = canvas.getBoundingClientRect().height || 1;
-  const dx = (e.clientX - drag.x) / h, dy = (e.clientY - drag.y) / h;
-  drag.x = e.clientX; drag.y = e.clientY;
-  if (drag.pan) engine.pan(dx, dy); else engine.orbit(dx, dy);
-  redraw();
-});
-canvas.addEventListener('pointerup', () => { drag = null; });
-canvas.addEventListener('wheel', (e) => {
-  e.preventDefault();
-  if (!engine) return;
-  engine.zoom(Math.exp(e.deltaY * 0.0012));
-  redraw();
-}, { passive: false });
-canvas.addEventListener('dblclick', () => { engine?.resetCamera(); redraw(); });
-
-// --- opening skins
-let opened = null;
-// integration and test hook (ui/video.js callers, SKINSHOT_EVAL scripts)
-window.__huss = { get engine() { return engine; }, get opened() { return opened; }, invoke };
-
-async function openSkin(path) {
-  busy('Opening ' + path.split(/[\\/]/).pop());
+async function boot() {
+  const theme = await getKey('theme').catch(() => null);
+  if (theme === 'light' || theme === 'dark') document.documentElement.dataset.theme = theme;
   try {
-    opened = await invoke('open_skin', { path });
-    log(`Opened ${opened.name}: ${opened.models.length} model(s)`);
-    $('models').replaceChildren(...opened.models.map((m) => {
-      const o = document.createElement('option');
-      o.value = m.id;
-      o.textContent = m.label + (m.duplicates ? ` (+${m.duplicates} same slots)` : '');
-      return o;
-    }));
-    $('skin').hidden = false;
-    $('drop').hidden = true;
-    await loadModel(opened.models[0].id);
+    await init();
+    const canvas = $('view');
+    canvas.width = 640; canvas.height = 360;
+    ctx.engine = await Engine.create(canvas);
+    const i = ctx.engine.info();
+    $('st-gpu').textContent = `GPU: ${i.adapter || '(name hidden)'}${i.float32Blendable ? '' : ' · half-float'}${i.bc ? '' : ' · no BC'}`;
   } catch (e) {
-    log(`Could not open: ${e}`);
-  } finally {
-    busy('');
+    $('st-gpu').textContent = 'Renderer failed';
+    $('empty').replaceChildren(ui.el('h1', { text: '3D graphics are unavailable' }), ui.el('p', { text: `Huss needs WebGPU. Update your graphics driver, then start it again. (${e.message || e})` }));
+    return;
   }
-}
+  await initSettings(JSON.parse(Engine.settingsTables()), ctx.invoke);
+  ctx.engine.setSettings(JSON.stringify(settings));
+  buildPanel();
+  buildModeSwitch();
+  document.body.dataset.mode = 'picture';
+  showTool('pose');
+  layout();
+  startLoop();
+  ctx.updateReadout();
+  ctx.recordHistory();
+  ctx.syncTimeline();
 
-async function loadModel(id) {
-  busy('Loading model…');
-  try {
-    const t0 = performance.now();
-    const bytes = await invoke('load_model', { id: Number(id) });
-    const t1 = performance.now();
-    const info = engine.setModel(new Uint8Array(bytes));
-    const t2 = performance.now();
-    $('stats').textContent = `${info.vertices.toLocaleString()} vertices · ${info.triangles.toLocaleString()} triangles · ${info.bones} bones\nread ${Math.round(t1 - t0)} ms · upload ${Math.round(t2 - t1)} ms`;
-    $('parts').replaceChildren(...info.parts.map((p, i) => {
-      const l = document.createElement('label');
-      if (p.effect) l.className = 'effect';
-      const c = document.createElement('input');
-      c.type = 'checkbox';
-      c.checked = p.visible;
-      c.onchange = () => { engine.setPartVisible(i, c.checked); redraw(); };
-      const s = document.createElement('span');
-      s.textContent = p.name;
-      l.append(c, s);
-      return l;
-    }));
-    $('double-sided').checked = false;
-    await engine.autoExposure();
-    redraw();
-  } catch (e) {
-    log(`Could not load the model: ${e.message || e}`);
-  } finally {
-    busy('');
-  }
-}
-
-$('models').onchange = (e) => loadModel(e.target.value);
-$('double-sided').onchange = (e) => { engine.setDoubleSided(e.target.checked); redraw(); };
-$('reset-camera').onclick = () => { engine.resetCamera(); redraw(); };
-$('look').onchange = async (e) => { engine.applyLook(e.target.value); await engine.autoExposure(); };
-$('framing').onchange = (e) => engine.frameShot(e.target.value, false);
-$('angle').onchange = (e) => engine.setAngle(e.target.value);
-$('save-still').onclick = async () => {
-  const s = JSON.parse(engine.getSettings());
-  const [w, h] = String(s.export.size).split('x').map(Number);
-  const t0 = performance.now();
-  try {
-    const pic = await engine.renderStill(w, h, s.export.samples, (p) => busy(`Rendering ${Math.round(p * 100)}%`), s.export.trim);
-    const png = Engine.encodePng(pic.pixels, pic.width, pic.height);
-    const a = document.createElement('a');
-    a.href = URL.createObjectURL(new Blob([png], { type: 'image/png' }));
-    a.download = `huss-${Date.now()}.png`;
-    a.click();
-    log(`Still ${pic.width}x${pic.height} in ${Math.round(performance.now() - t0)} ms (${(png.length / 1024).toFixed(0)} KB)`);
-  } catch (e) {
-    log(`Still failed: ${e.message || e}`);
-  } finally {
-    busy('');
-  }
-};
-$('open-file').onclick = async () => { const p = await invoke('pick_skin', { folder: false }); if (p) openSkin(p); };
-$('open-folder').onclick = async () => { const p = await invoke('pick_skin', { folder: true }); if (p) openSkin(p); };
-
-if (tauri) {
-  $('version').textContent = await invoke('version');
-  await tauri.event.listen('huss://dropped', ({ payload }) => {
-    const f = payload[0];
-    if (f) openSkin(f.path);
+  if (!ctx.tauri) { ctx.toast('Not running inside Huss (no Tauri bridge).', 'error'); return; }
+  $('st-version').textContent = 'Huss ' + await ctx.invoke('version').catch(() => '');
+  const last = await loadRecent();
+  readStatus();
+  watchUpdates();
+  listen('huss://dropped', ({ payload }) => {
+    const f = payload?.[0];
+    if (!f) return;
+    if (!f.game) { ctx.toast('Huss can\'t open this kind of file.', 'error'); return; }
+    openSkin(f.path);
   });
-  await tauri.event.listen('huss://warn', ({ payload }) => log(payload));
-  // a skin passed on the command line (or HUSS_OPEN) opens straight away
-  const auto = await invoke('startup_open');
-  if (auto && engine) openSkin(auto);
-} else {
-  log('Not running inside Huss (no Tauri bridge).');
+  listen('tauri://drag-enter', () => { $('drop').hidden = false; });
+  listen('tauri://drag-leave', () => { $('drop').hidden = true; });
+  listen('tauri://drag-drop', () => { $('drop').hidden = true; });
+  listen('huss://warn', ({ payload }) => ctx.toast(String(payload)));
+
+  const q = new URLSearchParams(location.search);
+  const recovered = q.get('recovered');
+  const auto = await ctx.invoke('startup_open').catch(() => null);
+  if (recovered) {
+    window.history.replaceState(null, '', location.pathname);
+    const b = $('recovered');
+    b.hidden = false; b.classList.add('error');
+    b.textContent = `Huss stopped unexpectedly (${recovered}) and was restarted. Export the video again: it carries on where it stopped.`;
+    b.append(ui.el('button', { type: 'button', text: 'Close', onclick: () => { b.hidden = true; } }));
+    if (!auto && last) openSkin(last);
+  }
+  if (auto) openSkin(auto);
 }
+
+/* ------------------------------------------------------------ status bar: After Effects, template, ffmpeg */
+
+async function readStatus() {
+  const s = await ctx.invoke('status').catch(() => null);
+  if (!s) return;
+  S.access = s;
+  const parts = [
+    `After Effects: ${s.ae?.found ? (s.ae.name || 'found') : 'not found'}`,
+    `Template: ${s.template?.found ? 'found' : 'not found'}`,
+    `ffmpeg: ${s.ffmpeg ? 'ready' : 'not found'}`,
+  ];
+  $('st-ae').textContent = parts.join('  ·  ');
+  $('st-ae').title = s.template?.path || '';
+  if (!s.video && S.mode === 'video') setMode('picture');
+  ui.refreshAll();
+}
+ctx.readStatus = readStatus;
+
+/* ------------------------------------------------------------ updates */
+
+function watchUpdates() {
+  let shown = null;
+  const show = (u) => {
+    if (u?.state !== 'ready' || shown === u.version) return;
+    shown = u.version;
+    ctx.toast(`Huss ${u.version || ''} is ready to install.`, '', { label: 'Restart now', run: () => ctx.invoke('update_install') }, 0);
+  };
+  ctx.invoke('update_get').then(show).catch(() => {});
+  listen('huss://update', ({ payload }) => show(payload));
+}
+
+/* ------------------------------------------------------------ keys (app.js) */
+
+window.addEventListener('keydown', (e) => {
+  const t = e.target;
+  const typing = (t instanceof HTMLInputElement && t.type !== 'range' && t.type !== 'checkbox') || t instanceof HTMLSelectElement || t instanceof HTMLTextAreaElement;
+  const ctrl = e.ctrlKey || e.metaKey;
+  if (ctrl && e.code === 'KeyO') { e.preventDefault(); pickSkin('file'); return; }
+  if (ctrl && e.code === 'KeyE') { e.preventDefault(); ctx.exportPicture(); return; }
+  if (S.mode === 'thumbnail' && ctrl && (e.code === 'KeyS' || e.code === 'KeyF')) { e.preventDefault(); return; }
+  if (ctrl && e.code === 'KeyF') { e.preventDefault(); showTool('pose'); $('pose-search')?.focus(); return; }
+  if (typing) return;
+  const redo = ctrl && (e.code === 'KeyY' || (e.code === 'KeyZ' && e.shiftKey)), undo = ctrl && e.code === 'KeyZ' && !e.shiftKey;
+  if (S.mode === 'thumbnail' && (undo || redo)) { e.preventDefault(); ctx.thumb?.undo?.(redo ? 1 : -1); return; }
+  if (redo) { e.preventDefault(); ctx.restoreHistory(1); return; }
+  if (undo) { e.preventDefault(); ctx.restoreHistory(-1); return; }
+  if (ctrl || e.altKey) return;
+  if (S.mode === 'thumbnail') {
+    const tool = TOOLS.thumbnail.find((x) => 'Key' + x.key === e.code);
+    if (tool) showTool(tool.value);
+    return;
+  }
+  if (e.code === 'Space') { e.preventDefault(); ctx.togglePlay(); }
+  else if (e.code === 'ArrowLeft') { e.preventDefault(); ctx.stepFrame(-1); }
+  else if (e.code === 'ArrowRight') { e.preventDefault(); ctx.stepFrame(1); }
+  else if (e.code === 'Escape') { if (S.pickFocus) ctx.setPickFocus(false); else if (S.poseMode) ctx.setPoseMode(false); }
+  else if (e.code === 'KeyB') ctx.jumpToBest();
+  else if (e.code === 'KeyG') { settings.view.guides = settings.view.guides === 'none' ? 'thirds' : 'none'; ctx.changed(); }
+  else if (e.code === 'KeyD') ctx.setPickFocus(!S.pickFocus);
+  else {
+    const tool = TOOLS[S.mode].find((x) => 'Key' + x.key === e.code);
+    if (tool) showTool(tool.value);
+  }
+});
+
+// the drop card shows while a file is dragged over the window (the path itself arrives as huss://dropped)
+window.addEventListener('dragover', (e) => { e.preventDefault(); $('drop').hidden = false; });
+window.addEventListener('dragleave', (e) => { if (!e.relatedTarget) $('drop').hidden = true; });
+window.addEventListener('drop', (e) => { e.preventDefault(); $('drop').hidden = true; });
+
+boot();
