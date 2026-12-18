@@ -50,3 +50,34 @@ fn bundled_templates_render() {
         assert!(prev.iter().any(|(_, p)| p.data.chunks_exact(4).any(|q| q[3] > 0)));
     }
 }
+
+#[test]
+fn psd_read_into_a_fresh_cache_matches_bundled() {
+    let real = template::Paths::from_env(PathBuf::from("."));
+    let cache = std::env::temp_dir().join(format!("huss-thumb-psd-cache-{}", std::process::id()));
+    let paths = template::Paths { templates: real.templates.clone(), app_templates: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../templates"), cache_root: cache.clone(), bundle: false };
+    for (game, dir) in [("league", "thumbnail"), ("deadlock", "thumbnail-deadlock")] {
+        if !paths.psd(game).exists() {
+            eprintln!("skipped: no PSD");
+            continue;
+        }
+        let t = template::load(game, &paths).unwrap();
+        assert!(t.dir.starts_with(&cache) && t.dir.join("model.json").exists() && t.dir.join("composite.png").exists());
+        let bundled: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(paths.app_templates.join(dir).join("model.json")).unwrap()).unwrap();
+        if bundled["key"].as_str() == Some(t.key.as_str()) {
+            let mut b = bundled.clone();
+            b.as_object_mut().unwrap().remove("key");
+            let m = serde_json::to_value(&t.model).unwrap();
+            assert!(huss_thumb::json_eq(&m, &b), "{game}");
+            for f in t.model.files() {
+                let a = huss_thumb::image::read_png(&t.dir.join(&f)).unwrap();
+                let b = huss_thumb::image::read_png(&paths.app_templates.join(dir).join(&f)).unwrap();
+                assert!(a == b, "{game} {f}");
+            }
+        }
+        // read again: now from the cache
+        let t2 = template::load(game, &paths).unwrap();
+        assert_eq!(t2.key, t.key);
+    }
+    let _ = std::fs::remove_dir_all(&cache);
+}
