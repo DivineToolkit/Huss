@@ -16,3 +16,7 @@ sha2 = "0.10.9"
 flate2 = "1.1.11"
 image = { version = "0.25.10", default-features = false, features = ["png", "exr", "rayon"] }
 ureq = "3.5.0"
+zstd = "0.14.5"
+xxhash-rust = { version = "0.8.21", features = ["xxh32"] }
+texture2ddecoder = "0.1.2"
+half = "2.4.1"
