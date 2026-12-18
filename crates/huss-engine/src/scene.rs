@@ -910,6 +910,10 @@ impl Scene {
         }
     }
 
+    pub fn parts_visible(&self) -> Vec<bool> {
+        self.model.as_ref().map(|m| m.parts.iter().map(|p| p.visible).collect()).unwrap_or_default()
+    }
+
     pub fn set_part_visible(&mut self, part: usize, visible: bool) {
         if let Some(p) = self.model.as_mut().and_then(|m| m.parts.get_mut(part)) {
             p.visible = visible;

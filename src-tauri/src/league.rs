@@ -172,6 +172,23 @@ pub async fn load_map(id: String, compressed: Option<bool>, extras: Option<bool>
     Ok(tauri::ipc::Response::new(bytes))
 }
 
+/// A map's scene bytes as `load_map` gives them (no normals or colours), for the `huss-scene://` scheme (scene.rs).
+pub fn map_bytes(id: &str, compressed: bool, app: &tauri::AppHandle) -> Result<Vec<u8>, String> {
+    let game = game().ok_or("League of Legends was not found on this PC.")?;
+    let progress = |m: String| {
+        let _ = app.emit("huss://map-progress", m);
+    };
+    let (mut scene, warnings) = game.load_map(id, compressed, &progress).map_err(|e| format!("The map could not be loaded: {e}"))?;
+    for m in &mut scene.meshes {
+        m.normals = Vec::new();
+        m.colors = Vec::new();
+    }
+    for w in warnings {
+        let _ = app.emit("huss://warn", w);
+    }
+    Ok(huss_core::scene::pack_scene(&scene))
+}
+
 #[derive(Serialize)]
 pub struct ChampionEntry {
     id: String,

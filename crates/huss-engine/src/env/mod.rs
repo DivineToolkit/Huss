@@ -253,6 +253,20 @@ impl Env {
         Ok(())
     }
 
+    /// Replaces the baked light of the Deadlock map that is up (another spot picks other reflections and lamps;
+    /// None goes back to the mood's sun and sky).
+    pub fn set_baked(&mut self, baked: Option<Baked>) {
+        if !matches!(self.kind, Kind::Deadlock(_)) {
+            return;
+        }
+        self.baked = baked.map(|k| GpuBaked::new(&self.device, &self.queue, k));
+        self.live_lights = self.baked.as_ref().map(|b| b.cpu.lights.clone()).unwrap_or_default();
+        self.bind0 = None;
+        self.probe_key.clear();
+        self.place(self.spot.x, self.spot.z, self.spot.turn);
+        self.set_mood(self.mood.name);
+    }
+
     /// The map's own live lamps near a spot (game units): env.js mapLiveLights. Pickup lights are not drawn
     /// (pickups are not ported); the lamps light the map like in 1.2.7.
     pub fn set_live_lights(&mut self, lights: Vec<huss_core::baked::PointLight>) {
