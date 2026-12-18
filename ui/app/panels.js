@@ -106,8 +106,24 @@ function buildToolTabs() {
     b.addEventListener('click', () => showTool(t.value));
     host.append(b);
   }
+  const ink = ui.el('span', { class: 'tools-ink', 'aria-hidden': 'true' });
+  host.append(ink);
   host.hidden = TOOLS[S.mode].length < 2;
-  if (!host.dataset.bound) { host.dataset.bound = '1'; ui.onRefresh(() => { for (const b of host.children) b.classList.toggle('on', b.dataset.v === S.tool); }); }
+  if (!host.dataset.bound) {
+    host.dataset.bound = '1';
+    // the underline slides to the chosen tab; it jumps without sliding when the tabs were just rebuilt
+    const moveInk = () => {
+      const ink = host.querySelector('.tools-ink');
+      const on = [...host.querySelectorAll('button')].find((b) => b.dataset.v === S.tool);
+      for (const b of host.querySelectorAll('button')) b.classList.toggle('on', b === on);
+      if (!ink || !on || !on.offsetWidth) return;
+      const x = on.offsetLeft + on.offsetWidth / 2 - 10;
+      if (!ink.dataset.placed) { ink.style.transition = 'none'; ink.style.transform = `translateX(${x}px)`; ink.offsetWidth; ink.style.transition = ''; ink.dataset.placed = '1'; }
+      else ink.style.transform = `translateX(${x}px)`;
+    };
+    ui.onRefresh(moveInk);
+    new ResizeObserver(() => { const ink = host.querySelector('.tools-ink'); if (ink) delete ink.dataset.placed; moveInk(); }).observe(host);
+  }
   ui.refreshAll();
 }
 
