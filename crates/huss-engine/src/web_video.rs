@@ -76,6 +76,8 @@ impl Engine {
     }
 
     fn video_pose(&mut self, st: &Studio, t: f64) {
+        // the map's moving pieces keep time with the shot, in the preview and in the export (video.js poseAt)
+        self.cine.borrow_mut().backdrop.set_time(t);
         if let Some(rig) = self.pose.rig.as_mut() {
             st.v.pose(rig, t);
         }
