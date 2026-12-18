@@ -54,9 +54,9 @@
    "bleach": 0
   },
   "fx": {
-   "bloom": 0.25,
+   "bloom": 0,
    "bloomThreshold": 0.8,
-   "mist": 0.18,
+   "mist": 0,
    "detail": 0.35,
    "grain": 0.35,
    "fade": 0.06,
@@ -140,7 +140,7 @@
     "grain": 0,
     "fade": 0,
     "fringe": 0,
-    "bloom": 0.15
+    "bloom": 0
    }
   },
   "Soft portrait": {
@@ -159,9 +159,9 @@
     "width": 0.65
    },
    "fx": {
-    "bloom": 0.45,
+    "bloom": 0,
     "bloomThreshold": 0.5,
-    "mist": 0.45,
+    "mist": 0,
     "grain": 0.25
    }
   },
@@ -191,7 +191,7 @@
     "highlightTint": "#ffb46b"
    },
    "fx": {
-    "bloom": 0.45
+    "bloom": 0
    }
   },
   "Sunset": {
@@ -222,7 +222,7 @@
     "highlightTint": "#ffb05c"
    },
    "fx": {
-    "bloom": 0.5
+    "bloom": 0
    }
   },
   "Cool daylight": {
@@ -263,7 +263,7 @@
     "saturation": 0.95
    },
    "fx": {
-    "bloom": 0.45
+    "bloom": 0
    }
   },
   "Ocean": {
@@ -289,7 +289,7 @@
     "saturation": 1.05
    },
    "fx": {
-    "bloom": 0.45
+    "bloom": 0
    }
   },
   "Moonlight": {
@@ -368,7 +368,7 @@
     "saturation": 1.08
    },
    "fx": {
-    "bloom": 0.35,
+    "bloom": 0,
     "bloomThreshold": 0.85
    }
   },
@@ -390,7 +390,7 @@
     "saturation": 1.15
    },
    "fx": {
-    "bloom": 0.55,
+    "bloom": 0,
     "fringe": 0.35
    }
   },
@@ -418,7 +418,7 @@
     "saturation": 1.2
    },
    "fx": {
-    "bloom": 0.6,
+    "bloom": 0,
     "fringe": 0.6,
     "detail": 0.5
    }
@@ -471,7 +471,7 @@
     "saturation": 1.12
    },
    "fx": {
-    "bloom": 0.6
+    "bloom": 0
    }
   },
   "Blood moon": {
@@ -499,7 +499,7 @@
     "exposure": -0.1
    },
    "fx": {
-    "bloom": 0.5
+    "bloom": 0
    }
   },
   "Toxic": {
@@ -522,7 +522,7 @@
     "saturation": 1.1
    },
    "fx": {
-    "bloom": 0.5
+    "bloom": 0
    }
   },
   "Forest": {
@@ -573,9 +573,9 @@
     "tint": -0.1
    },
    "fx": {
-    "bloom": 0.7,
+    "bloom": 0,
     "bloomThreshold": 0.45,
-    "mist": 0.4
+    "mist": 0
    }
   },
   "Candy": {
@@ -600,7 +600,7 @@
     "exposure": 0.1
    },
    "fx": {
-    "bloom": 0.6,
+    "bloom": 0,
     "bloomThreshold": 0.5
    }
   },
@@ -624,7 +624,7 @@
     "highlightTint": "#ffcf6b"
    },
    "fx": {
-    "bloom": 0.5,
+    "bloom": 0,
     "detail": 0.35
    }
   },
@@ -650,7 +650,7 @@
    },
    "fx": {
     "detail": 0.45,
-    "bloom": 0.25
+    "bloom": 0
    }
   },
   "Spotlight": {
@@ -671,7 +671,7 @@
     "contrast": 1.2
    },
    "fx": {
-    "bloom": 0.4,
+    "bloom": 0,
     "detail": 0.35
    }
   },
@@ -696,7 +696,7 @@
     "saturation": 0.8
    },
    "fx": {
-    "bloom": 0.7,
+    "bloom": 0,
     "bloomThreshold": 0.6
    }
   },
@@ -720,9 +720,9 @@
     "exposure": 0.1
    },
    "fx": {
-    "bloom": 0.9,
+    "bloom": 0,
     "bloomThreshold": 0.3,
-    "mist": 0.6,
+    "mist": 0,
     "detail": 0
    }
   },
@@ -747,7 +747,7 @@
    },
    "fx": {
     "grain": 0.6,
-    "bloom": 0.25
+    "bloom": 0
    }
   },
   "Poster": {
@@ -770,7 +770,7 @@
     "fade": 0,
     "fringe": 0,
     "detail": 0.7,
-    "bloom": 0.2,
+    "bloom": 0,
     "outline": 0.35,
     "outlineColor": "#ffffff"
    }
@@ -824,11 +824,11 @@
     "highlightTint": "#ff8a2a"
    },
    "fx": {
-    "bloom": 0.3,
+    "bloom": 0,
     "detail": 0.45,
     "grain": 0.25,
     "fade": 0,
-    "mist": 0.1
+    "mist": 0
    }
   },
   "Bleach bypass": {
@@ -842,7 +842,7 @@
     "contrast": 1.12
    },
    "fx": {
-    "bloom": 0.15,
+    "bloom": 0,
     "detail": 0.55,
     "grain": 0.4,
     "fade": 0,
@@ -861,7 +861,7 @@
     "contrast": 1.28
    },
    "fx": {
-    "bloom": 0.3,
+    "bloom": 0,
     "detail": 0.5,
     "grain": 0.5,
     "fade": 0.05,
@@ -882,8 +882,8 @@
     "highlightTint": "#ffcf8a"
    },
    "fx": {
-    "bloom": 0.3,
-    "mist": 0.2,
+    "bloom": 0,
+    "mist": 0,
     "grain": 0.55,
     "fade": 0.55,
     "fringe": 0.3
@@ -904,7 +904,7 @@
     "grain": 0,
     "fade": 0,
     "fringe": 0,
-    "bloom": 0.3,
+    "bloom": 0,
     "detail": 0.45
    }
   },
@@ -949,7 +949,7 @@
    "fx": {
     "grain": 0.5,
     "fade": 0.1,
-    "mist": 0.15
+    "mist": 0
    }
   },
   "Pastel": {
@@ -969,9 +969,9 @@
     "highlightTint": "#ffc2dd"
    },
    "fx": {
-    "bloom": 0.45,
+    "bloom": 0,
     "bloomThreshold": 0.5,
-    "mist": 0.3,
+    "mist": 0,
     "grain": 0.15,
     "fade": 0.3
    }
@@ -992,7 +992,7 @@
     "highlightTint": "#ff3fa4"
    },
    "fx": {
-    "bloom": 0.6,
+    "bloom": 0,
     "fringe": 0.4,
     "grain": 0.2
    }
@@ -1014,8 +1014,8 @@
     "highlightTint": "#ffd27a"
    },
    "fx": {
-    "bloom": 0.35,
-    "mist": 0.15,
+    "bloom": 0,
+    "mist": 0,
     "grain": 0.3
    }
   }
