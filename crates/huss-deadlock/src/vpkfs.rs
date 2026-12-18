@@ -156,7 +156,7 @@ fn pak_dirs(folder: &Path) -> Vec<PathBuf> {
 fn game_folders(citadel: &Path) -> Vec<PathBuf> {
     let root = citadel.parent().unwrap_or(citadel).to_path_buf();
     let mut out: Vec<PathBuf> = Vec::new();
-    let mut add = |p: PathBuf, out: &mut Vec<PathBuf>| {
+    let add = |p: PathBuf, out: &mut Vec<PathBuf>| {
         let key = p.to_string_lossy().to_lowercase().replace('/', "\\");
         if !out.iter().any(|o| o.to_string_lossy().to_lowercase().replace('/', "\\") == key) {
             out.push(p);

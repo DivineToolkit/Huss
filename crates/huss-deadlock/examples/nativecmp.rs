@@ -2,11 +2,18 @@
 //!
 //! ... -- export <skin.vpk> <hero> <outdir> [noanim]    decode a hero natively (prints timings)
 //! ... -- cmp <ref.glb> <new.glb> <hero>                 convert both through hero.rs and compare
+//! ... -- cons <s2v DATA dump.txt> <constraints.json>   bone constraints, text path against native
+//! ... -- prepare <skin.vpk|.zip>                        the app's skin::prepare (native first), then hero.rs
 use huss_deadlock::{game, hero, native};
 use std::path::Path;
 
-fn load(glb: &Path, hero: &str) -> hero::Hero {
-    let dir = glb.parent().unwrap();
+fn load(glb: &Path, hero: &str, side: Option<&Path>) -> hero::Hero {
+    // side files from `side` when the glb's own folder has none (older caches lack constraints.json)
+    let own = glb.parent().unwrap();
+    let dir = match side {
+        Some(s) if !own.join(format!("{hero}.constraints.json")).exists() => s,
+        _ => own,
+    };
     let flags: Option<Vec<bool>> = std::fs::read_to_string(dir.join(format!("{hero}.meshes.json"))).ok().and_then(|t| serde_json::from_str(&t).ok()).flatten();
     let cons: Option<Vec<hero::ConstraintDef>> = std::fs::read_to_string(dir.join(format!("{hero}.constraints.json"))).ok().and_then(|t| serde_json::from_str(&t).ok()).flatten();
     hero::load(glb, hero, hero, flags.as_deref(), cons.as_deref()).unwrap()
@@ -40,13 +47,31 @@ fn main() {
             let glb = native::export(skin, citadel, &vmdl, Path::new(&a[4]), hero, &opt).unwrap();
             println!("native export {} in {:?}", glb.display(), t.elapsed());
         }
+        "prepare" => {
+            // prepare <skin.vpk|zip>: the app's path (native first, Source 2 Viewer as the fallback), then hero.rs
+            let t = std::time::Instant::now();
+            let p = huss_deadlock::skin::prepare(Path::new(&a[2]), &|s| println!("  step: {s}")).unwrap();
+            println!("prepared in {:?}", t.elapsed());
+            for (i, m) in p.models.iter().enumerate() {
+                let h = load(&p.glb_path(i).unwrap(), &m.hero, None);
+                println!("  {} verts {} clips {} constraints {} visible {:?}", m.hero, h.model.positions.len(), h.clips.len(), h.model.constraints.len(), m.mesh_visible);
+            }
+        }
+        "cons" => {
+            // cons <s2v DATA dump.txt> <constraints.json>: the text path against the native one
+            let text = std::fs::read_to_string(&a[2]).unwrap();
+            let t = huss_deadlock::skin::constraints_of(&text);
+            let n: Vec<hero::ConstraintDef> = serde_json::from_str::<Option<Vec<hero::ConstraintDef>>>(&std::fs::read_to_string(&a[3]).unwrap()).unwrap().unwrap_or_default();
+            let (tj, nj) = (serde_json::to_value(&t).unwrap(), serde_json::to_value(&n).unwrap());
+            println!("constraints text {} native {} equal {}", t.len(), n.len(), tj == nj);
+        }
         "cmp" => {
             let hero = &a[4];
             let t = std::time::Instant::now();
-            let r = load(Path::new(&a[2]), hero);
+            let r = load(Path::new(&a[2]), hero, Path::new(&a[3]).parent());
             let tr = t.elapsed();
             let t = std::time::Instant::now();
-            let n = load(Path::new(&a[3]), hero);
+            let n = load(Path::new(&a[3]), hero, None);
             println!("load ref {:?}, new {:?}", tr, t.elapsed());
             let (rm, nm) = (&r.model, &n.model);
             println!("verts {} / {}   indices {} / {}   parts {} / {}   bones {} / {}   images {} / {}   constraints {} / {}   clips {} / {}",
@@ -94,8 +119,13 @@ fn main() {
             let mut missing = 0;
             let (mut worst_r, mut worst_t, mut n_cmp) = (0f32, 0f32, 0);
             let mut worst_clip = String::new();
-            for c in &r.clips {
-                let Some(d) = n.clips.iter().find(|x| x.name == c.name) else { missing += 1; continue };
+            let mut per_clip: Vec<(f32, f32, String)> = Vec::new();
+            let (mut sum_r, mut sum_t) = (0f64, 0f64);
+            for (ci, c) in r.clips.iter().enumerate() {
+                // the k-th clip of this name (short names repeat)
+                let k = r.clips[..ci].iter().filter(|x| x.name == c.name).count();
+                let Some(d) = n.clips.iter().filter(|x| x.name == c.name).nth(k) else { missing += 1; continue };
+                let (mut cr, mut ct) = (0f32, 0f32);
                 if (c.duration - d.duration).abs() > 1e-3 { println!("  clip {} duration {} vs {}", c.name, c.duration, d.duration); }
                 for (ti, tr) in c.tracks.iter().enumerate() {
                     let Some(tj) = d.tracks.iter().position(|x| x.bone_hash == tr.bone_hash) else { continue };
@@ -105,11 +135,15 @@ fn main() {
                         if let (Some(x), Some(y)) = (a.r, b.r) {
                             let dot: f32 = (0..4).map(|k| x[k] * y[k]).sum();
                             let e = 1.0 - dot.abs();
-                            if e > worst_r { worst_r = e; worst_clip = c.name.clone(); }
+                            if e > worst_r { worst_r = e; worst_clip = format!("{} bone {} at {time} ref {x:?} new {y:?}", c.name, r.model.bones.iter().find(|b| b.hash == tr.bone_hash).map(|b| b.name.as_str()).unwrap_or("?")); }
+                            cr = cr.max(e);
+                            sum_r += e as f64;
                         }
                         if let (Some(x), Some(y)) = (a.t, b.t) {
                             let e = (0..3).map(|k| (x[k] - y[k]).abs()).fold(0f32, f32::max);
                             if e > worst_t { worst_t = e; }
+                            ct = ct.max(e);
+                            sum_t += e as f64;
                         }
                         n_cmp += 1;
                     }
@@ -117,7 +151,11 @@ fn main() {
                 let tracks_r = c.tracks.len();
                 let tracks_n = d.tracks.len();
                 if tracks_r != tracks_n { println!("  clip {} tracks {} vs {}", c.name, tracks_r, tracks_n); }
+                per_clip.push((cr, ct, c.name.clone()));
             }
+            per_clip.sort_by(|a, b| b.0.total_cmp(&a.0));
+            for (cr, ct, name) in per_clip.iter().take(6) { println!("  worst clip {name}: rot {cr} t {ct}"); }
+            println!("mean rot err {} mean t err {}", sum_r / n_cmp.max(1) as f64, sum_t / n_cmp.max(1) as f64);
             println!("clips missing in new: {missing}; samples {n_cmp}; worst rot (1-|dot|) {worst_r} in {worst_clip}; worst t {worst_t}");
             for w in &n.warnings { println!("  warning: {w}"); }
         }
