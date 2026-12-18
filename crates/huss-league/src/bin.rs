@@ -24,17 +24,46 @@ pub enum Value {
     Map(Vec<(Value, Value)>),
 }
 
+/// Fields of an entry or struct, in file order (like the JS Map: a repeated hash replaces the
+/// earlier value but keeps its place).
+#[derive(Debug, Clone, Default)]
+pub struct Fields(pub Vec<(u32, Value)>);
+
+impl Fields {
+    pub fn get(&self, hash: &u32) -> Option<&Value> {
+        self.0.iter().find(|(h, _)| h == hash).map(|(_, v)| v)
+    }
+    pub fn values(&self) -> impl Iterator<Item = &Value> {
+        self.0.iter().map(|(_, v)| v)
+    }
+    pub fn iter(&self) -> impl Iterator<Item = &(u32, Value)> {
+        self.0.iter()
+    }
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+    fn insert(&mut self, hash: u32, v: Value) {
+        match self.0.iter_mut().find(|(h, _)| *h == hash) {
+            Some(slot) => slot.1 = v,
+            None => self.0.push((hash, v)),
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Struct {
     pub class_hash: u32,
-    pub fields: HashMap<u32, Value>,
+    pub fields: Fields,
 }
 
 #[derive(Debug, Clone)]
 pub struct Entry {
     pub class_hash: u32,
     pub path_hash: u32,
-    pub fields: HashMap<u32, Value>,
+    pub fields: Fields,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -164,9 +193,9 @@ pub fn parse(data: &[u8]) -> Result<Bin> {
     Ok(Bin { version, linked, entries })
 }
 
-fn fields(r: &mut Reader, wide: bool) -> Result<HashMap<u32, Value>> {
+fn fields(r: &mut Reader, wide: bool) -> Result<Fields> {
     let n = r.u16()?;
-    let mut out = HashMap::with_capacity(n as usize);
+    let mut out = Fields(Vec::with_capacity(n as usize));
     for _ in 0..n {
         let hash = r.u32()?;
         let t = r.u8()?;
@@ -261,7 +290,7 @@ fn is_tex(v: &Value) -> bool {
 }
 
 /// The diffuse texture of a material entry (bin.js materialDiffuse).
-fn material_diffuse(fields: &HashMap<u32, Value>) -> Option<FileRef> {
+fn material_diffuse(fields: &Fields) -> Option<FileRef> {
     let Some(Value::List(samplers)) = fields.get(&fnv1a("samplerValues")) else { return None };
     let mut first = None;
     for s in samplers.iter().filter_map(Value::as_struct) {
@@ -331,4 +360,122 @@ impl Bin {
         }
         None
     }
+}
+
+/// One clip of an animation graph bin (bin.js extractAnimationClips).
+#[derive(Debug, Clone)]
+pub struct ClipRef {
+    /// FNV-1a hash of the clip name ("Idle1"), 0 when unknown.
+    pub key: u32,
+    /// The .anm: a path, or (newer bins) its xxh64 path hash.
+    pub file: FileRef,
+}
+
+impl Bin {
+    /// Clips of an animation graph (mClipDataMap → mAnimationResourceData.mAnimationFilePath).
+    pub fn animation_clips(&self) -> Vec<ClipRef> {
+        let (f_map, f_res, f_path) = (fnv1a("mClipDataMap"), fnv1a("mAnimationResourceData"), fnv1a("mAnimationFilePath"));
+        let mut out = Vec::new();
+        for e in &self.entries {
+            let Some(Value::Map(map)) = e.fields.get(&f_map) else { continue };
+            for (k, v) in map {
+                let r = v.as_struct().and_then(|s| s.fields.get(&f_res)).and_then(Value::as_struct).and_then(|s| s.fields.get(&f_path));
+                let file = match r {
+                    Some(Value::Str(s)) => FileRef::Path(s.clone()),
+                    Some(Value::File(h)) | Some(Value::U(h)) => FileRef::Hash(*h),
+                    Some(Value::I(i)) => FileRef::Hash(*i as u64),
+                    _ => continue,
+                };
+                // JS: a number key (u8..u32, hash) counts; a 64-bit one does not
+                let key = match k {
+                    Value::Hash(h) | Value::U(h) if *h <= u32::MAX as u64 => *h as u32,
+                    Value::Link(l) => *l,
+                    Value::I(i) if *i >= i32::MIN as i64 && *i <= u32::MAX as i64 => *i as u32,
+                    _ => 0,
+                };
+                out.push(ClipRef { key, file });
+            }
+        }
+        out
+    }
+
+    /// Every distinct string ending in .anm anywhere in the bin, in file order (bin.js extractAnimationPaths).
+    pub fn animation_paths(&self) -> Vec<String> {
+        fn walk(v: &Value, out: &mut Vec<String>) {
+            match v {
+                Value::Str(s) => {
+                    if s.to_lowercase().ends_with(".anm") && !out.contains(s) {
+                        out.push(s.clone());
+                    }
+                }
+                Value::List(l) => l.iter().for_each(|x| walk(x, out)),
+                Value::Map(m) => m.iter().for_each(|(k, x)| {
+                    walk(k, out);
+                    walk(x, out)
+                }),
+                Value::Struct(s) => s.fields.values().for_each(|x| walk(x, out)),
+                _ => {}
+            }
+        }
+        let mut out = Vec::new();
+        for e in &self.entries {
+            for v in e.fields.values() {
+                walk(v, &mut out);
+            }
+        }
+        out
+    }
+}
+
+/// Hash → name for the clip names champions commonly use ("Idle1", "Spell3_To_Run", …) (bin.js knownClipNames).
+pub fn known_clip_names() -> &'static HashMap<u32, String> {
+    static NAMES: std::sync::OnceLock<HashMap<u32, String>> = std::sync::OnceLock::new();
+    NAMES.get_or_init(|| {
+        let bases = [
+            "Idle", "Run", "Attack", "Crit", "Spell", "Channel", "Recall", "Death", "Dance", "Joke", "Taunt", "Laugh", "Respawn", "Spawn", "Homeguard",
+            "Knockup", "Stunned", "Windown", "Passive",
+        ];
+        let tails = [
+            "", "_Base", "_In", "_Out", "_Loop", "_To_Idle", "_ToIdle", "_To_Run", "_ToRun", "_Into_Idle", "_Winddown", "_Wndup", "_Windup", "_Var1",
+            "_Var2", "_Sway", "_Enter", "_Exit", "_Frenzy", "_Fast", "_Haste", "_Slow", "_Homeguard", "_Short", "_Cast", "_Hit", "_Dash", "_Ally",
+            "_Transform", "_Upper", "_Lower", "_Start", "_End", "_Intro", "_Idle",
+        ];
+        let mut m = HashMap::new();
+        for b in bases {
+            for n in ["", "1", "2", "3", "4", "5", "6"] {
+                for t in tails {
+                    let name = format!("{b}{n}{t}");
+                    m.entry(fnv1a(&name)).or_insert(name);
+                }
+            }
+        }
+        m
+    })
+}
+
+/// The diffuse texture of a map material (env.js textureOf): a lowercased path or a 16-digit hash.
+/// The first sampler named like diffuse/color wins, else the first sampler with a texture.
+pub fn map_material_texture(fields: &Fields) -> Option<String> {
+    let Some(Value::List(samplers)) = fields.get(&fnv1a("samplerValues")) else { return None };
+    let (f_path, f_name) = (fnv1a("texturePath"), fnv1a("textureName"));
+    let mut first = None;
+    for s in samplers.iter().filter_map(Value::as_struct) {
+        let r = match s.fields.get(&f_path) {
+            Some(Value::Str(p)) if !p.is_empty() => p.to_lowercase(),
+            Some(Value::File(h)) | Some(Value::U(h)) => format!("{h:016x}"),
+            Some(Value::I(i)) => format!("{:016x}", *i as u64),
+            _ => continue,
+        };
+        let name = match s.fields.get(&f_name) {
+            Some(Value::Str(n)) => n.to_lowercase(),
+            _ => String::new(),
+        };
+        if name.contains("diffuse") || name.contains("color") {
+            return Some(r);
+        }
+        if first.is_none() {
+            first = Some(r);
+        }
+    }
+    first
 }
