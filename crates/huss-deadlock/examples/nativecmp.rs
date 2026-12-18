@@ -1,6 +1,7 @@
 //! Native hero decoding checks.
 //!
-//! ... -- export <skin.vpk> <hero> <outdir> [noanim]    decode a hero natively (prints timings)
+//! ... -- export <skin.vpk> <hero|vmdl path> <outdir> [noanim]    decode a hero natively (prints timings)
+//! ... -- heroes <outdir> [filter|-] [noanim]           every hero model in the game's packages, natively, with reasons
 //! ... -- cmp <ref.glb> <new.glb> <hero>                 convert both through hero.rs and compare
 //! ... -- cons <s2v DATA dump.txt> <constraints.json>   bone constraints, text path against native
 //! ... -- prepare <skin.vpk|.zip>                        the app's skin::prepare (native first), then hero.rs
@@ -38,14 +39,56 @@ fn main() {
         "export" => {
             let citadel = game::find_game().expect("no game");
             let skin = Path::new(&a[2]);
-            let hero = &a[3];
-            let p = huss_deadlock::vpkfs::Package::open(skin).unwrap();
-            let re = regex::Regex::new(&format!(r"^models/heroes[a-z_]*/[^/]+/{hero}\.vmdl_c$")).unwrap();
-            let vmdl = p.paths().find(|x| re.is_match(x)).expect("hero model not in skin").clone();
+            // a hero name, or the model's path inside the package when several share the name
+            let (vmdl, hero) = if a[3].contains('/') {
+                (a[3].clone(), a[3].rsplit('/').next().unwrap().trim_end_matches(".vmdl_c").to_string())
+            } else {
+                let p = huss_deadlock::vpkfs::Package::open(skin).unwrap();
+                let re = regex::Regex::new(&format!(r"^models/heroes[a-z_]*/[^/]+/{}\.vmdl_c$", a[3])).unwrap();
+                let mut all: Vec<String> = p.paths().filter(|x| re.is_match(x)).cloned().collect();
+                all.sort();
+                assert!(all.len() == 1, "{} models match: {all:?}", all.len());
+                (all.remove(0), a[3].clone())
+            };
+            let hero = &hero;
             let t = std::time::Instant::now();
             let opt = native::Options { animations: a.get(5).map(|s| s != "noanim").unwrap_or(true) };
             let glb = native::export(skin, citadel, &vmdl, Path::new(&a[4]), hero, &opt).unwrap();
             println!("native export {} in {:?}", glb.display(), t.elapsed());
+        }
+        "heroes" => {
+            // heroes <outdir> [filter] [noanim]: every hero model in the game's own packages, exported natively one
+            // by one (each output deleted after), with the reason for any that would fall back to Source 2 Viewer
+            let citadel = game::find_game().expect("no game");
+            let pak = citadel.join("pak01_dir.vpk");
+            let p = huss_deadlock::vpkfs::Package::open(&pak).unwrap();
+            let re = regex::Regex::new(r"(?i)^models/heroes(?:_[a-z]+)?/([^/]+)/([^/]+)\.vmdl_c$").unwrap();
+            let mut list: Vec<(String, String)> = p.paths().filter_map(|x| re.captures(x).map(|c| (x.clone(), c[2].to_string()))).collect();
+            list.sort();
+            let filter = a.get(3).filter(|f| *f != "-").cloned();
+            let opt = native::Options { animations: a.get(4).map(|s| s != "noanim").unwrap_or(true) };
+            let (mut ok, mut bad) = (0, 0);
+            for (vmdl, hero) in list {
+                if filter.as_ref().is_some_and(|f| !vmdl.contains(f.as_str())) {
+                    continue;
+                }
+                let out = Path::new(&a[2]).join(&hero);
+                let t = std::time::Instant::now();
+                let r = native::export(&pak, citadel, &vmdl, &out, &hero, &opt);
+                let el = t.elapsed();
+                match r {
+                    Ok(_) => {
+                        ok += 1;
+                        println!("OK   {vmdl} {el:?}");
+                    }
+                    Err(e) => {
+                        bad += 1;
+                        println!("FAIL {vmdl} {el:?}: {e}");
+                    }
+                }
+                let _ = std::fs::remove_dir_all(&out);
+            }
+            println!("native {ok}, fallback {bad}");
         }
         "prepare" => {
             // prepare <skin.vpk|zip>: the app's path (native first, Source 2 Viewer as the fallback), then hero.rs

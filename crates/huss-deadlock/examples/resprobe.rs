@@ -1,12 +1,41 @@
 //! Dumps compiled Source 2 resources read through the native loader.
 //! cargo run -p huss-deadlock --example resprobe -- <skin.vpk> <file_c> <outdir>     blocks + KV3 blocks as JSON
 //! cargo run -p huss-deadlock --example resprobe -- <skin.vpk> list <substring>       files in the skin vpk
+//! cargo run -p huss-deadlock --example resprobe -- survey                              special features of every game hero model
 use huss_deadlock::{game, resource::Resource, vpkfs};
+#[allow(unused_imports)]
+use huss_deadlock::*;
 use std::path::Path;
 
 fn main() {
     let a: Vec<String> = std::env::args().collect();
     let vpk = Path::new(&a[1]);
+    if a[1] == "survey" {
+            // survey: which hero models use the features the native reader has had to special-case
+            let citadel = game::find_game().expect("no game");
+            let pak = citadel.join("pak01_dir.vpk");
+            let l = huss_deadlock::vpkfs::Loader::new(&pak, citadel).unwrap();
+            let re = regex::Regex::new(r"(?i)^models/heroes(?:_[a-z]+)?/([^/]+)/([^/]+)\.vmdl_c$").unwrap();
+            let mut list: Vec<String> = l.skin.paths().filter(|x| re.is_match(x)).cloned().collect();
+            list.sort();
+            for vmdl in list {
+                let r = huss_deadlock::resource::Resource::parse(l.read(&vmdl).unwrap()).unwrap();
+                let d = r.kv("DATA").unwrap();
+                let groups: Vec<String> = d.at("m_refAnimGroups").strings();
+                let incl: Vec<String> = d.at("m_refAnimIncludeModels").strings().into_iter().filter(|s| !s.is_empty()).collect();
+                let refm = d.at("m_refMeshes").strings().into_iter().filter(|s| !s.is_empty()).count();
+                let sk = d.at("m_modelSkeleton");
+                let flags = sk.at("m_nFlag").ints();
+                let parents = sk.at("m_nParent").ints();
+                let cloth = (0..flags.len()).filter(|&i| parents.get(i).is_none_or(|&p| p < 0) && flags[i] & 0x400008 == 0x400008).count();
+                let sec = d.at("m_secondaryAnimations").len();
+                let g2 = d.at("m_animGraph2Refs").len();
+                let kvt = d.at("m_modelInfo").at("m_keyValueText").str();
+                let ag1 = kvt.contains("anim_graph_resource");
+                println!("{vmdl}: groups {groups:?} include {incl:?} refMeshes {refm} clothRoots {cloth} secondary {sec} graph2 {g2} ag1 {ag1}");
+            }
+                return;
+    }
     if a[2] == "list" {
         let p = vpkfs::Package::open(vpk).unwrap();
         let mut v: Vec<_> = p.paths().filter(|x| x.contains(&a[3])).cloned().collect();
@@ -39,6 +68,8 @@ fn main() {
                 }
                 Err(e) => print!("  kv3 ERR {e}"),
             }
+        } else {
+            std::fs::write(out.join(format!("{stem}.{k}.bin")), bytes).unwrap();
         }
         println!();
     }

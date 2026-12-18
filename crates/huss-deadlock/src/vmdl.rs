@@ -82,22 +82,39 @@ impl Model {
         let masks = self.data.at("m_refLODGroupMasks").ints();
         let combined = masks.iter().fold(0i64, |a, &m| a | m);
         let lowest = if combined == 0 { 0 } else { combined.trailing_zeros() };
-        let ctrl = self.res.kv("CTRL")?;
         let mut out = Vec::new();
+        // animation-only models (camera pose sets) have no CTRL block and no meshes
+        let Some(ctrl) = self.res.block("CTRL").map(|_| self.res.kv("CTRL")).transpose()? else {
+            return Ok(out);
+        };
         for m in ctrl.at("embedded_meshes").arr() {
-            if m.get("vbib_block").is_some() {
-                return Err("this model uses the older embedded mesh layout".into());
-            }
+            let m = normalize_entry(m);
             let mi = m.at("m_nMeshIndex").int() as usize;
             if mi >= masks.len() || (masks[mi] >> lowest) & 1 != 0 {
-                out.push(m.clone());
+                out.push(m);
             }
         }
         if !self.data.at("m_refMeshes").arr().iter().all(|r| r.str().is_empty()) {
+            // no Deadlock model ships separate .vmesh files (none in the game packages); left to Source 2 Viewer
             return Err("this model references external meshes".into());
         }
         Ok(out)
     }
+}
+
+/// An embedded mesh entry with the field names of the current layout: the older one (a binary VBIB block,
+/// `vbib_block`) spells them `name`, `mesh_index` and `data_block`.
+fn normalize_entry(m: &KV) -> KV {
+    if m.get("m_nMeshIndex").is_some() {
+        return m.clone();
+    }
+    let mut o = m.obj().to_vec();
+    for (old, new) in [("name", "m_Name"), ("mesh_index", "m_nMeshIndex"), ("data_block", "m_nDataBlock")] {
+        if let Some(v) = m.get(old) {
+            o.push((new.to_string(), v.clone()));
+        }
+    }
+    KV::Obj(o)
 }
 
 /// glTF attributes of one vertex buffer.
