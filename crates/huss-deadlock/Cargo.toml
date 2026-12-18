@@ -16,3 +16,5 @@ sha2 = "0.10.9"
 flate2 = "1.1.11"
 image = { version = "0.25.10", default-features = false, features = ["png", "exr", "rayon"] }
 ureq = "3.5.0"
+exr = { version = "1.74.3", default-features = false }
+png = "0.18.1"

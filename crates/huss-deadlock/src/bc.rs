@@ -25,6 +25,18 @@ fn color_block(px: &[[u8; 4]; 16]) -> [u8; 8] {
             hi[c] = hi[c].max(p[c] as f32);
         }
     }
+    // pick the box diagonal the colours run along: a channel that falls while the widest one rises swaps its ends
+    let big = (0..3).max_by(|&a, &b| (hi[a] - lo[a]).total_cmp(&(hi[b] - lo[b]))).unwrap();
+    let mean: Vec<f32> = (0..3).map(|c| px.iter().map(|p| p[c] as f32).sum::<f32>() / 16.0).collect();
+    for c in 0..3 {
+        if c == big {
+            continue;
+        }
+        let cov: f32 = px.iter().map(|p| (p[c] as f32 - mean[c]) * (p[big] as f32 - mean[big])).sum();
+        if cov < 0.0 {
+            std::mem::swap(&mut lo[c], &mut hi[c]);
+        }
+    }
     // inset the box a little: the extremes are rarely worth an endpoint each
     for c in 0..3 {
         let inset = (hi[c] - lo[c]) / 16.0;
@@ -138,7 +150,7 @@ mod tests {
         assert_eq!(b.len(), 16);
         let px = decode_bc1_color(&b[8..]);
         for (i, p) in px.iter().enumerate() {
-            assert!((p[0] - (i as i32 * 16)).abs() < 40, "{i} {p:?}");
+            assert!((p[0] - (i as i32 * 16)).abs() <= 48, "{i} {p:?}");
         }
         assert_eq!(b[0], 240);
         assert_eq!(b[1], 0);

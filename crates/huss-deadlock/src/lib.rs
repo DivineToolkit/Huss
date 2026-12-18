@@ -6,6 +6,8 @@ pub mod hero;
 pub mod kv3;
 mod m4;
 pub mod maps;
+pub mod map_scene;
+mod bc;
 pub mod s2v;
 pub mod skin;
 pub mod vpk;
