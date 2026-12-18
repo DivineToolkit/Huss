@@ -22,8 +22,10 @@
     <div class="grp" id="mode"></div>
     <div class="grp">
       <button id="btn-live" type="button" hidden title="Open the Deadlock live panel beside the game">Deadlock live</button>
-      <button id="btn-undo" type="button" title="Undo (Ctrl Z)" disabled>Undo</button>
-      <button id="btn-redo" type="button" title="Redo (Ctrl Y)" disabled>Redo</button>
+      <div class="btn-group">
+        <button id="btn-undo" type="button" class="icon" data-icon="undo-2" aria-label="Undo" title="Undo (Ctrl Z)" disabled></button>
+        <button id="btn-redo" type="button" class="icon" data-icon="redo-2" aria-label="Redo" title="Redo (Ctrl Y)" disabled></button>
+      </div>
     </div>
   </header>
 
@@ -60,8 +62,8 @@
           <h1>Open a skin</h1>
           <p>Drop a .fantome, .modpkg, .zip, .wad.client or Deadlock .vpk / .zip here, or a folder.</p>
           <div class="row">
-            <button id="btn-open-file" type="button">Open skin file…</button>
-            <button id="btn-open-folder" type="button">Open unpacked folder…</button>
+            <button id="btn-open-file" type="button" class="primary" data-icon="folder-open">Open skin file…</button>
+            <button id="btn-open-folder" type="button" data-icon="folder">Open unpacked folder…</button>
           </div>
           <div id="recent"></div>
         </div>
@@ -70,9 +72,11 @@
       </div>
       <div id="timeline">
         <div class="tl-row">
-          <button id="btn-prev" type="button" title="Previous frame (←)">◀︎</button>
-          <button id="btn-play" type="button" title="Play (Space)">Play</button>
-          <button id="btn-next" type="button" title="Next frame (→)">▶︎</button>
+          <div class="btn-group">
+            <button id="btn-prev" type="button" class="icon" data-icon="skip-back" aria-label="Previous frame" title="Previous frame (←)"></button>
+            <button id="btn-play" type="button" class="icon" data-icon="play" aria-label="Play" title="Play (Space)"></button>
+            <button id="btn-next" type="button" class="icon" data-icon="skip-forward" aria-label="Next frame" title="Next frame (→)"></button>
+          </div>
           <button id="btn-best" type="button" title="Best frame (B)" disabled>Best</button>
           <span id="clip-name"></span>
           <span id="clip-meta" class="dim"></span>

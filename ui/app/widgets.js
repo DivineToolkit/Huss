@@ -225,13 +225,23 @@ function watchTips() {
 
 /* ------------------------------------------------------------ start */
 
+/** Buttons with data-icon="name" get that Lucide icon in front of their label. */
+function addIcon(el) {
+  if (el.querySelector(':scope > svg')) return;
+  const ic = icon(el.dataset.icon, 16);
+  if (ic) el.prepend(ic);
+}
+
 export function initWidgets() {
   document.querySelectorAll('select').forEach(enhanceSelect);
+  document.querySelectorAll('[data-icon]').forEach(addIcon);
   new MutationObserver((list) => {
     for (const m of list) for (const n of m.addedNodes) {
       if (n.nodeType !== 1) continue;
       if (n.tagName === 'SELECT') enhanceSelect(n);
       else n.querySelectorAll?.('select').forEach(enhanceSelect);
+      if (n.dataset?.icon) addIcon(n);
+      n.querySelectorAll?.('[data-icon]').forEach(addIcon);
     }
   }).observe(document.body, { childList: true, subtree: true });
   watchTips();
