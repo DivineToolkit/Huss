@@ -255,6 +255,14 @@ export function mountScenePanel(left, right, ctx) {
     const options = [['none', 'None (transparent)'], ...(game === 'deadlock'
       ? [['deadlock/new_player_basics', 'Map: Tutorial (Storage street)'], ['deadlock/hero_testing', 'Map: Sandbox'], ...Object.entries(STUDIO_LABELS).map(([key, label]) => ['studio/' + key, 'Studio: ' + label])]
       : (st.maps || []).map((x) => [x.id, x.label]))];
+    // a map from the other game (picked with another skin) is swapped for this game's first scene
+    const bg = v.background || 'none';
+    const dlMap = bg.startsWith('deadlock/') || bg.startsWith('studio/');
+    if (bg !== 'none' && dlMap !== (game === 'deadlock')) {
+      const first = SCENES.find((sc) => !sc.tile.hidden);
+      if (first) { applyScene(first); return; }
+      v.background = 'none'; v.scene = '';
+    }
     if ((v.background || 'none') !== 'none' && !options.some(([id]) => id === v.background)) options.push([v.background, v.background]);
     els.background.replaceChildren();
     ui.select(els.background, game === 'deadlock' ? 'Backdrop' : 'Map', v, 'background', options, { onChange: () => { v.scene = ''; changed(); } });
