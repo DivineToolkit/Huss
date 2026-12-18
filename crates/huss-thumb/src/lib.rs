@@ -1,6 +1,16 @@
 //! Huss thumbnails (1.2.7 thumbtemplate.js + thumbcomp.js + thumbextras.js + the drawing half of thumbnail.js).
 
+pub mod adjust;
+pub mod color;
+pub mod compositor;
+pub mod edits;
+pub mod editor;
+pub mod extras;
+pub mod fonts;
 pub mod image;
+pub mod raster;
+pub mod template;
+pub mod text;
 pub mod model;
 pub mod psd;
 
