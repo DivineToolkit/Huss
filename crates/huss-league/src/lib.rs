@@ -2,6 +2,8 @@
 
 pub mod anm;
 pub mod bin;
+pub mod game;
+pub mod mapgeo;
 pub mod package;
 pub mod reader;
 pub mod skin;

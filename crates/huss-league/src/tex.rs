@@ -267,3 +267,129 @@ fn bc3(src: &[u8], off: usize, w: usize, h: usize, out: &mut [u8]) {
         }
     }
 }
+
+/// A map texture (env.js compressedTexture / plainTexture).
+///
+/// A BC1-3 .tex keeps its blocks: the mip chain (stored smallest first in the file) is walked back from
+/// the end; with a complete chain, levels larger than `max_size` are dropped (backgrounds end up blurred).
+/// With `compressed` false, or for any other format, the texture is decoded to RGBA8 (for a BC .tex the
+/// level chosen above, so it is no larger than `max_size` either; one level, the renderer makes mips).
+pub fn scene_texture(data: &[u8], compressed: bool, max_size: u32) -> Result<huss_core::scene::SceneTexture> {
+    use huss_core::scene::{SceneTexture, TexFormat, TexLevel};
+    if let Some((format, levels)) = bc_levels(data, max_size) {
+        let level0 = &levels[0];
+        // a BC texture's top level must be whole blocks on the GPU
+        if compressed && level0.width % 4 == 0 && level0.height % 4 == 0 {
+            return Ok(SceneTexture { format, has_alpha: format != TexFormat::Bc1, levels });
+        }
+        let (w, h) = (level0.width as usize, level0.height as usize);
+        let mut out = vec![0u8; w * h * 4];
+        match format {
+            TexFormat::Bc1 => bc1(&level0.data, 0, w, h, &mut out),
+            TexFormat::Bc2 => bc2(&level0.data, 0, w, h, &mut out),
+            _ => bc3(&level0.data, 0, w, h, &mut out),
+        }
+        return Ok(SceneTexture {
+            format: TexFormat::Rgba8,
+            has_alpha: format != TexFormat::Bc1 && Image::scan_alpha(&out),
+            levels: vec![TexLevel { width: w as u32, height: h as u32, data: out }],
+        });
+    }
+    let img = decode(data)?;
+    Ok(SceneTexture { format: TexFormat::Rgba8, has_alpha: img.has_alpha, levels: vec![TexLevel { width: img.width, height: img.height, data: img.rgba }] })
+}
+
+/// The BC levels env.js compressedTexture would upload, largest first; None if not a BC1-3 .tex.
+fn bc_levels(u8s: &[u8], max_size: u32) -> Option<(huss_core::scene::TexFormat, Vec<huss_core::scene::TexLevel>)> {
+    use huss_core::scene::{TexFormat, TexLevel};
+    if u8s.len() < 12 || &u8s[0..4] != b"TEX\0" {
+        return None;
+    }
+    let width = u16::from_le_bytes([u8s[4], u8s[5]]) as u32;
+    let height = u16::from_le_bytes([u8s[6], u8s[7]]) as u32;
+    let (format, block) = match u8s[9] {
+        10 => (TexFormat::Bc1, 8usize),
+        11 => (TexFormat::Bc2, 16),
+        12 => (TexFormat::Bc3, 16),
+        _ => return None,
+    };
+    let has_mips = u8s[11] & 1 != 0;
+    let size_of = |w: u32, h: u32| ((w as usize + 3) >> 2).max(1) * ((h as usize + 3) >> 2).max(1) * block;
+    let mut levels: Vec<(u32, u32, usize, usize)> = Vec::new(); // w, h, start, end
+    if has_mips {
+        let mut end = u8s.len();
+        let (mut w, mut h) = (width, height);
+        loop {
+            let size = size_of(w, h);
+            if end < size || end - size < 12 {
+                break;
+            }
+            levels.push((w, h, end - size, end));
+            end -= size;
+            if w == 1 && h == 1 {
+                break;
+            }
+            w = (w >> 1).max(1);
+            h = (h >> 1).max(1);
+        }
+    } else if 12 + size_of(width, height) <= u8s.len() {
+        levels.push((width, height, 12, 12 + size_of(width, height)));
+    }
+    let last = *levels.last()?;
+    let complete = last.0 == 1 && last.1 == 1;
+    let mut skip = 0;
+    while complete && skip < levels.len() - 1 && levels[skip].0.max(levels[skip].1) > max_size {
+        skip += 1;
+    }
+    let used = if complete { &levels[skip..] } else { &levels[..1] };
+    Some((format, used.iter().map(|&(w, h, s, e)| TexLevel { width: w, height: h, data: u8s[s..e].to_vec() }).collect()))
+}
+
+#[cfg(test)]
+mod scene_tests {
+    use super::*;
+    use huss_core::scene::TexFormat;
+
+    fn tex(w: u16, h: u16, fmt: u8, mips: bool) -> Vec<u8> {
+        let mut b = b"TEX\0".to_vec();
+        b.extend_from_slice(&w.to_le_bytes());
+        b.extend_from_slice(&h.to_le_bytes());
+        b.extend_from_slice(&[1, fmt, 0, mips as u8]);
+        let block = if fmt == 10 { 8 } else { 16 };
+        let (mut w, mut h) = (w as usize, h as usize);
+        let mut chain = Vec::new();
+        loop {
+            chain.push(vec![(w + h) as u8; w.div_ceil(4) * h.div_ceil(4) * block]);
+            if !mips || (w == 1 && h == 1) {
+                break;
+            }
+            w = (w / 2).max(1);
+            h = (h / 2).max(1);
+        }
+        // stored smallest first
+        for l in chain.iter().rev() {
+            b.extend_from_slice(l);
+        }
+        b
+    }
+
+    #[test]
+    fn mip_chain_skips_big_levels() {
+        let t = scene_texture(&tex(2048, 1024, 12, true), true, 1024).unwrap();
+        assert_eq!(t.format, TexFormat::Bc3);
+        assert_eq!((t.levels[0].width, t.levels[0].height), (1024, 512));
+        assert_eq!(t.levels.last().map(|l| (l.width, l.height)), Some((1, 1)));
+        assert_eq!(t.levels[0].data[0], (1024 + 512) as u8);
+        assert!(t.has_alpha);
+    }
+
+    #[test]
+    fn rgba_fallback_uses_the_same_level() {
+        let t = scene_texture(&tex(2048, 2048, 10, true), false, 1024).unwrap();
+        assert_eq!(t.format, TexFormat::Rgba8);
+        assert_eq!((t.levels[0].width, t.levels[0].height, t.levels.len()), (1024, 1024, 1));
+        assert_eq!(t.levels[0].data.len(), 1024 * 1024 * 4);
+        let single = scene_texture(&tex(64, 64, 10, false), true, 1024).unwrap();
+        assert_eq!((single.format, single.levels.len()), (TexFormat::Bc1, 1));
+    }
+}
