@@ -166,7 +166,7 @@ export function selectBone(i) {
   S.selectedBone = i;
   if (i >= 0) ctx.engine.beginTweak(i);
   const n = $('bone-name');
-  if (n) n.textContent = i >= 0 ? 'Selected: ' + ctx.engine.boneName(i) : 'Click a dot on the character, then drag to turn that joint.';
+  if (n) n.textContent = i >= 0 ? 'Selected: ' + ctx.engine.boneName(i) : 'Click a dot, then drag to turn that joint.';
   ctx.overlayDirty = true;
   showHint();
 }

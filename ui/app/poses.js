@@ -7,20 +7,18 @@ import { icon } from './icons.js';
 
 const S = ctx.state;
 const POSE_W = 176, POSE_H = 208;
-// Huss 2.0 keeps idle animations only (the engine drops the rest), so the filter is just Best / All.
-export const POSE_FILTERS = [['best', 'Best'], ['all', 'All']];
-const inFilter = (a, f) => f !== 'best' || (S.posesRanked ? a.top : true);
+// Huss 2.0 keeps idle animations only (the engine drops the rest). The list always shows all of them (the user
+// asked for no filter); the star marks the best ones.
 
 let grid, search, head, empty;
 
 /** Builds the Pose list pane (left). */
 export function buildPoseList(host) {
   search = ui.el('input', { id: 'pose-search', type: 'text', placeholder: 'Search poses', spellcheck: 'false' });
-  search.addEventListener('input', () => { S.poseFilterTouched = true; filterPoseTiles(); });
+  search.addEventListener('input', () => filterPoseTiles);
   search.addEventListener('keydown', (e) => { if (e.key === 'Escape') { search.value = ''; filterPoseTiles(); search.blur(); } e.stopPropagation(); });
   const find = ui.el('div', { class: 'find' }, [searchBox(search)]);
   host.append(find);
-  ui.select(find, null, S, 'poseFilter', POSE_FILTERS, { onChange: () => { S.poseFilterTouched = true; filterPoseTiles(); } });
   head = ui.el('div', { class: 'count' }, [ui.el('b'), ui.el('span')]);
   host.append(head);
   grid = ui.el('div', { id: 'pose-grid', class: 'tiles' });
@@ -31,10 +29,11 @@ export function buildPoseList(host) {
 
 function updateHead() {
   if (!head) return;
-  const label = POSE_FILTERS.find(([v]) => v === S.poseFilter)?.[1] || '';
   const kind = S.mode === 'video' ? 'animations' : 'poses';
-  head.firstChild.textContent = `${label} ${kind}`;
-  head.lastChild.textContent = S.clips.length ? `${S.poseShown ?? S.clips.length} of ${S.clips.length}` : '';
+  head.firstChild.textContent = kind[0].toUpperCase() + kind.slice(1);
+  // the count; while searching it says how many match
+  const shown = S.poseShown ?? S.clips.length;
+  head.lastChild.textContent = !S.clips.length ? '' : shown < S.clips.length ? `${shown} of ${S.clips.length}` : String(S.clips.length);
   search.placeholder = 'Search ' + kind;
 }
 
@@ -61,14 +60,12 @@ export function filterPoseTiles() {
   const q = search.value.trim().toLowerCase();
   let shown = 0;
   for (const a of S.clips) {
-    const ok = inFilter(a, S.poseFilter) && (!q || a.name.toLowerCase().includes(q.replace(/\s+/g, '_')) || prettyName(a.name).toLowerCase().includes(q));
+    const ok = (!q || a.name.toLowerCase().includes(q.replace(/\s+/g, '_')) || prettyName(a.name).toLowerCase().includes(q));
     a.tile.hidden = !ok;
     a.shown = ok;
     if (ok) shown++;
   }
-  // the Best set is listed cleanest first; everything else keeps its order
-  const order = S.poseFilter === 'best' && S.posesRanked ? [...S.clips].sort((a, b) => (a.rank ?? 1e9) - (b.rank ?? 1e9)) : S.clips;
-  order.forEach((a, i) => { if (grid.children[i] !== a.tile) grid.insertBefore(a.tile, grid.children[i] || null); });
+  S.clips.forEach((a, i) => { if (grid.children[i] !== a.tile) grid.insertBefore(a.tile, grid.children[i] || null); });
   S.poseShown = shown;
   updateHead();
   empty.hidden = shown > 0;
@@ -99,7 +96,6 @@ export function rankPoses() {
   const ranks = ctx.engine.rankPoses();
   S.clips.forEach((a, i) => { const r = ranks[i]; a.rank = r?.rank; a.top = !!r?.top; if (a.star) a.star.hidden = !a.top; });
   S.posesRanked = ranks.some(Boolean);
-  if (S.posesRanked && !S.poseFilterTouched) S.poseFilter = 'best';
   filterPoseTiles();
   ui.refreshAll();
 }
