@@ -16,3 +16,5 @@ pub use gpu::{Caps, Gpu};
 
 #[cfg(target_arch = "wasm32")]
 mod web;
+#[cfg(target_arch = "wasm32")]
+mod web_pose;
