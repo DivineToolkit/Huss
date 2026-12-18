@@ -490,7 +490,7 @@ input.switch:focus-visible { outline: 2px solid var(--accent); outline-offset: 2
 /* ------------------------------------------------------------ colour picker (app/colorpick.js) */
 .pop.cpick { width: 244px; max-height: none; padding: 12px; display: grid; gap: 12px; overflow: visible; box-shadow: 0 0 0 1px rgb(255 255 255 / .06), 0 12px 32px rgb(0 0 0 / .5); }
 .cpick .cp-sv { position: relative; height: 148px; border-radius: 6px; background: linear-gradient(to top, #000, transparent), linear-gradient(to right, #fff, var(--hue)); box-shadow: inset 0 0 0 1px rgb(255 255 255 / .06); cursor: crosshair; touch-action: none; }
-.cpick .cp-hue { position: relative; height: 12px; border-radius: 6px; background: linear-gradient(to right, #f00, #ff0, #0f0, #0ff, #00f, #f0f, #f00); cursor: pointer; touch-action: none; }
+.cpick .cp-hue { position: relative; height: 14px; border-radius: 7px; background: linear-gradient(to right, #f00, #ff0, #0f0, #0ff, #00f, #f0f, #f00); cursor: pointer; touch-action: none; }
 .cpick .cp-sv i, .cpick .cp-hue i { position: absolute; box-sizing: border-box; width: 14px; height: 14px; margin: -7px 0 0 -7px; border: 2px solid #fff; border-radius: 50%; box-shadow: 0 0 0 1px rgb(0 0 0 / .35), 0 1px 3px rgb(0 0 0 / .4); pointer-events: none; }
 .cpick .cp-hue i { top: 50%; }
 .cpick .cp-row { display: flex; gap: 6px; }

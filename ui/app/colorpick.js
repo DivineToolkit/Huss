@@ -3,7 +3,7 @@
 // events, so the code that listens to the input never knows the difference.
 import { icon } from './icons.js';
 
-const EDGE = 8, GAP = 6;
+const EDGE = 8, GAP = 6, R = 7; // R: handle radius
 let cur = null; // { input, pop, close }
 
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
@@ -33,7 +33,8 @@ function drag(el, fn, done) {
     if (e.button !== 0) return;
     e.preventDefault();
     el.setPointerCapture(e.pointerId);
-    const at = (ev) => { const r = el.getBoundingClientRect(); fn(clamp((ev.clientX - r.left) / r.width, 0, 1), clamp((ev.clientY - r.top) / r.height, 0, 1)); };
+    // handles travel inside the track (R from each end), so 0 and 1 sit flush with its edges
+    const at = (ev) => { const r = el.getBoundingClientRect(); fn(clamp((ev.clientX - r.left - R) / (r.width - 2 * R), 0, 1), clamp((ev.clientY - r.top - R) / (r.height - 2 * R), 0, 1)); };
     at(e);
     const move = (ev) => at(ev);
     const up = () => { el.removeEventListener('pointermove', move); el.removeEventListener('pointerup', up); el.removeEventListener('pointercancel', up); done(); };
@@ -84,8 +85,8 @@ function open(input) {
   function paint(emit) {
     const col = hsvToHex(hsv);
     sv.style.setProperty('--hue', `hsl(${hsv.h} 100% 50%)`);
-    svDot.style.left = hsv.s * 100 + '%'; svDot.style.top = (1 - hsv.v) * 100 + '%'; svDot.style.background = col;
-    hueDot.style.left = hsv.h / 360 * 100 + '%'; hueDot.style.background = `hsl(${hsv.h} 100% 50%)`;
+    svDot.style.left = `calc(${R}px + ${hsv.s} * (100% - ${2 * R}px))`; svDot.style.top = `calc(${R}px + ${1 - hsv.v} * (100% - ${2 * R}px))`; svDot.style.background = col;
+    hueDot.style.left = `calc(${R}px + ${hsv.h / 360} * (100% - ${2 * R}px))`; hueDot.style.background = `hsl(${hsv.h} 100% 50%)`;
     if (document.activeElement !== hex) hex.value = col.slice(1).toUpperCase();
     if (emit && input.value !== col) { input.value = col; changed = true; input.dispatchEvent(new Event('input', { bubbles: true })); }
   }
