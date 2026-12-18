@@ -1,6 +1,7 @@
 // Timeline under the picture: play / pause, frame steps, best frame, scrubbing and the filmstrip (app.js timeline).
 // In Video mode W2's studio takes the timeline over by setting ctx.videoTimeline = { time, length, name, rate,
 // playing, togglePlay(), step(dir), scrub(p) }.
+import { icon } from './icons.js';
 import { ctx, $, nextFrame, prettyName, putPixels } from './core.js';
 import * as ui from './ui.js';
 
@@ -79,8 +80,13 @@ export function syncTimeline(rebuild = false) {
   $('best-mark').hidden = !best;
   if (best) { $('best-mark').style.left = (c.best / dur) * 100 + '%'; $('best-mark').title = `Best frame · ${c.best.toFixed(2)} s`; }
   $('btn-best').disabled = !best;
-  $('btn-play').textContent = playing ? 'Pause' : 'Play';
-  $('btn-play').classList.toggle('on', !!playing);
+  const play = $('btn-play');
+  if (play.dataset.icon !== (playing ? 'pause' : 'play')) {
+    play.dataset.icon = playing ? 'pause' : 'play';
+    play.replaceChildren(icon(play.dataset.icon, 16));
+    play.setAttribute('aria-label', playing ? 'Pause' : 'Play');
+    play.dataset.tip = playing ? 'Pause (Space)' : 'Play (Space)';
+  }
   if (rebuild) generateStrip();
 }
 ctx.syncTimeline = syncTimeline;

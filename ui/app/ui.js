@@ -119,7 +119,7 @@ export function color(host, label, obj, key, o = {}) {
 export function buttons(host, list) {
   const b = el('div', { class: 'btns' });
   for (const it of list) {
-    const btn = el('button', { type: 'button', text: it.label, title: it.title || null, onclick: it.onClick });
+    const btn = el('button', { type: 'button', class: it.primary ? 'primary' : null, 'data-icon': it.icon || null, text: it.label, title: it.title || null, onclick: it.onClick });
     if (it.ref) it.ref(btn);
     if (it.isOn) onRefresh(() => btn.classList.toggle('on', !!it.isOn()));
     b.append(btn);

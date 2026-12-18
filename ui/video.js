@@ -576,8 +576,8 @@ export function mountVideo(ctx, { motion, shotLeft, shotRight, exportBar }) {
   row('Format', sel('format', [['mp4', 'MP4', 'With scene'], ['mov', 'MOV', 'Transparent']]));
   const cancelBtn = ui.el('button', { type: 'button', text: 'Cancel render', hidden: true, onclick: () => { st.abort?.abort(); cancelBtn.hidden = true; ctx.busy('Stopping'); } });
   ui.buttons(exportBar, [
-    { label: 'Export video', onClick: () => exportVideo(), ref: (b) => { b.id = 'btn-export-video'; } },
-    { label: 'Send to After Effects', onClick: () => openAeDialog(ctx), ref: (b) => { b.id = 'btn-ae'; } },
+    { label: 'Export video', primary: true, icon: 'clapperboard', onClick: () => exportVideo(), ref: (b) => { b.id = 'btn-export-video'; } },
+    { label: 'Send to After Effects', icon: 'send', onClick: () => openAeDialog(ctx), ref: (b) => { b.id = 'btn-ae'; } },
   ]);
   exportBar.append(cancelBtn);
 
@@ -723,7 +723,7 @@ async function openAeDialog(ctx) {
     drawIcons();
   }
   const checks = ui.el('div', { class: 'vchecks' });
-  const send = ui.el('button', { type: 'button', class: 'on', text: 'Render and send' });
+  const send = ui.el('button', { type: 'button', class: 'primary', text: 'Render and send' });
   sheet.append(checks, where, ui.el('div', { class: 'btns' }, [ui.el('button', { type: 'button', text: 'Cancel', onclick: close }), send]));
   // the checks again every 3 s while the dialog is open (files, disk, After Effects)
   const runChecks = async () => {

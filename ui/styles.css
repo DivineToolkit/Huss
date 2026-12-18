@@ -3,7 +3,7 @@
 :root {
   color-scheme: dark;
   --bg: #0d0d0f; --win: #060607; --bg-1: #111113; --bg-2: #1b1b1e; --bg-3: #2a2a2d; --bg-4: #323236; --line: #212124; --field: #232326;
-  --text: #fcfcfc; --text-2: #9f9fa9; --text-3: #71717a; --icon: #8f8f98; --hi: #ffffff;
+  --text: #fcfcfc; --text-2: #9f9fa9; --text-3: #71717a; --icon: #8f8f98; --hi: #ffffff; --hover: rgb(255 255 255 / .05);
   --field-hover: #29292c; --menu: #202023; --menu-hover: #2e2e31; --ease: cubic-bezier(.22, 1, .36, 1);
   --accent: #0485f7; --accent-hover: #2a97f9; --accent-dim: rgb(4 133 247 / .12); --danger: #eb7872;
 }
@@ -12,12 +12,28 @@ html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
 body { display: grid; grid-template-rows: 40px auto minmax(0, 1fr) 24px; }
 #topbar { grid-row: 1; } #recovered { grid-row: 2; } #main { grid-row: 3; } #statusbar { grid-row: 4; }
 [hidden] { display: none !important; }
-button, select, input[type=text] { background: var(--bg-2); color: inherit; border: 1px solid var(--line); border-radius: 5px; padding: 4px 9px; font: inherit; }
-button { cursor: pointer; }
-button:hover:not(:disabled) { background: var(--bg-3); }
-button:disabled { opacity: .45; cursor: default; }
-button.on { background: var(--text); color: var(--bg); border-color: var(--text); }
-button.danger { color: var(--danger); }
+select, input[type=text] { background: var(--bg-2); color: inherit; border: 1px solid var(--line); border-radius: 8px; padding: 4px 9px; font: inherit; }
+/* Buttons, Yaqut's (dark "hero" theme): one grey fill and no stroke, radius 8, 34 tall; primary is the solid blue;
+   icon buttons are bare 28px squares; a choice of one is a sunken track with the chosen item as a raised chip. */
+button:where(:not(.hthumb *)) { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 34px; padding: 7px 12px; border: 1px solid transparent; border-radius: 8px;
+  background: var(--bg-3); color: var(--text); font: 500 13px/18px "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; white-space: nowrap; cursor: pointer;
+  transition: background-color .15s, border-color .15s, color .15s; }
+button:where(:not(.hthumb *)) svg { flex: none; color: inherit; }
+button:where(:not(.hthumb *)):hover:not(:disabled) { background: var(--bg-4); }
+button:where(:not(.hthumb *)):focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+button:where(:not(.hthumb *)):disabled { opacity: .5; cursor: default; }
+button:where(:not(.hthumb *)).on { background: var(--bg-4); box-shadow: 0 0 0 1px rgb(255 255 255 / .1); }
+button:where(:not(.hthumb *)).primary { background: var(--accent); color: #fff; }
+button:where(:not(.hthumb *)).primary:hover:not(:disabled) { background: var(--accent-hover); }
+button:where(:not(.hthumb *)).danger { color: var(--danger); }
+button:where(:not(.hthumb *)).danger:hover:not(:disabled) { background: rgb(219 59 62 / .15); }
+button:where(:not(.hthumb *)).icon { width: 28px; min-height: 28px; height: 28px; padding: 0; border: 0; background: transparent; color: var(--icon); }
+button:where(:not(.hthumb *)).icon:hover:not(:disabled) { background: var(--hover); color: var(--text); }
+.btn-group, .seg { display: inline-flex; align-items: center; gap: 2px; width: fit-content; padding: 2px; border-radius: 8px; background: var(--field); }
+.seg > button { min-height: 0; height: 28px; padding: 0 14px; border-radius: 5px; background: transparent; color: var(--text-3); }
+.seg > button:hover:not(:disabled) { background: transparent; color: var(--text); }
+.seg > button.on { background: var(--bg-3); color: var(--text); box-shadow: none; }
+.btn-group > button.icon { border-radius: 6px; }
 select { padding: 3px 6px; }
 input[type=color] { width: 36px; height: 22px; padding: 0; border: 1px solid var(--line); background: none; border-radius: 4px; }
 input[type=range] { width: 100%; accent-color: var(--accent); }
@@ -38,14 +54,10 @@ label.inline { display: inline-flex; gap: 6px; align-items: center; color: var(-
 .menu-wrap { position: relative; }
 .menu { display: none; position: absolute; top: calc(100% + 4px); left: 0; z-index: 30; min-width: 260px; background: var(--bg-2); border: 1px solid var(--line); border-radius: 6px; padding: 4px; box-shadow: 0 8px 24px #0008; }
 .menu.open { display: block; }
-.menu button { display: flex; width: 100%; justify-content: space-between; border: 0; background: none; text-align: left; padding: 6px 8px; gap: 12px; }
+.menu button { display: flex; width: 100%; min-height: 0; height: auto; justify-content: space-between; border: 0; border-radius: 6px; background: none; box-shadow: none; text-align: left; padding: 6px 8px; gap: 12px; font-weight: 400; }
 .menu button small { color: var(--text-3); }
 .menu .mh { color: var(--text-3); padding: 6px 8px 2px; font-size: 11px; text-transform: uppercase; letter-spacing: .04em; }
 .menu hr { border: 0; border-top: 1px solid var(--line); margin: 4px 0; }
-.seg { display: inline-flex; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
-.seg button { border: 0; border-radius: 0; background: var(--bg-2); }
-.seg button + button { border-left: 1px solid var(--line); }
-.seg button.on { background: var(--text); color: var(--bg); }
 
 .banner { padding: 6px 12px; background: var(--bg-3); border-bottom: 1px solid var(--line); }
 .banner.error { color: var(--danger); }
@@ -64,7 +76,7 @@ label.inline { display: inline-flex; gap: 6px; align-items: center; color: var(-
 #tools { display: flex; justify-content: space-around; margin: 0 14px; padding: 4px 0 0; border: 0; position: relative; flex-wrap: nowrap; gap: 0; }
 #tools::after { content: ""; position: absolute; left: 4px; right: 4px; bottom: 0; height: 1px; background: var(--line); }
 #tools button { all: unset; position: relative; z-index: 1; display: grid; place-items: center; padding: 13px 10px 12px; color: var(--icon); cursor: pointer; border-radius: 8px 8px 0 0; transition: color .2s var(--ease); }
-#tools button svg { transition: transform .25s var(--ease); }
+#tools button svg { color: inherit; transition: transform .25s var(--ease); }
 #tools button:hover svg { transform: translateY(-1px); }
 #tools button:active svg { transform: scale(.88); transition-duration: .08s; }
 #tools .tools-ink { position: absolute; z-index: 2; left: 0; bottom: 0; width: 20px; height: 2px; border-radius: 2px; background: var(--text); pointer-events: none; transition: transform .35s var(--ease); }
@@ -105,7 +117,7 @@ details > summary { cursor: pointer; }
 .note { color: var(--text-2); font-size: 11.5px; margin: 6px 0; }
 .btns { display: flex; gap: 6px; flex-wrap: wrap; margin: 6px 0; }
 .swatches { display: flex; flex-wrap: wrap; gap: 4px; margin: 4px 0 8px; }
-.swatches button { padding: 2px 6px; font-size: 11px; display: inline-flex; gap: 4px; align-items: center; }
+.swatches button { min-height: 26px; padding: 0 9px; border-radius: 6px; font-size: 11.5px; gap: 4px; }
 .swatches i { display: inline-block; width: 10px; height: 10px; border-radius: 50%; border: 1px solid var(--line); }
 
 /* tiles */
@@ -125,7 +137,7 @@ details > summary { cursor: pointer; }
 .tile.on { outline: 2px solid var(--text); outline-offset: -1px; }
 .tile .desc { padding: 0 5px 4px; color: var(--text-3); font-size: 10.5px; }
 .parts { display: flex; flex-direction: column; gap: 3px; margin-top: 6px; }
-.parts label { display: grid; grid-template-columns: 18px 1fr 88px; gap: 4px; align-items: center; }
+.parts label { display: grid; grid-template-columns: 18px 1fr 108px; gap: 4px; align-items: center; }
 .parts label span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .parts label.effect span::after { content: " (effect)"; color: var(--text-3); }
 
@@ -148,7 +160,7 @@ details > summary { cursor: pointer; }
 #empty h1 { color: var(--text); margin: 0; font-size: 20px; }
 #recent { margin-top: 10px; display: flex; flex-direction: column; gap: 4px; align-items: stretch; min-width: 320px; }
 #recent .cap { color: var(--text-3); font-size: 11px; text-transform: uppercase; }
-#recent button { text-align: left; display: flex; flex-direction: column; }
+#recent button { text-align: left; display: flex; flex-direction: column; align-items: flex-start; height: auto; padding: 9px 14px; gap: 3px; }
 #recent button span { color: var(--text-3); font-size: 11px; }
 body:not(.empty) #empty { display: none; }
 #hint { position: absolute; top: 8px; left: 50%; transform: translateX(-50%); background: var(--bg-2); border: 1px solid var(--line); padding: 4px 10px; border-radius: 5px; }
@@ -201,7 +213,6 @@ body[data-mode=thumbnail] #timeline { display: none; }
 #mode button.locked { color: var(--text-3); }
 
 /* ------------------------------------------------------------ Yaqut controls: fields, search, dropdown, list, tooltip */
-button { transition: background-color .15s, color .15s; }
 input[type=text] { background: var(--field); border: 1px solid transparent; border-radius: 8px; padding: 6px 10px; transition: background-color .15s, border-color .15s; outline: 0; }
 input[type=text]:hover { background: var(--field-hover); }
 input[type=text]:focus { border-color: var(--accent); background: var(--field); }
@@ -249,3 +260,19 @@ select.native-select { display: none !important; }
 .tip-below::after { top: -7px; bottom: auto; rotate: 180deg; }
 .tip-label { color: color-mix(in srgb, #0485f7 38%, #ffffff); font-size: 12px; font-weight: 500; line-height: 16px; }
 .tip-text { color: #fff; white-space: pre-line; overflow-wrap: anywhere; font-size: 12.5px; font-weight: 500; line-height: 18px; }
+
+/* things built on <button> that are not buttons */
+.tile, .select-trigger { font-weight: 400; min-height: 0; }
+.tile { display: flex; justify-content: flex-start; align-items: stretch; white-space: normal; border-radius: 12px; line-height: 1.4; }
+.select-trigger { height: 34px; padding: 0 8px 0 10px; border-radius: 8px; }
+.find .select-trigger { height: 34px; }
+
+/* the thumbnail editor's buttons are Yaqut's too; its menus, segments and chips keep their own flat look */
+body .ht-btn { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; transition: background-color .15s, color .15s; height: 34px; padding: 0 12px; border: 1px solid transparent; border-radius: 8px; background: var(--bg-3); color: var(--text); font-weight: 500; }
+body .ht-btn:hover:not(:disabled) { background: var(--bg-4); }
+body .hthumb .ht-btn.main { background: var(--accent); color: #fff; }
+body .hthumb .ht-btn.main:hover:not(:disabled) { background: var(--accent-hover); }
+body .ht-btn.quiet { background: transparent; color: var(--text-2); }
+body .ht-btn.quiet:hover:not(:disabled) { background: var(--hover); color: var(--text); }
+body .ht-btn.wide { justify-content: flex-start; }
+

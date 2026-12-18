@@ -198,8 +198,8 @@ function fallbackVideoBar(m) {
     finally { S.exporting = false; ctx.busy(null); }
   };
   ui.buttons(bar, [
-    { label: 'Export video', onClick: () => run('renderVideo', 'Export video'), ref: (b) => { b.id = 'btn-export-video'; } },
-    { label: 'Send to After Effects', onClick: () => run('sendToAfterEffects', 'Send to After Effects'), ref: (b) => { b.id = 'btn-ae'; } },
+    { label: 'Export video', primary: true, icon: 'clapperboard', onClick: () => run('renderVideo', 'Export video'), ref: (b) => { b.id = 'btn-export-video'; } },
+    { label: 'Send to After Effects', icon: 'send', onClick: () => run('sendToAfterEffects', 'Send to After Effects'), ref: (b) => { b.id = 'btn-ae'; } },
   ]);
 }
 
@@ -213,7 +213,7 @@ function askTemplates() {
   if (!askVeil) {
     const msg = ui.el('p', { text: lockedText() });
     const err = ui.el('p', { class: 'err', hidden: true });
-    const pick = ui.el('button', { type: 'button', class: 'on', text: 'Choose folder…' });
+    const pick = ui.el('button', { type: 'button', class: 'primary', text: 'Choose folder…' });
     const cancel = ui.el('button', { type: 'button', text: 'Not now' });
     const sheet = ui.el('div', { class: 'wn-sheet', role: 'dialog', 'aria-label': 'After Effects templates folder' }, [
       ui.el('div', { class: 'wn-head' }, [ui.el('small', { text: 'Video' }), ui.el('b', { text: 'Set the After Effects source folder' })]),
@@ -452,7 +452,7 @@ export function buildPanel() {
   ui.select(r1, null, s.export, 'samples', [[128, 'Draft', 'Fast'], [512, 'High'], [1536, 'Best', 'Slow']], { onChange: () => { saveSettings(s); pushQuiet(); } });
   ui.toggle(bar, 'Trim empty space', s.export, 'trim', { onChange: () => { saveSettings(s); pushQuiet(); }, title: 'Crops the PNG tightly around the character' });
   ui.buttons(bar, [
-    { label: 'Export picture', onClick: () => ctx.exportPicture(), ref: (b) => { b.id = 'btn-export'; }, title: 'Renders the picture as a PNG (Ctrl E)' },
+    { label: 'Export picture', primary: true, icon: 'image-down', onClick: () => ctx.exportPicture(), ref: (b) => { b.id = 'btn-export'; }, title: 'Renders the picture as a PNG (Ctrl E)' },
     { label: 'Export poses to folder…', onClick: () => ctx.exportBatch(), ref: (b) => { b.id = 'btn-batch'; }, title: 'Renders every pose shown in the list (at its best frame) into a folder' },
     { label: 'Make thumbnail', onClick: () => setMode('thumbnail'), title: 'Put this pose and camera into the thumbnail template' },
   ]);
