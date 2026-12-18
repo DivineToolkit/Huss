@@ -5,6 +5,12 @@
 //!
 //! Commands: live_open, live_call, live_copy_launch, live_on_top, live_fit.
 //! Events: `live-state` (to every window), `live-toast` (to the live window).
+//!
+//! Reviewed against deadlocklive.js / main.js (wave 2). Changes from the draft: the running game is found with a
+//! ToolHelp snapshot and its command line read through CIM (as 1.2.7 did, no sysinfo crate); a second action while
+//! one runs is refused atomically; the console port can be pointed at a stand-in only in test mode
+//! (SKINSHOT_LIVE_PORT), so the tests never need 29090; the clipboard is written with clip.exe (no plugin); the
+//! panel window gets the main window's navigation guard; the hotkey and the socket are let go on exit.
 
 use regex::Regex;
 use serde::{Deserialize, Serialize};
@@ -478,22 +484,73 @@ struct Proc {
     args: String,
 }
 
-/// The running game's pid and command line; None when Deadlock is not running.
+/// The running game's pid and command line; None when Deadlock is not running. The command line is empty when it
+/// could not be read (then the launch options are not checked, as 1.2.7 off Windows).
 fn game_command_line() -> Option<Proc> {
-    use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
-    let mut sys = System::new().ok()?;
-    sys.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::nothing().with_cmd(UpdateKind::Always));
-    let mut found: Vec<_> = sys
-        .processes()
-        .iter()
-        .filter(|(_, p)| p.name().to_string_lossy().eq_ignore_ascii_case("deadlock.exe"))
-        .map(|(pid, p)| {
-            let args = p.cmd().iter().map(|a| a.to_string_lossy().into_owned()).collect::<Vec<_>>().join(" ");
-            (pid.as_u32() as u64, args)
-        })
-        .collect();
-    found.sort();
-    found.into_iter().next().map(|(pid, args)| Proc { pid: Some(pid), args })
+    let pid = deadlock_pid()?;
+    Some(Proc { pid: Some(pid as u64), args: command_line_of(pid).unwrap_or_default() })
+}
+
+#[cfg(windows)]
+fn deadlock_pid() -> Option<u32> {
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS};
+    let mut found = Vec::new();
+    unsafe {
+        let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0).ok()?;
+        let mut e = PROCESSENTRY32W { dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+        if Process32FirstW(snap, &mut e).is_ok() {
+            loop {
+                let len = e.szExeFile.iter().position(|&c| c == 0).unwrap_or(e.szExeFile.len());
+                if String::from_utf16_lossy(&e.szExeFile[..len]).eq_ignore_ascii_case("deadlock.exe") {
+                    found.push(e.th32ProcessID);
+                }
+                if Process32NextW(snap, &mut e).is_err() {
+                    break;
+                }
+            }
+        }
+        let _ = CloseHandle(snap);
+    }
+    found.into_iter().min()
+}
+#[cfg(not(windows))]
+fn deadlock_pid() -> Option<u32> {
+    None
+}
+
+/// Another process's command line through CIM (deadlocklive.js gameCommandLine), hidden, at most 8 s.
+fn command_line_of(pid: u32) -> Option<String> {
+    let mut cmd = std::process::Command::new("powershell.exe");
+    cmd.args([
+        "-NoProfile",
+        "-NonInteractive",
+        "-Command",
+        &format!("(Get-CimInstance Win32_Process -Filter \"ProcessId={pid}\").CommandLine"),
+    ]);
+    cmd.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null());
+    crate::procs::hidden(&mut cmd);
+    let mut child = cmd.spawn().ok()?;
+    let mut out = child.stdout.take()?;
+    let reader = std::thread::spawn(move || {
+        let mut s = String::new();
+        let _ = out.read_to_string(&mut s);
+        s
+    });
+    crate::procs::wait_timeout(&mut child, Duration::from_secs(8))?;
+    let s = reader.join().ok()?;
+    let s = s.trim();
+    (!s.is_empty()).then(|| s.to_string())
+}
+
+/// The console port: 29090, or in test mode SKINSHOT_LIVE_PORT (a stand-in console).
+fn live_port() -> u16 {
+    if crate::paths::test_mode() {
+        if let Some(p) = std::env::var("SKINSHOT_LIVE_PORT").ok().and_then(|v| v.parse().ok()) {
+            return p;
+        }
+    }
+    PORT
 }
 
 /* ---------- the controller ---------- */
@@ -507,6 +564,9 @@ struct Inner {
 
 pub struct Live {
     con: Console,
+    /// 29090; a stand-in console's port in test mode (SKINSHOT_LIVE_PORT).
+    port: u16,
+    check_game: bool,
     inner: Mutex<Inner>,
     busy: AtomicBool,
     logs: Arc<Mutex<VecDeque<String>>>,
@@ -548,6 +608,13 @@ impl Live {
     /// store: a JSON file for the camera numbers and the values read on connect (so "Restore" works across restarts
     /// while the same game is running).
     pub fn new(store: PathBuf, on_state: Box<dyn Fn(Value) + Send + Sync>) -> Arc<Live> {
+        // (automated checks talk to a stand-in console, with no game process to look at)
+        let nocheck = crate::paths::test_mode() && std::env::var("SKINSHOT_LIVE_NOCHECK").is_ok_and(|v| !v.is_empty());
+        Self::build(store, live_port(), !nocheck, on_state)
+    }
+
+    /// The same, talking to the console at 127.0.0.1:`port`; `check_game`: look for deadlock.exe and its options first.
+    fn build(store: PathBuf, port: u16, check_game: bool, on_state: Box<dyn Fn(Value) + Send + Sync>) -> Arc<Live> {
         let saved: Saved = std::fs::read_to_string(&store).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
         let cam = saved.camera.and_then(|c| serde_json::from_value(c).ok()).unwrap_or_default();
         let logs = Arc::new(Mutex::new(VecDeque::new()));
@@ -565,6 +632,8 @@ impl Live {
                     }),
                 ),
                 inner: Mutex::new(Inner { cam, original: saved.original, pid: None, game: Game::default() }),
+                port,
+                check_game,
                 busy: AtomicBool::new(false),
                 logs,
                 store,
@@ -613,7 +682,7 @@ impl Live {
             "game": i.game,
             "canRestore": can_restore,
             "launch": LAUNCH,
-            "port": PORT,
+            "port": self.port,
         })
     }
 
@@ -622,13 +691,12 @@ impl Live {
     }
 
     fn run(&self, f: impl FnOnce() -> Result<(), String>, message: &str) -> Value {
-        if self.busy.load(Ordering::SeqCst) {
-            return fail("Still working on the last action.");
-        }
         if !self.con.connected() {
             return json!({ "ok": false, "message": "Connect to Deadlock first.", "needsConnect": true });
         }
-        self.busy.store(true, Ordering::SeqCst);
+        if self.busy.swap(true, Ordering::SeqCst) {
+            return fail("Still working on the last action.");
+        }
         self.emit();
         let r = f();
         let out = match r {
@@ -669,10 +737,7 @@ impl Live {
     }
 
     fn connect_now(&self) -> Result<Value, String> {
-        // (automated checks talk to a stand-in console, with no game process to look at)
-        let nocheck = std::env::var("SKINSHOT_TEST").as_deref() == Ok("1")
-            && std::env::var("SKINSHOT_LIVE_NOCHECK").is_ok_and(|v| !v.is_empty());
-        let proc = if nocheck { Some(Proc { pid: Some(1), args: String::new() }) } else { game_command_line() };
+        let proc = if self.check_game { game_command_line() } else { Some(Proc { pid: Some(1), args: String::new() }) };
         let Some(proc) = proc else {
             return Ok(fail("Deadlock is not running. Start it with the launch options, enter Hero Sandbox, then connect."));
         };
@@ -686,7 +751,7 @@ impl Live {
                 }));
             }
         }
-        self.con.connect(PORT)?;
+        self.con.connect(self.port)?;
         let now = self.con.read_many(&[
             "citadel_hud_visible",
             "citadel_unit_status_enabled",
@@ -958,10 +1023,10 @@ use tauri::{AppHandle, Emitter, Manager};
 
 const SHOW_HUD_KEY: &str = "Control+Alt+H";
 
-/// %APPDATA%\SkinShot Studio\deadlock-live.json (1.2.7's file, so the saved camera and original values carry over).
+/// %APPDATA%\SkinShot Studio\deadlock-live.json (1.2.7's file, so the saved camera and original values carry over;
+/// the scratch profile in test mode).
 fn store_path() -> PathBuf {
-    let base = std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
-    base.join("SkinShot Studio").join("deadlock-live.json")
+    crate::paths::roaming().join("deadlock-live.json")
 }
 
 /// Creates the controller and puts it in the app state. Call from `setup`.
@@ -1007,7 +1072,6 @@ fn shortcut_follow(app: &AppHandle, connected: bool) {
 }
 
 /// Closes the console and frees the hotkey (app exit).
-#[allow(dead_code)]
 pub fn shutdown(app: &AppHandle) {
     use tauri_plugin_global_shortcut::GlobalShortcutExt;
     let _ = app.global_shortcut().unregister_all();
@@ -1026,14 +1090,25 @@ pub async fn live_open(app: AppHandle) -> Result<bool, String> {
         let _ = w.set_focus();
         return Ok(true);
     }
-    tauri::WebviewWindowBuilder::new(&app, "live", tauri::WebviewUrl::App("live.html".into()))
+    let w = tauri::WebviewWindowBuilder::new(&app, "live", tauri::WebviewUrl::App("live.html".into()))
         .title("Deadlock live")
         .inner_size(360.0, 520.0)
         .min_inner_size(320.0, 360.0)
         .always_on_top(true)
-        .background_color(tauri::webview::Color(0x17, 0x17, 0x1a, 0xff))
+        .background_color(tauri::webview::Color(0x0f, 0x0e, 0x14, 0xff))
+        // like the studio: only the panel itself is shown here, links open in the browser
+        .on_navigation(|url| {
+            if crate::shell::is_app_url(url) {
+                return true;
+            }
+            if matches!(url.scheme(), "http" | "https") {
+                let _ = tauri_plugin_opener::open_url(url.as_str(), None::<&str>);
+            }
+            false
+        })
         .build()
         .map_err(|e| e.to_string())?;
+    let _ = w.set_focus();
     Ok(true)
 }
 
@@ -1046,11 +1121,21 @@ pub async fn live_call(name: String, args: Option<Vec<Value>>, live: tauri::Stat
     tauri::async_runtime::spawn_blocking(move || live.call(&name, &args)).await.map_err(|e| e.to_string())
 }
 
+/// Puts the launch options on the clipboard (clip.exe: the text is plain ASCII).
 #[tauri::command]
-pub fn live_copy_launch(app: AppHandle) -> bool {
-    use tauri_plugin_clipboard_manager::ClipboardExt;
-    let _ = app.clipboard().write_text(LAUNCH);
-    true
+pub async fn live_copy_launch() -> bool {
+    tauri::async_runtime::spawn_blocking(|| {
+        let mut cmd = std::process::Command::new("cmd.exe");
+        cmd.args(["/d", "/c", "clip"]).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+        crate::procs::hidden(&mut cmd);
+        let Ok(mut child) = cmd.spawn() else { return false };
+        if let Some(mut i) = child.stdin.take() {
+            let _ = i.write_all(LAUNCH.as_bytes());
+        }
+        crate::procs::wait_timeout(&mut child, Duration::from_secs(5)).is_some_and(|s| s.success())
+    })
+    .await
+    .unwrap_or(false)
 }
 
 #[tauri::command]
@@ -1196,17 +1281,11 @@ mod tests {
 
     #[test]
     fn live_actions_with_stand_in_game() {
-        // SAFETY: only this test touches these variables.
-        unsafe {
-            std::env::set_var("SKINSHOT_TEST", "1");
-            std::env::set_var("SKINSHOT_LIVE_NOCHECK", "1");
-        }
         let store = std::env::temp_dir().join(format!("huss-live-test-{}.json", std::process::id()));
         let _ = std::fs::remove_file(&store);
-        let live = Live::new(store.clone(), Box::new(|_| {}));
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let live = Live::build(store.clone(), l.local_addr().unwrap().port(), false, Box::new(|_| {}));
         assert_eq!(live.call("hideHud", &[])["needsConnect"], json!(true));
-        // connect needs the real port; point the console at a stand-in on 29090 only if it is free
-        let Ok(l) = TcpListener::bind("127.0.0.1:29090") else { return };
         fake_game_on(l);
         let r = live.call("connect", &[]);
         assert_eq!(r["ok"], json!(true), "{r}");
@@ -1249,5 +1328,174 @@ mod tests {
                 }
             }
         });
+    }
+
+    /// A stand-in console with knobs: `deadlock` (knows citadel_hud_visible), `answer` (echoes the end marker),
+    /// `drop_after` (closes after that many lines). Records the longest line it was sent.
+    struct StandIn {
+        deadlock: bool,
+        answer: bool,
+        drop_after: Option<usize>,
+        longest: Arc<std::sync::atomic::AtomicUsize>,
+        vars: Arc<Mutex<std::collections::HashMap<String, String>>>,
+    }
+    fn stand_in(l: TcpListener, cfg: StandIn) {
+        std::thread::spawn(move || {
+            for conn in l.incoming() {
+                let Ok(s) = conn else { return };
+                let mut w = s.try_clone().unwrap();
+                let mut n = 0;
+                for line in BufReader::new(s).lines() {
+                    let Ok(line) = line else { break };
+                    cfg.longest.fetch_max(line.len(), Ordering::SeqCst);
+                    n += 1;
+                    if cfg.drop_after.is_some_and(|d| n > d) {
+                        let _ = w.shutdown(Shutdown::Both);
+                        break;
+                    }
+                    // the real console cuts a line at 255 characters
+                    let line: String = line.chars().take(255).collect();
+                    for cmd in line.split("; ") {
+                        let mut it = cmd.split_whitespace();
+                        let (Some(a), b) = (it.next(), it.next()) else { continue };
+                        let mut vars = cfg.vars.lock().unwrap();
+                        let reply = if a == "echo" {
+                            if !cfg.answer && b.is_some_and(|m| m.starts_with("SS_END_")) { String::new() } else { format!("{}\n", b.unwrap_or("")) }
+                        } else if a == "citadel_hud_visible" && !cfg.deadlock {
+                            "Unknown command: citadel_hud_visible\n".into()
+                        } else if let Some(v) = b {
+                            vars.insert(a.into(), v.into());
+                            String::new()
+                        } else {
+                            format!("{a} = {}\n", vars.get(a).cloned().unwrap_or("0".into()))
+                        };
+                        let _ = w.write_all(reply.as_bytes());
+                    }
+                }
+            }
+        });
+    }
+    fn cfg() -> StandIn {
+        let vars = Arc::new(Mutex::new(std::collections::HashMap::new()));
+        vars.lock().unwrap().insert("citadel_hud_visible".to_string(), "1".to_string());
+        StandIn { deadlock: true, answer: true, drop_after: None, longest: Arc::new(Default::default()), vars }
+    }
+    fn temp_store(tag: &str) -> PathBuf {
+        let p = std::env::temp_dir().join(format!("huss-live-{tag}-{}.json", std::process::id()));
+        let _ = std::fs::remove_file(&p);
+        p
+    }
+
+    #[test]
+    fn lines_stay_under_the_console_limit() {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        let c = cfg();
+        let longest = c.longest.clone();
+        let vars = c.vars.clone();
+        stand_in(l, c);
+        let store = temp_store("limit");
+        let live = Live::build(store.clone(), port, false, Box::new(|_| {}));
+        assert_eq!(live.call("connect", &[])["ok"], json!(true));
+        let r = live.call("applyCamera", &[json!({ "distance": 255, "fov": 105, "height": 120, "shoulder": -40 }), json!(true)]);
+        assert_eq!(r["ok"], json!(true), "{r}");
+        assert!(longest.load(Ordering::SeqCst) <= 200, "a line of {} characters", longest.load(Ordering::SeqCst));
+        // every value arrived (none cut off past 255 characters)
+        let v = vars.lock().unwrap();
+        assert_eq!(v["citadel_camera_override_x_offset"], "-255");
+        assert_eq!(v["citadel_camera_override_pivot_z_offset"], "120");
+        assert_eq!(v["citadel_camera_override_fov"], "105");
+        assert_eq!(v["citadel_camera_inspect_mode"], "1");
+        assert_eq!(live.state()["game"]["view"], json!("custom"));
+        live.close();
+        let _ = std::fs::remove_file(&store);
+    }
+
+    #[test]
+    fn not_deadlock_is_refused() {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        stand_in(l, StandIn { deadlock: false, ..cfg() });
+        let store = temp_store("notdl");
+        let live = Live::build(store.clone(), port, false, Box::new(|_| {}));
+        let r = live.call("connect", &[]);
+        assert_eq!(r["ok"], json!(false));
+        assert!(r["message"].as_str().unwrap().contains("not as Deadlock") || r["message"].as_str().unwrap().contains("refused"), "{r}");
+        assert_eq!(live.state()["connected"], json!(false));
+        assert!(!store.exists(), "nothing saved from a console that is not the game");
+    }
+
+    #[test]
+    fn nothing_listening() {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        drop(l);
+        let live = Live::build(temp_store("none"), port, false, Box::new(|_| {}));
+        let r = live.call("connect", &[]);
+        assert_eq!(r["ok"], json!(false));
+        assert!(r["message"].as_str().unwrap().starts_with("No console connection at 127.0.0.1:"), "{r}");
+        assert_eq!(live.call("showHud", &[])["needsConnect"], json!(true));
+    }
+
+    #[test]
+    fn silent_game_times_out_and_disconnects() {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        stand_in(l, StandIn { answer: false, ..cfg() });
+        let con = Console::new(Box::new(|_| {}), Box::new(|| {}));
+        con.connect(port).unwrap();
+        let t = Instant::now();
+        let e = con.execute("citadel_hud_visible").unwrap_err();
+        assert_eq!(e, "The game did not answer. Connect again.");
+        assert!(t.elapsed() >= Duration::from_millis(3400) && t.elapsed() < Duration::from_secs(6));
+        assert!(!con.connected());
+    }
+
+    #[test]
+    fn game_closing_is_reported() {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        // connect reads 5 values, then the 14 + 6 + 1 originals: 3 lines each; the next action is cut off
+        stand_in(l, StandIn { drop_after: Some(3 * 26), ..cfg() });
+        let states = Arc::new(Mutex::new(Vec::<Value>::new()));
+        let s2 = states.clone();
+        let store = temp_store("drop");
+        let live = Live::build(store.clone(), port, false, Box::new(move |v| s2.lock().unwrap().push(v)));
+        assert_eq!(live.call("connect", &[])["ok"], json!(true));
+        let r = live.call("hideHud", &[]);
+        assert_eq!(r["ok"], json!(false), "{r}");
+        std::thread::sleep(Duration::from_millis(200));
+        assert_eq!(live.state()["connected"], json!(false));
+        assert_eq!(live.state()["canRestore"], json!(false));
+        assert_eq!(states.lock().unwrap().last().unwrap()["connected"], json!(false));
+        assert!(live.call("log", &[])["log"].as_str().unwrap().contains("error:"));
+        let _ = std::fs::remove_file(&store);
+    }
+
+    #[test]
+    fn originals_survive_a_restart_of_huss() {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        let c = cfg();
+        let vars = c.vars.clone();
+        vars.lock().unwrap().insert("citadel_camera_override_fov".into(), "77".into());
+        stand_in(l, c);
+        let store = temp_store("restart");
+        {
+            let live = Live::build(store.clone(), port, false, Box::new(|_| {}));
+            assert_eq!(live.call("connect", &[])["ok"], json!(true));
+            assert_eq!(live.call("preset", &[json!("far")])["ok"], json!(true));
+            live.close();
+        }
+        assert_eq!(vars.lock().unwrap()["citadel_camera_override_fov"], "90");
+        // Huss starts again while the same game runs: the values from the first connect are kept, Restore uses them
+        let live = Live::build(store.clone(), port, false, Box::new(|_| {}));
+        assert_eq!(live.call("connect", &[])["ok"], json!(true));
+        assert_eq!(live.state()["canRestore"], json!(true));
+        assert_eq!(live.state()["camera"]["distance"], json!(170.0));
+        assert_eq!(live.call("restore", &[])["ok"], json!(true));
+        assert_eq!(vars.lock().unwrap()["citadel_camera_override_fov"], "77");
+        live.close();
+        let _ = std::fs::remove_file(&store);
     }
 }
