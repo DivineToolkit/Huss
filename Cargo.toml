@@ -8,6 +8,12 @@ edition = "2024"
 license = "MIT"
 authors = ["oldeeey"]
 
+# Smaller build folders: line tables only for our crates, no debug info for dependencies.
+[profile.dev]
+debug = "line-tables-only"
+[profile.dev.package."*"]
+debug = false
+
 [profile.release]
 lto = "thin"
 codegen-units = 1
