@@ -52,14 +52,20 @@ Rules: no League/Deadlock types outside their adapter crate. The renderer and ev
 |---|---|---|
 | M0 ✅ | Scaffold: workspace, Tauri window, WASM engine boots WebGPU in the webview, IPC round trip, drag-drop path | an empty viewport renders and a dropped file path reaches Rust |
 | M1 ✅ | League open: WAD/modpkg/zip/folder, bin skin info, skn, skl, tex/dds; character in bind pose, orbit camera, painted material | a `.fantome` shows its champion with textures |
-| M2 | League animation: anm (compressed, v5, v4, legacy), clip list, timeline, best frame, pose ranking, adjust + joint gizmo | animations match the Electron app frame for frame |
-| M3 | Picture: accumulation renderer (AA, DOF, soft shadows, sky AO), lights, post chain + all tone curves, presets tables, autoexposure, PNG export with trim, settings store + per-skin settings, undo | a PNG with the same settings looks the same as 1.2.7's |
-| M4 | Deadlock heroes: s2v download/run (pinned 21.2), VPK, KV3 parse of the DATA block (replaces text scraping), glb hero, constraints, sway, PBR + room env | Deadlock `.vpk` skins open, pose and export |
-| M5 | Video + League maps: game install, mapgeo, map materials, sky/moods/fog/studio, lens-blurred background, scene light probe, ground probe, shots, motion blur, ffmpeg encoder with resume | an mp4/mov renders and resumes after a cancel |
-| M6 | Deadlock maps: lightmaps, probes, reflections, layered surfaces, particles, pickups | Sandbox/Tutorial scenes match 1.2.7 |
-| M7 | Thumbnail: template model.json, compositor (blend modes, adjustments, LUTs, masks), text with layer effects (font raster), editor interactions, save to Footages | thumbnails match the PSD look |
-| M8 | After Effects + live + shipping: AE checks/send/runner/poll, Deadlock live window + Ctrl+Alt+H, single instance, crash recovery, updater (`latest.json`), NSIS, release script, settings migration | 2.0.0 installer replaces the Electron build via auto-update |
-| M9 | Rust PSD reader (layers, masks, text, effects, adjustments) and native `vmdl_c` decode to drop s2v | no .NET sidecar, PSD read directly |
+| M2 ✅ | League animation: anm (compressed, v5, v4, legacy), clip list, timeline, best frame, pose ranking, adjust + joint gizmo | animations match the Electron app frame for frame |
+| M3 ✅ | Picture: accumulation renderer (AA, DOF, soft shadows, sky AO), lights, post chain + all tone curves, presets tables, autoexposure, PNG export with trim, settings store + per-skin settings, undo | a PNG with the same settings looks the same as 1.2.7's |
+| M4 ✅ | Deadlock heroes: s2v download/run (pinned 21.2), VPK, KV3 parse of the DATA block (replaces text scraping), glb hero, constraints, sway, PBR + room env | Deadlock `.vpk` skins open, pose and export |
+| M5 ✅ | Video + League maps: game install, mapgeo, map materials, sky/moods/fog/studio, lens-blurred background, scene light probe, ground probe, shots, motion blur, ffmpeg encoder with resume | an mp4/mov renders and resumes after a cancel |
+| M6 🟡 | Deadlock maps: lightmaps, probes, reflections, layered surfaces, particles, pickups | Sandbox/Tutorial scenes match 1.2.7 |
+| M7 ✅ | Thumbnail: template model.json, compositor (blend modes, adjustments, LUTs, masks), text with layer effects (font raster), editor interactions, save to Footages | thumbnails match the PSD look |
+| M8 🟡 | After Effects + live + shipping: AE checks/send/runner/poll, Deadlock live window + Ctrl+Alt+H, single instance, crash recovery, updater (`latest.json`), NSIS, release script, settings migration | 2.0.0 installer replaces the Electron build via auto-update |
+| M9 ✅ | Rust PSD reader (layers, masks, text, effects, adjustments) and native `vmdl_c` decode to drop s2v | no .NET sidecar, PSD read directly |
+
+Status 2026-12-18: all milestones built and merged on `tauri`. Open items:
+- M6: particles and pickups not ported; map surfaces have no normal maps; only the first Valve surface layer is drawn; the converted Deadlock map scene is not cached (about 50 s in a debug build).
+- M8: no updater signing key yet (updates switched off until one exists); 1.2.7 settings are not migrated; the 1.x to 2.x update has never been tested; a real After Effects handoff has never been run (tests stop before After Effects starts).
+- M9: s2v remains only as a fallback for models with external meshes, borrowed animation groups or cloth roots.
+- Untested by a person: real drag-and-drop, the Ctrl+Alt+H hotkey in game, a 1080p video export speed in the app.
 
 M9 is the last "everything in Rust" step. Until then s2v (the .NET Source 2 decoder) stays an external tool, as it is today, and thumbnails use the bundled model.json when no PSD reader is available.
 
