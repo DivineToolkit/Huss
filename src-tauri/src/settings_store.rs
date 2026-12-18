@@ -8,7 +8,7 @@
 //!   ae.<root>              the Send to After Effects form;  ae.credit  the last credit line
 //!   lastFolder, theme, lastSeenVersion
 //! Writes are debounced (400 ms, like settings.js) and atomic (temp file + rename); everything pending is written
-//! when the app quits. 1.2.7's localStorage lives in Electron's leveldb and is not migrated.
+//! when the app quits. 1.2.7's localStorage (Electron's leveldb) is imported once on the first start (migrate.rs).
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
