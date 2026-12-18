@@ -11,6 +11,7 @@ mod gpu;
 pub mod jobs;
 pub mod light;
 pub mod moods;
+pub mod particles;
 
 use self::baked::{Frames, GpuBaked, LIVE_LIGHT_SCALE};
 use self::gpu::{GpuScene, PipeKey, Prog, Shared, VIEW_STRIDE, ViewU, WorldU};
