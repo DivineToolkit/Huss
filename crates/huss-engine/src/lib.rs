@@ -1,6 +1,7 @@
 //! Huss renderer: runs in the window as WebAssembly (WebGPU); the same crate builds natively.
 
 pub mod camera;
+pub mod pose;
 mod gpu;
 pub mod viewport;
 
