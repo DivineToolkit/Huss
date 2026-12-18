@@ -1,0 +1,113 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Deadlock live</title>
+  <!-- Deadlock live (1.2.7 public/live.html): the running game's HUD and camera while you record it yourself.
+       The backend is src-tauri/src/live.rs. live.html?demo (or ?demo=on) in a browser: a stand-in game. -->
+  <style>
+    :root { color-scheme: dark; --bg: #0f0e14; --panel: #15131c; --raised: #1d1a27; --hover: #252131; --line: #24202f;
+      --text: #e6e3ee; --text-2: #a9a4b6; --text-3: #6f6a7e; --accent: #8b7cf6; --ok: #4fd18b; --danger: #ef5f5f; }
+    * { box-sizing: border-box; }
+    html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text); font: 13px/1.4 "Segoe UI", system-ui, sans-serif; }
+    body { display: flex; flex-direction: column; user-select: none; overflow: hidden; }
+    [hidden] { display: none !important; }
+    .hi { width: 16px; height: 16px; flex: none; display: block; }
+    .bar { height: 48px; flex: none; display: flex; align-items: center; gap: 8px; padding: 0 10px 0 14px; border-bottom: 1px solid var(--line); background: var(--panel); }
+    .bar h1 { margin: 0; font-size: 14px; font-weight: 600; }
+    .state { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--text-3); margin-right: auto; }
+    .led { width: 7px; height: 7px; border-radius: 50%; background: var(--text-3); transition: background-color .2s, box-shadow .2s; }
+    body.on .led { background: var(--ok); box-shadow: 0 0 0 3px rgba(79, 209, 139, .18); }
+    body.on .state { color: var(--text-2); }
+    body.busy .led { background: var(--accent); }
+    main { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; scrollbar-width: none; }
+    main::-webkit-scrollbar { display: none; }
+    .sec { padding: 12px 14px 14px; border-bottom: 1px solid var(--line); display: flex; flex-direction: column; gap: 8px; }
+    .sec-h { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+    .sec-h h3 { margin: 0; font-size: 11px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--text-3); }
+    .hint { font-size: 12px; color: var(--text-3); }
+    .warn { color: var(--danger); }
+    kbd { font: 11px/1 "Segoe UI", system-ui, sans-serif; color: var(--text-2); background: var(--raised); border-radius: 4px; padding: 3px 5px; }
+    .prop { min-height: 32px; display: grid; grid-template-columns: 92px minmax(0, 1fr); align-items: center; gap: 8px; }
+    .prop > span { color: var(--text-2); }
+    .btn { height: 32px; display: inline-flex; align-items: center; justify-content: center; gap: 6px; padding: 0 12px; border: 0; border-radius: 8px;
+      background: var(--raised); color: var(--text); font: 500 13px/1 "Segoe UI", system-ui, sans-serif; cursor: pointer; transition: background-color .12s; }
+    .btn:hover { background: var(--hover); }
+    .btn:disabled { opacity: .45; cursor: default; }
+    .btn.main { background: var(--accent); color: #fff; }
+    .btn.main:hover { background: #9a8df8; }
+    .btn.quiet { background: transparent; color: var(--text-2); }
+    .btn.quiet:hover { background: var(--raised); color: var(--text); }
+    .ib { width: 32px; height: 32px; padding: 0; display: inline-grid; place-items: center; border: 0; border-radius: 8px; background: transparent; color: var(--text-2); cursor: pointer; }
+    .ib:hover { background: var(--raised); color: var(--text); }
+    .ib.on { color: var(--text); background: var(--raised); }
+    .seg { display: flex; padding: 2px; gap: 2px; border-radius: 8px; background: var(--raised); }
+    .seg button { flex: 1; min-width: 0; height: 28px; border: 0; border-radius: 6px; background: transparent; color: var(--text-2); font: 500 12px/1 "Segoe UI", system-ui, sans-serif; cursor: pointer; white-space: nowrap; }
+    .seg button:hover { color: var(--text); }
+    .seg button.on { background: #2f2945; color: var(--text); }
+    .grid2 { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 8px; }
+    .num { height: 32px; display: flex; align-items: center; border-radius: 8px; background: var(--raised); border: 1px solid transparent; overflow: hidden; }
+    .num.focus { border-color: #4a3f7a; }
+    .num .grab { width: 26px; align-self: stretch; display: grid; place-items: center; font-size: 11px; font-weight: 600; color: var(--text-3); cursor: ew-resize; }
+    .num .grab:hover { color: var(--text); background: var(--hover); }
+    .num input { flex: 1; width: 0; min-width: 0; height: 100%; border: 0; background: transparent; color: var(--text); font: 13px "Segoe UI", system-ui, sans-serif; outline: none; padding: 0 8px 0 2px; user-select: text; }
+    .setup .launch { height: 34px; display: flex; align-items: center; gap: 4px; padding-left: 10px; border-radius: 8px; background: var(--raised); }
+    .setup code { flex: 1; min-width: 0; font: 12px ui-monospace, Consolas, monospace; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; user-select: text; }
+    body.on .setup { display: none; }
+    body:not(.on) .needs { opacity: .4; pointer-events: none; }
+    body.busy .needs { pointer-events: none; }
+    .foot { display: flex; align-items: center; gap: 4px; margin: -4px -6px; }
+    pre.log { margin: 0; max-height: 140px; overflow: auto; font: 11px/1.45 ui-monospace, Consolas, monospace; color: var(--text-3); white-space: pre-wrap; user-select: text; }
+    .toasts { position: fixed; left: 10px; right: 10px; bottom: 10px; display: flex; flex-direction: column; gap: 6px; pointer-events: none; }
+    .toast { padding: 8px 12px; border-radius: 10px; background: #221e2e; box-shadow: 0 8px 24px rgba(0,0,0,.5); font-size: 12px; animation: in .18s ease-out; }
+    .toast.error { background: #3a1d24; color: #ffd6d6; }
+    @keyframes in { from { opacity: 0; transform: translateY(6px); } }
+  </style>
+</head>
+<body>
+  <header class="bar">
+    <h1>Deadlock</h1>
+    <span class="state"><i class="led"></i><span id="status">Not connected</span></span>
+    <button class="ib on" id="pin" type="button" title="Keep this panel above the game" aria-label="Keep above the game"></button>
+    <button class="btn main" id="connect" type="button">Connect</button>
+    <button class="btn quiet" id="disconnect" type="button" hidden>Disconnect</button>
+  </header>
+
+  <main>
+    <section class="sec setup">
+      <div class="sec-h"><h3>Launch options</h3><span class="hint">Steam › Deadlock › Properties</span></div>
+      <div class="launch"><code id="launch">-dev -insecure -console -condebug -netconport 29090</code><button class="ib" id="copy" type="button" title="Copy" aria-label="Copy"></button></div>
+      <span class="hint">Restart Deadlock with these, open Hero Sandbox, then Connect. Remove <kbd>-insecure</kbd> before normal matches.</span>
+      <span class="hint warn" id="missing" hidden></span>
+    </section>
+
+    <section class="sec needs">
+      <div class="sec-h"><h3>Screen</h3><span class="hint"><kbd>Ctrl Alt H</kbd> shows all</span></div>
+      <div class="prop"><span>HUD</span><div class="seg" id="hud"></div></div>
+      <div class="prop"><span>Health bars</span><div class="seg" id="bars"></div></div>
+      <div class="prop"><span>Testing Tools</span><div class="seg" id="testing"></div></div>
+      <div class="prop"><span>Dummies</span><button class="btn" id="bots" type="button">Remove all</button></div>
+    </section>
+
+    <section class="sec needs">
+      <div class="sec-h"><h3>Camera</h3></div>
+      <div class="prop"><span>View</span><div class="seg" id="view"></div></div>
+      <div class="prop"><span>Mouse</span><div class="seg" id="mouse"></div></div>
+      <div class="prop"><span>Position</span><div class="grid2" id="pos"></div></div>
+      <div class="prop"><span></span><div class="grid2" id="pos2"></div></div>
+      <div class="prop"><span>Aiming</span><div class="grid2" id="aim"></div></div>
+    </section>
+
+    <section class="sec needs">
+      <div class="foot">
+        <button class="btn quiet" id="restore" type="button" title="Camera and HUD as they were when you connected">Restore</button>
+        <span style="flex:1"></span>
+        <button class="ib" id="log-btn" type="button" title="Console log" aria-label="Console log"></button>
+      </div>
+      <pre class="log" id="log" hidden></pre>
+    </section>
+  </main>
+  <div class="toasts" id="toasts"></div>
+  <script type="module" src="live.js"></script>
+</body>
+</html>

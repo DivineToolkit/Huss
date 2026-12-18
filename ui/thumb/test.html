@@ -1,0 +1,59 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Huss · thumbnail editor</title>
+  <!-- Stand-alone page for the thumbnail editor (ui/thumb/editor.js): opens a skin (?open=<path>, else the
+       startup skin / HUSS_OPEN), frames it like Picture mode's "Thumbnail" framing and mounts the editor.
+       ?champion=Ezreal&skin=Gojo set the first titles. window.__thumb is the editor (for automated checks). -->
+  <style>
+    :root { color-scheme: dark; }
+    html, body { margin: 0; height: 100%; background: #0b0912; color: #d9d6e0; font: 13px/1.4 "Segoe UI", system-ui, sans-serif; }
+    body { display: grid; grid-template-rows: 52px 1fr; }
+    header { display: flex; align-items: center; gap: 12px; padding: 0 12px; border-bottom: 1px solid #262232; background: #12101a; }
+    header h1 { margin: 0; font-size: 14px; font-weight: 600; }
+    header span { color: #8a8794; }
+    #view3d { width: 80px; height: 45px; border-radius: 4px; background: #000; margin-left: auto; }
+    #host { min-height: 0; }
+  </style>
+</head>
+<body>
+  <header><h1>Thumbnail</h1><span id="what">Starting…</span><canvas id="view3d" title="The 3D view the character is rendered from"></canvas></header>
+  <div id="host"></div>
+  <script type="module">
+    import init, { Engine } from '../pkg/huss_engine.js';
+    import { openThumbnailEditor } from './editor.js';
+    const invoke = (c, a, o) => window.__TAURI__.core.invoke(c, a, o);
+    const q = new URLSearchParams(location.search);
+    const say = (t) => { document.getElementById('what').textContent = t; };
+    window.__log = [];
+    try {
+      await init();
+      const canvas = document.getElementById('view3d');
+      canvas.width = 160; canvas.height = 90;
+      const engine = await Engine.create(canvas);
+      const path = q.get('open') || await invoke('startup_open');
+      if (!path) throw new Error('No skin: pass ?open=<path> or set HUSS_OPEN.');
+      say('Opening ' + path.split(/[\\/]/).pop());
+      const opened = await invoke('open_skin', { path });
+      const bytes = await invoke('load_model', { id: opened.models[0].id });
+      engine.setModel(new Uint8Array(bytes));
+      engine.frameShot('Thumbnail', false);
+      await engine.autoExposure();
+      engine.render(false, false);
+      const label = opened.models[0].label || '';
+      const champion = q.get('champion') || (opened.game === 'league' ? label.split(/[\s(]/)[0] : label);
+      const skin = q.get('skin') || path.split(/[\\/]/).pop().replace(/\.[^.]+$/, '').split(/[-_ ]/)[0];
+      say(`${opened.name} · ${opened.game}`);
+      window.__thumb = await openThumbnailEditor(document.getElementById('host'), {
+        engine, invoke, game: opened.game, root: opened.root, champion, skin, samples: Number(q.get('samples')) || undefined,
+      });
+      await window.__thumb.ready;
+      window.__ready = true;
+    } catch (e) {
+      say('Failed: ' + (e?.message || e));
+      window.__log.push(String(e?.stack || e));
+    }
+  </script>
+</body>
+</html>
