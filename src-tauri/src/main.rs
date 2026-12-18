@@ -1,6 +1,16 @@
 // No console window in release builds.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod aftereffects;
+mod encoder;
+mod export;
+mod paths;
+mod procs;
+mod settings_store;
+mod shell;
+mod updater;
+mod winproc;
+
 use huss_core::adapter::{self, GameAdapter};
 use serde::Serialize;
 use std::path::PathBuf;
@@ -136,6 +146,22 @@ fn main() {
         }))
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .manage(settings_store::Store::open(paths::settings_dir()))
+        .manage::<encoder::EncoderState>(encoder::Encoder::new(paths::resume_root()))
+        .manage(export::Session::default())
+        .manage(aftereffects::AeSession::default())
+        .manage(updater::Updates::default())
+        .setup(|app| {
+            // ae\Deadlock Loader.jsx ships as a resource next to the exe
+            if let Ok(p) = app.path().resolve("ae/Deadlock Loader.jsx", tauri::path::BaseDirectory::Resource) {
+                paths::set_deadlock_loader(p);
+            }
+            // the main window is made here (not from the config) so it gets the navigation guard and crash watch
+            shell::create_main(app.handle())?;
+            updater::setup(app.handle());
+            Ok(())
+        })
         .manage(App {
             adapters: vec![Box::new(huss_league::League), Box::new(huss_deadlock::Deadlock)],
             league: Mutex::new(None),
@@ -148,7 +174,49 @@ fn main() {
                 let _ = window.emit("huss://dropped", found);
             }
         })
-        .invoke_handler(tauri::generate_handler![identify, version, open_skin, load_model, pick_skin, startup_open])
-        .run(tauri::generate_context!())
-        .expect("Huss failed to start");
+        .invoke_handler(tauri::generate_handler![
+            identify,
+            version,
+            open_skin,
+            load_model,
+            pick_skin,
+            startup_open,
+            settings_store::settings_get,
+            settings_store::settings_set,
+            settings_store::settings_keys,
+            settings_store::settings_skin_key,
+            settings_store::settings_flush,
+            encoder::video_check,
+            encoder::video_start,
+            encoder::video_frame,
+            encoder::video_end,
+            export::save_png,
+            export::pick_export_folder,
+            export::write_png,
+            export::pick_save,
+            export::show_file,
+            export::pick_clip,
+            aftereffects::status,
+            aftereffects::ae_info,
+            aftereffects::ae_check,
+            aftereffects::ae_prepare,
+            aftereffects::ae_write,
+            aftereffects::ae_send,
+            aftereffects::ae_result,
+            aftereffects::ae_open,
+            aftereffects::ae_show,
+            aftereffects::ae_save_thumbnail,
+            updater::update_get,
+            updater::update_install,
+        ])
+        .build(tauri::generate_context!())
+        .expect("Huss failed to start")
+        .run(|app, event| {
+            if let tauri::RunEvent::Exit = event {
+                // no ffmpeg left running, nothing unsaved, and a downloaded update goes in now
+                app.state::<encoder::EncoderState>().stop_all();
+                app.state::<settings_store::Store>().flush();
+                updater::install_on_quit(app);
+            }
+        });
 }
