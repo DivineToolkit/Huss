@@ -19,6 +19,20 @@ use std::f32::consts::PI;
 
 const DEG: f32 = PI / 180.0;
 
+/// The video studio's camera (video.js applyCamera): a shot camera with its own orientation (roll
+/// included), field of view, lens and focus distance, used instead of the orbit camera while set.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CameraOverride {
+    pub position: Vec3,
+    pub rotation: Quat,
+    pub target: Vec3,
+    pub fov_deg: f32,
+    /// Lens radius in scene units (0: everything sharp).
+    pub lens_radius: f32,
+    /// Focus distance along the view axis.
+    pub focus: f32,
+}
+
 /// Another camera for a preview tile (renderThumb's `view`).
 #[derive(Debug, Clone, Copy)]
 pub struct ThumbView {
@@ -115,6 +129,7 @@ pub struct Cine {
     pub env_light: Option<crate::env::light::EnvLight>,
     /// The lights were last taken from the scene (cine.js _sceneLit).
     scene_lit: bool,
+    camera_override: Option<CameraOverride>,
 }
 
 /// Heights (world y) and points of the body that the framings are built on.
@@ -224,7 +239,21 @@ impl Cine {
             backdrop,
             env_light: None,
             scene_lit: false,
+            camera_override: None,
         }
+    }
+
+    /// Looks through a shot camera instead of the orbit camera (None goes back to the orbit camera).
+    pub fn set_camera_override(&mut self, cam: Option<CameraOverride>) {
+        self.camera_override = cam;
+        if cam.is_none() {
+            self.lens_radius = self.look.lens_radius;
+        }
+        self.dirty = true;
+    }
+
+    pub fn camera_override(&self) -> Option<CameraOverride> {
+        self.camera_override
     }
 
     fn accum_format(&self) -> wgpu::TextureFormat {
@@ -468,16 +497,25 @@ impl Cine {
         let (w, h) = self.size();
         let aspect = w as f32 / h as f32;
         let o = &self.orbit;
-        let eye = o.eye();
-        let dist = eye.distance(o.target);
+        let (eye, target, mut rot, fov) = match self.camera_override {
+            // the shot camera: its own orientation (roll included) and lens, per sample (motion blur)
+            Some(c) => {
+                self.lens_radius = c.lens_radius;
+                (c.position, c.target, c.rotation, c.fov_deg * DEG)
+            }
+            None => {
+                let eye = o.eye();
+                let world = look_at(eye, o.target, Vec3::Y).inverse();
+                let (_, rot, _) = world.to_scale_rotation_translation();
+                (eye, o.target, rot, self.look.fov_deg * DEG)
+            }
+        };
+        let dist = eye.distance(target);
         let near = (dist * 0.05).min(self.subject.radius * 0.05).max(0.05);
         let far = (dist + self.subject.radius * 12.0) * 4.0;
-        let world = look_at(eye, o.target, Vec3::Y).inverse();
-        let (_, mut rot, _) = world.to_scale_rotation_translation();
-        if self.look.roll != 0.0 {
+        if self.look.roll != 0.0 && self.camera_override.is_none() {
             rot *= Quat::from_rotation_z(self.look.roll);
         }
-        let fov = self.look.fov_deg * DEG;
         self.view = ViewCam {
             pos: eye,
             rot,
@@ -496,10 +534,12 @@ impl Cine {
     fn prepare(&mut self) {
         self.update_view_camera();
         // app.js onPrepare: the focus distance
-        let depth = match self.look.focus_mode {
-            FocusMode::Point => self.look.focus_distance_m * (self.subject.height / 1.7),
-            FocusMode::Face => self.depth_of(self.focus_point.unwrap_or(self.orbit.target)),
-            FocusMode::Target => self.depth_of(self.orbit.target),
+        let depth = match (self.camera_override, self.look.focus_mode) {
+            // shots keep the character in focus (app.js onPrepare with the video studio on)
+            (Some(c), _) => c.focus,
+            (None, FocusMode::Point) => self.look.focus_distance_m * (self.subject.height / 1.7),
+            (None, FocusMode::Face) => self.depth_of(self.focus_point.unwrap_or(self.orbit.target)),
+            (None, FocusMode::Target) => self.depth_of(self.orbit.target),
         };
         self.lens_focus = depth.max(0.01);
 
@@ -594,7 +634,9 @@ impl Cine {
         let far = 120000.0;
         self.env.near = near;
         self.env.far = far;
-        let proj = perspective(self.look.fov_deg * DEG, w as f32 / h as f32, near, far);
+        // the video studio's shot camera has its own lens
+        let fov = self.camera_override.map_or(self.look.fov_deg, |c| c.fov_deg);
+        let proj = perspective(fov * DEG, w as f32 / h as f32, near, far);
         let view = self.view.view();
         let device = self.device.clone();
         let (color, depth) = {
@@ -1352,6 +1394,12 @@ impl Cine {
         let saved_env = self.env.on;
         self.env.on = false;
         let saved_light = self.env_light.take();
+        // a tile with its own camera looks through it, not through the video studio's shot camera
+        // (from the shot camera itself, tiles are sharp too: no lens)
+        let saved_override = self.camera_override.take();
+        if view.is_none() {
+            self.camera_override = saved_override.map(|c| CameraOverride { lens_radius: 0.0, ..c });
+        }
         self.lens_radius = 0.0;
         // a handful of samples is too few for the sky light: tiles use plain even ambient light
         let sky = (self.sky_amount, self.sky_visible, self.ambient_intensity);
@@ -1402,6 +1450,7 @@ impl Cine {
         (self.sky_amount, self.sky_visible, self.ambient_intensity) = sky;
         self.env.on = saved_env;
         self.env_light = saved_light;
+        self.camera_override = saved_override;
         self.sample_index = 0;
         self.dirty = true;
         Some(out)
