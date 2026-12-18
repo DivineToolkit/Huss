@@ -5,6 +5,7 @@
 import { ctx, $, putPixels } from './core.js';
 import { settings, TABLES, DEFAULTS, clone, merge, applyLook, isLook, applyPreset, isPreset, saveSettings } from './settings.js';
 import * as ui from './ui.js';
+import { icon } from './icons.js';
 import { buildPoseList, pushAdjust, resetCustomPose, lookAtCamera } from './poses.js';
 
 const S = ctx.state;
@@ -85,6 +86,7 @@ export function showTool(id) {
   const mode = S.mode;
   if (!TOOLS[mode].some((t) => t.value === id)) id = TOOLS[mode][0].value;
   S.tool = id;
+  if (!$('tools').children.length) buildToolTabs();
   const left = L[id], right = mode === 'video' && id === 'pose' ? R.motion : mode === 'thumbnail' ? R.thumb : R[id];
   for (const p of Object.values(L)) p.hidden = p !== left;
   for (const p of Object.values(R)) p.hidden = p !== right;
@@ -97,9 +99,16 @@ export function showTool(id) {
 ctx.showTool = showTool;
 
 function buildToolTabs() {
-  ui.seg($('tools'), TOOLS[S.mode], { get: () => S.tool, set: (v) => showTool(v) });
-  $('tools').classList.remove('seg');
-  $('tools').hidden = TOOLS[S.mode].length < 2;
+  const host = $('tools');
+  host.replaceChildren();
+  for (const t of TOOLS[S.mode]) {
+    const b = ui.el('button', { type: 'button', 'data-v': t.value, title: `${t.label} (${t.key})`, 'aria-label': t.label }, [icon(t.value) || t.label]);
+    b.addEventListener('click', () => showTool(t.value));
+    host.append(b);
+  }
+  host.hidden = TOOLS[S.mode].length < 2;
+  if (!host.dataset.bound) { host.dataset.bound = '1'; ui.onRefresh(() => { for (const b of host.children) b.classList.toggle('on', b.dataset.v === S.tool); }); }
+  ui.refreshAll();
 }
 
 /** Loads a wave-2 add-on module; null when it is not installed yet. */
