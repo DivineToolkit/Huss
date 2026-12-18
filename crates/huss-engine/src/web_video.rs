@@ -9,6 +9,7 @@
 //! engine.videoSetFrame(t);                 // preview at t seconds (pose + shot camera)
 //! const n = engine.videoBegin();           // export: frame count
 //! const rgba = await engine.videoRenderFrame(i);   // RGBA8, straight alpha, bottom row first
+//! await engine.videoRenderFrameInto(i, sharedBytes); // the same, written into a given (shared) buffer
 //! engine.videoEnd();
 //! engine.videoLeave();                     // orbit camera and the Poses pose back
 //! ```
@@ -225,6 +226,30 @@ impl Engine {
         Ok(wasm_bindgen_futures::future_to_promise(async move {
             let px = video_render::read_frame(&device, &buf, w, h).await.map_err(|e| JsValue::from(JsError::new(&e)))?;
             Ok(js_sys::Uint8Array::from(&px[..]).into())
+        }))
+    }
+
+    /// videoRenderFrame written into `target` (e.g. a shared frame buffer of at least width x height x 4 bytes)
+    /// instead of a new array: resolves with the byte count once it is there.
+    #[wasm_bindgen(js_name = videoRenderFrameInto)]
+    pub fn video_render_frame_into(&mut self, index: u32, target: js_sys::Uint8Array) -> Result<js_sys::Promise, JsError> {
+        let (ow, oh) = with(|st| (st.v.opts.width, st.v.opts.height))?;
+        if target.length() < ow * oh * 4 {
+            return Err(JsError::new("The frame buffer is too small."));
+        }
+        let st = STUDIO.with(|s| s.borrow_mut().take()).ok_or_else(|| JsError::new("The video studio is not open."))?;
+        self.video_pose(&st, st.v.frame_time(index));
+        let (buf, w, h) = st.v.encode_frame(&mut self.cine.borrow_mut(), index);
+        STUDIO.with(|s| *s.borrow_mut() = Some(st));
+        let device = self.cine.borrow().device.clone();
+        Ok(wasm_bindgen_futures::future_to_promise(async move {
+            let px = video_render::read_frame(&device, &buf, w, h).await.map_err(|e| JsValue::from(JsError::new(&e)))?;
+            let n = px.len() as u32;
+            if n > target.length() {
+                return Err(JsError::new("The frame buffer is too small.").into());
+            }
+            target.subarray(0, n).copy_from(&px);
+            Ok(n.into())
         }))
     }
 

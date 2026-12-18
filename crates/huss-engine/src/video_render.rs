@@ -14,12 +14,11 @@
 //! Settings come from the renderer's own settings (`cine.settings.video`, `model.smooth`), so the page
 //! sets them once with `Engine.setSettings`.
 
-use crate::cine::{CameraOverride, Cine, unpad};
+use crate::cine::{CameraOverride, Cine};
 use crate::look::Subject as CineSubject;
 use crate::pose::shots::{self, ShotCamera, ShotOptions, Subject};
 use crate::pose::video::{AnimEnd, VideoAnim, VideoTiming, measure};
 use crate::pose::{find_idle, Rig};
-use crate::readback::read_buffer;
 use glam::{Quat, Vec3};
 use huss_core::anim::Clip;
 use serde_json::Value;
@@ -319,10 +318,18 @@ impl VideoRender {
 
 /// Reads an encoded frame back: RGBA8 straight alpha, bottom row first (what `video_frame` takes).
 pub async fn read_frame(device: &wgpu::Device, buf: &wgpu::Buffer, w: u32, h: u32) -> Result<Vec<u8>, String> {
-    let data = read_buffer(device, buf).await?;
-    let mut px = unpad(&data, w, h);
-    flip_rows(&mut px, w, h);
-    Ok(px)
+    // straight from the mapped rows, bottom row first, in one copy (unpad + flip_rows)
+    crate::readback::read_mapped(device, buf, |data| unpad_flipped(data, w, h)).await
+}
+
+/// unpad, with the rows put bottom first.
+pub fn unpad_flipped(data: &[u8], w: u32, h: u32) -> Vec<u8> {
+    let (row, padded) = (w as usize * 4, ((w * 4).div_ceil(256) * 256) as usize);
+    let mut out = Vec::with_capacity(row * h as usize);
+    for y in (0..h as usize).rev() {
+        out.extend_from_slice(&data[y * padded..y * padded + row]);
+    }
+    out
 }
 
 /// Native tools: poses, pushes and renders frame `f` and reads it back.
@@ -375,6 +382,21 @@ mod tests {
         flip_rows(&mut px, 2, 3);
         assert_eq!(&px[0..8], &[16, 17, 18, 19, 20, 21, 22, 23]);
         assert_eq!(&px[8..16], &[8, 9, 10, 11, 12, 13, 14, 15]);
+        assert_eq!(&px[16..24], &[0, 1, 2, 3, 4, 5, 6, 7]);
+    }
+
+    #[test]
+    fn unpads_bottom_first() {
+        // 2x3, rows padded to 256 bytes
+        let mut data = vec![0u8; 256 * 3];
+        for y in 0..3 {
+            for i in 0..8 {
+                data[y * 256 + i] = (y * 8 + i) as u8;
+            }
+        }
+        let px = unpad_flipped(&data, 2, 3);
+        assert_eq!(px.len(), 24);
+        assert_eq!(&px[0..8], &[16, 17, 18, 19, 20, 21, 22, 23]);
         assert_eq!(&px[16..24], &[0, 1, 2, 3, 4, 5, 6, 7]);
     }
 
