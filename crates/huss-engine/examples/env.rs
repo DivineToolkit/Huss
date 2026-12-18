@@ -5,7 +5,8 @@
 //!   1.2.7 cache), or "none".
 //! env HUSS_BG: JSON of settings.video fields (mood, sun, side, face, spotX, spotZ, turn, bgBlur, vignette, blend,
 //! sceneLight); HUSS_SETTINGS: settings merged over the defaults; HUSS_FRAME: a framing ("Full body");
-//! HUSS_ANGLE: [turn, height] degrees; HUSS_MINIMAP=<png>: also write the top view; HUSS_NOAUTO: no auto exposure.
+//! HUSS_ANGLE: [turn, height] degrees; HUSS_MINIMAP=<png>: also write the top view; HUSS_NOAUTO: no auto exposure;
+//! HUSS_NOSURF: Deadlock layered surfaces by their first layer only.
 
 use huss_core::settings::{self, Settings};
 use huss_engine::cine::{Cine, encode_png};
@@ -65,7 +66,13 @@ fn main() {
         cine.borrow_mut().backdrop.set_studio(key);
     } else if let Some(name) = bg_id.strip_prefix("deadlock/") {
         let near = bg_value("near").and_then(|v| serde_json::from_value::<[f32; 2]>(v).ok());
-        let (scene, baked) = huss_deadlock::map_scene::load(name, near, caps.bc, "balanced", &|m| println!("  {m}")).expect("deadlock map");
+        let (mut scene, baked) = huss_deadlock::map_scene::load(name, near, caps.bc, "balanced", &|m| println!("  {m}")).expect("deadlock map");
+        if std::env::var("HUSS_NOSURF").is_ok() {
+            // the layered surfaces drawn by their first layer (before M6)
+            for m in &mut scene.materials {
+                m.surface = None;
+            }
+        }
         let bytes = huss_core::scene::pack_scene(&scene).len() + baked.as_ref().map_or(0, |b| huss_core::baked::pack_baked(b).len());
         println!("deadlock map: {} meshes, {} materials, {} textures, {:.1} MB packed, baked light: {}", scene.meshes.len(), scene.materials.len(), scene.textures.len(), bytes as f64 / 1e6, baked.is_some());
         let tex: usize = scene.textures.iter().flat_map(|t| t.levels.iter()).map(|l| l.data.len()).sum();
