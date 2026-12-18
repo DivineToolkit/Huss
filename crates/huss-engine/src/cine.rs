@@ -109,6 +109,12 @@ pub struct Cine {
     ground_opacity: f32,
     model_bounds: Option<(Vec3, Vec3)>,
     landmarks: Option<Landmarks>,
+    /// The background scene (wave 2, env/): drawn into the env targets when `env.on`.
+    pub backdrop: crate::env::Env,
+    /// Light from the scene instead of the Light tab's lights (cine.js envLight / lightFromScene).
+    pub env_light: Option<crate::env::light::EnvLight>,
+    /// The lights were last taken from the scene (cine.js _sceneLit).
+    scene_lit: bool,
 }
 
 /// Heights (world y) and points of the body that the framings are built on.
@@ -179,6 +185,7 @@ impl Cine {
         let settings = Settings::default();
         let subject = Subject::default();
         let look = Look::from_settings(&settings, &subject, 0.0, float_ok);
+        let backdrop = crate::env::Env::new(device.clone(), queue.clone(), caps.bc);
         Cine {
             device,
             queue,
@@ -214,6 +221,9 @@ impl Cine {
             ground_opacity: 0.0,
             model_bounds: None,
             landmarks: None,
+            backdrop,
+            env_light: None,
+            scene_lit: false,
         }
     }
 
@@ -497,6 +507,94 @@ impl Cine {
 
         self.ground_visible = self.look.ground_on;
         self.ground_opacity = self.look.ground_opacity;
+        self.apply_env_light();
+        self.render_env();
+    }
+
+    /// cine.js lightFromScene / useStudioLights: with light from the scene the key light becomes its sun and the
+    /// soft light comes from the surroundings, one direction per sample.
+    fn apply_env_light(&mut self) {
+        let studio = Look::from_settings(&self.settings, &self.subject, self.auto_ev, self.float_ok);
+        let Some(e) = self.env_light.clone() else {
+            if !self.scene_lit {
+                self.on_map_ground();
+                return;
+            }
+            self.scene_lit = false;
+            // back to the lights chosen in the Light tab (they were replaced last time)
+            self.look.key_color = studio.key_color;
+            self.look.key_intensity = studio.key_intensity;
+            self.look.key_shadow = studio.key_shadow;
+            self.look.fill_color = studio.fill_color;
+            self.look.fill_intensity = studio.fill_intensity;
+            self.look.shadow_soft = studio.shadow_soft;
+            self.look.relight = studio.relight;
+            self.look.rim_a = studio.rim_a;
+            self.look.rim_b = studio.rim_b;
+            self.ambient_intensity = studio.ambient_intensity;
+            self.sky_amount = studio.sky_amount;
+            self.sky_visible = studio.sky_visible;
+            self.on_map_ground();
+            return;
+        };
+        self.scene_lit = true;
+        let l = &mut self.look;
+        l.key_color = e.sun_color;
+        l.key_intensity = e.sun * PI;
+        l.key_shadow = true;
+        match e.fill {
+            Some(f) => {
+                l.fill_color = f.color;
+                l.fill_intensity = f.power * PI;
+                self.fill_dir = f.dir.normalize();
+            }
+            None => l.fill_intensity = 0.0,
+        }
+        self.ambient_intensity = 0.0;
+        self.sky_amount = e.ambient;
+        self.sky_visible = true;
+        l.shadow_soft = 0.5;
+        l.relight = studio.relight.max(e.relight);
+        l.rim_a.0 = studio.rim_a.0 * e.sky_tint * 0.55;
+        l.rim_b.0 = studio.rim_b.0 * e.sky_tint * 0.55;
+        self.key_dir = e.sun_dir.normalize();
+        self.on_map_ground();
+    }
+
+    /// On a map the ground catches the character's shadow whenever shadows are on (at least 55% dark).
+    fn on_map_ground(&mut self) {
+        if self.env.on && self.backdrop.loaded() {
+            self.ground_visible = self.look.ground_on || self.look.ground_shadows;
+            self.ground_opacity = self.look.ground_opacity.max(0.55);
+        }
+    }
+
+    /// cine.js renderEnv: draws the background for the current camera into the env targets and blurs it.
+    fn render_env(&mut self) {
+        let active = self.env.on && self.backdrop.loaded() && self.targets.is_some();
+        if !active {
+            if let Some(e) = self.targets.as_mut().and_then(|t| t.env.as_mut()) {
+                e.out_is_b = None;
+            }
+            return;
+        }
+        let (w, h) = self.size();
+        let near = (self.subject.radius * 0.02).max(1.0);
+        let far = 120000.0;
+        self.env.near = near;
+        self.env.far = far;
+        let proj = perspective(self.look.fov_deg * DEG, w as f32 / h as f32, near, far);
+        let view = self.view.view();
+        let device = self.device.clone();
+        let (color, depth) = {
+            let e = self.targets.as_mut().unwrap().ensure_env(&device);
+            (e.color.view.clone(), e.depth_view.clone())
+        };
+        let mut enc = self.device.create_command_encoder(&Default::default());
+        self.backdrop.draw(&mut enc, &color, HALF, &depth, view, proj, 0, false, true, 1.0);
+        self.post.begin();
+        self.blur_env(&mut enc);
+        self.queue.submit([enc.finish()]);
     }
 
     /// Light-space matrix of a shadow camera at `center + d * 4r` looking at the centre.
@@ -556,6 +654,7 @@ impl Cine {
         // sky: this sample's light comes from one point of a dome around the character
         let mut sky_dir = Vec3::Y;
         let mut sky_intensity = 0.0;
+        let mut sky_probe: Option<Vec3> = None;
         if self.sky_amount > 0.001 {
             let y = 1.0 - 2.0 * halton(i + 1, 11);
             let phi = 2.0 * PI * halton(i + 1, 13);
@@ -563,6 +662,11 @@ impl Cine {
             sky_dir = Vec3::new(hh * phi.cos(), y, hh * phi.sin());
             // an even dome needs 4x the brightness per direction; more comes from above than below
             sky_intensity = 4.0 * PI * self.sky_amount * (0.6 + 0.4 * y) / 0.6;
+            if let Some(e) = &self.env_light {
+                // this direction's light has the colour and brightness the scene has there
+                sky_probe = Some(e.probe.sample(sky_dir));
+                sky_intensity = 4.0 * PI * self.sky_amount;
+            }
         }
         let sky_on = self.sky_visible && self.sky_amount > 0.001;
 
@@ -581,7 +685,7 @@ impl Cine {
             fill_dir: v4(to_view(self.fill_dir), 0.0),
             fill_color: v4(l.fill_color * l.fill_intensity, 0.0),
             sky_dir: v4(to_view(sky_dir), sky_on as u32 as f32),
-            sky_color: v4(l.sky_color * sky_intensity, sky_bias),
+            sky_color: v4(sky_probe.unwrap_or(l.sky_color) * sky_intensity, sky_bias),
             ambient: v4(l.ambient_color * self.ambient_intensity, 0.0),
             shadow: [
                 -0.0004,
@@ -1236,6 +1340,7 @@ impl Cine {
         );
         let saved_env = self.env.on;
         self.env.on = false;
+        let saved_light = self.env_light.take();
         self.lens_radius = 0.0;
         // a handful of samples is too few for the sky light: tiles use plain even ambient light
         let sky = (self.sky_amount, self.sky_visible, self.ambient_intensity);
@@ -1285,6 +1390,7 @@ impl Cine {
         ) = saved;
         (self.sky_amount, self.sky_visible, self.ambient_intensity) = sky;
         self.env.on = saved_env;
+        self.env_light = saved_light;
         self.sample_index = 0;
         self.dirty = true;
         Some(out)

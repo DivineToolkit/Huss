@@ -3,6 +3,7 @@
 pub mod camera;
 pub mod cine;
 mod dfg_lut;
+pub mod env;
 pub mod envmap;
 pub mod pose;
 mod gpu;
