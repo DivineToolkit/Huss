@@ -25,8 +25,21 @@ pub struct ModelDef {
     /// (submesh, file index)
     pub overrides: Vec<(String, usize)>,
     pub hidden: Vec<String>,
-    /// Linked animation bins (for M2).
+    /// Linked animation bins.
     pub animation_bins: Vec<String>,
+    /// The skinN.bin that defines it (None for loose meshes).
+    pub bin: Option<usize>,
+}
+
+/// One animation a model can play (library.js animationsFor).
+#[derive(Debug, Clone, Default)]
+pub struct AnimInfo {
+    /// Display name: the .anm file name without extension, a known clip name, or "clip_<hash>".
+    pub name: String,
+    /// The .anm in the package (index into `pkg.files`).
+    pub file: usize,
+    /// Its package path (stable id for caching).
+    pub path: String,
 }
 
 pub struct Library {
@@ -223,6 +236,7 @@ impl Library {
                 overrides,
                 hidden: info.hidden,
                 animation_bins: parsed.linked.iter().filter(|l| l.to_lowercase().contains("/animations/")).cloned().collect(),
+                bin: Some(b.file),
             });
         }
         for k in 0..models.len() {
@@ -269,6 +283,7 @@ impl Library {
                 overrides: Vec::new(),
                 hidden: Vec::new(),
                 animation_bins: Vec::new(),
+                bin: None,
             });
         }
         for (k, m) in models.iter_mut().enumerate() {
@@ -422,5 +437,127 @@ impl Library {
             warnings.push(format!("Normals repaired: {note}"));
         }
         Ok((model, warnings))
+    }
+}
+
+/// Lowercased, forward-slashed.
+fn norm(p: &str) -> String {
+    p.to_lowercase().replace('\\', "/")
+}
+
+impl Library {
+    /// The extension (".anm") of a named file, "" for a nameless WAD entry.
+    fn ext_of(&self, i: usize) -> String {
+        let f = &self.pkg.files[i];
+        if f.hash.is_some() {
+            return String::new();
+        }
+        let name = base_name(&f.path).to_lowercase();
+        name.rfind('.').map_or(String::new(), |d| name[d..].to_string())
+    }
+
+    /// Animations that belong to a model, sorted by name (library.js animationsFor).
+    pub fn animations(&self, id: usize) -> Result<Vec<AnimInfo>> {
+        let model = self.models.get(id).ok_or_else(|| crate::reader::Error("No such model".into()))?;
+        let files = &self.pkg.files;
+        let named: Vec<usize> = (0..files.len()).filter(|&i| self.ext_of(i) == ".anm").collect();
+        let loose = model.bin.is_none();
+        // a JS Map: name -> file; a taken name gets " (2)" (which replaces an earlier " (2)")
+        let mut out: Vec<(String, usize)> = Vec::new();
+        let add = |out: &mut Vec<(String, usize)>, name: String, file: Option<usize>| {
+            let Some(file) = file else { return };
+            if out.iter().any(|(_, f)| *f == file) {
+                return;
+            }
+            let key = if out.iter().any(|(n, _)| *n == name) { format!("{name} (2)") } else { name };
+            match out.iter_mut().find(|(n, _)| *n == key) {
+                Some(slot) => slot.1 = file,
+                None => out.push((key, file)),
+            }
+        };
+        let display = |i: usize| stem(base_name(&files[i].path)).to_string();
+
+        let skn = &files[model.skn];
+        let skn_lower = if skn.hash.is_some() { String::new() } else { skn.path.to_lowercase() };
+        if !self.ext_of(model.skn).is_empty() {
+            let dir = dir_name(&skn_lower).to_string();
+            for &f in &named {
+                let fd = dir_name(&files[f].path.to_lowercase()).to_string();
+                if fd == dir || fd.starts_with(&format!("{dir}/")) {
+                    add(&mut out, display(f), Some(f));
+                }
+            }
+        }
+
+        // the animation list of the skin itself: needed when files have no names, and it also
+        // finds animations a mod keeps outside the model folder
+        if !loose && (out.is_empty() || !self.by_hash.is_empty()) {
+            // last, the skin's own bin: some mods put the animation graph in skin0.bin itself
+            let mut candidates: Vec<Option<usize>> = model.animation_bins.iter().map(|p| self.resolve(&FileRef::Path(p.clone()))).collect();
+            candidates.push(self.resolve(&FileRef::Path(format!("data/characters/{}/animations/skin{}.bin", model.champion, model.skin_number.unwrap_or(0)))));
+            candidates.push(model.bin);
+            let known = bin::known_clip_names();
+            for file in candidates.into_iter().flatten() {
+                let Ok(parsed) = self.read(file).and_then(|d| bin::parse(&d)) else { continue };
+                // a packed archive only knows files by hash, so the clip name is the best label there is
+                let mut clips: Vec<(usize, Option<String>, u32)> = parsed
+                    .animation_clips()
+                    .into_iter()
+                    .filter_map(|c| {
+                        let guess = match &c.file {
+                            FileRef::Path(p) => Some(stem(base_name(&norm(p))).to_string()),
+                            FileRef::Hash(_) => known.get(&c.key).cloned(),
+                        };
+                        self.resolve(&c.file).map(|f| (f, guess, c.key))
+                    })
+                    .collect();
+                clips.sort_by_key(|c| c.1.is_none()); // stable: guessed names first
+                for (f, guess, key) in clips {
+                    let name = if !self.ext_of(f).is_empty() { display(f) } else { guess.unwrap_or_else(|| format!("clip_{key:08x}")).to_lowercase() };
+                    add(&mut out, name, Some(f));
+                }
+                for p in parsed.animation_paths() {
+                    let f = self.resolve(&FileRef::Path(p.clone()));
+                    add(&mut out, stem(base_name(&norm(&p))).to_string(), f);
+                }
+                if !out.is_empty() {
+                    break;
+                }
+            }
+        }
+        if out.is_empty() && !loose {
+            let key = if skn.hash.is_some() { String::new() } else { game_key(&skn_lower).unwrap_or_default() };
+            let wad_root = skn_lower[..skn_lower.len() - key.len()].to_string();
+            for &f in &named {
+                let lower = files[f].path.to_lowercase();
+                if lower.starts_with(&wad_root) && !dir_name(&lower).contains("particles") {
+                    add(&mut out, display(f), Some(f));
+                }
+            }
+        }
+        let mut list: Vec<AnimInfo> = out.into_iter().map(|(name, file)| AnimInfo { name, file, path: files[file].path.clone() }).collect();
+        list.sort_by(|a, b| crate::text::locale_cmp(&a.name, &b.name, true));
+        Ok(list)
+    }
+
+    /// Reads one animation (a file index from [`Library::animations`]).
+    pub fn load_clip(&self, anim: &AnimInfo) -> Result<huss_core::anim::Clip> {
+        let mut clip = crate::anm::parse(&self.read(anim.file)?)?;
+        clip.name = anim.name.clone();
+        clip.path = anim.path.clone();
+        Ok(clip)
+    }
+
+    /// Every animation of a model; clips that cannot be read are left out with a warning each.
+    pub fn load_clips(&self, id: usize) -> Result<(Vec<huss_core::anim::Clip>, Vec<String>)> {
+        let mut clips = Vec::new();
+        let mut warnings = Vec::new();
+        for a in self.animations(id)? {
+            match self.load_clip(&a) {
+                Ok(c) => clips.push(c),
+                Err(e) => warnings.push(format!("The pose \"{}\" could not be read ({e}).", a.name)),
+            }
+        }
+        Ok((clips, warnings))
     }
 }
