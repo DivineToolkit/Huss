@@ -80,6 +80,7 @@ export function syncTimeline(rebuild = false) {
   $('best-mark').hidden = !best;
   if (best) { $('best-mark').style.left = (c.best / dur) * 100 + '%'; $('best-mark').title = `Best frame · ${c.best.toFixed(2)} s`; }
   $('btn-best').disabled = !best;
+  $('btn-best').hidden = !best; // nothing to jump to (Video mode, or a clip without a best frame): no dead button
   const play = $('btn-play');
   if (play.dataset.icon !== (playing ? 'pause' : 'play')) {
     play.dataset.icon = playing ? 'pause' : 'play';

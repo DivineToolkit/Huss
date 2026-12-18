@@ -127,14 +127,19 @@ function layoutToolTabs(host) {
   const GAP = 6, ICON = 16, PAD_ON = 12;
   const on = btns.find((b) => b.dataset.v === S.tool);
   const onW = on ? Math.ceil(PAD_ON + ICON + 6 + on.querySelector('.lbl').scrollWidth + PAD_ON + 2) : 0;
-  const rest = (W - GAP * (btns.length - 1) - onW) / (btns.length - (on ? 1 : 0));
+  // whole pixels only (soft edges otherwise): the leftover pixels go one each to the first chips
+  const n = btns.length - (on ? 1 : 0);
+  const free = Math.floor(W) - GAP * (btns.length - 1) - onW;
+  const base = Math.floor(free / n);
+  let extra = free - base * n;
   const still = host.dataset.still === '1';
   if (still) host.classList.add('still');
   for (const b of btns) {
     const isOn = b === on;
+    const w = isOn ? onW : base + (extra-- > 0 ? 1 : 0);
     b.classList.toggle('on', isOn);
-    b.style.width = (isOn ? onW : rest) + 'px';
-    b.style.paddingLeft = (isOn ? PAD_ON : (rest - ICON) / 2) + 'px';
+    b.style.width = w + 'px';
+    b.style.paddingLeft = (isOn ? PAD_ON : Math.floor((w - ICON) / 2)) + 'px';
   }
   if (still) { host.offsetWidth; host.classList.remove('still'); delete host.dataset.still; }
 }
@@ -300,7 +305,7 @@ export function buildPanel() {
   ui.buttons(g, [
     { label: 'Left arm', onClick: () => { armSide.v = 'l'; ui.refreshAll(); }, isOn: () => armSide.v === 'l' },
     { label: 'Right arm', onClick: () => { armSide.v = 'r'; ui.refreshAll(); }, isOn: () => armSide.v === 'r' },
-  ]);
+  ], { seg: true });
   for (const key of ['l', 'r']) {
     const box = ui.el('div');
     ui.slider(box, 'Raise', S.adjust, key + 'ArmRaise', { min: -90, max: 90, step: 1, unit: '°', ...adj });
@@ -367,9 +372,12 @@ export function buildPanel() {
   const sw = ui.el('div', { class: 'swatches' });
   for (const name of Object.keys(TABLES.highlights).slice(0, 18)) {
     const h = TABLES.highlights[name];
-    const b = ui.el('button', { type: 'button', title: name, onclick: () => { applyPreset(s.highlights, h); ctx.changed(); } }, [
-      h.colorA ? ui.el('i', { style: `background:${h.colorA}` }) : null, h.colorB ? ui.el('i', { style: `background:${h.colorB}` }) : null, name,
-    ]);
+    // one dot: split diagonally when the preset has two colours, an empty ring for None
+    const [a, b2] = [h.colorA, h.colorB];
+    const dot = a || b2
+      ? ui.el('i', { style: `background:${a && b2 && a !== b2 ? `linear-gradient(135deg, ${a} 50%, ${b2} 50%)` : a || b2}` })
+      : ui.el('i', { class: 'none' });
+    const b = ui.el('button', { type: 'button', title: name, onclick: () => { applyPreset(s.highlights, h); ctx.changed(); } }, [dot, ui.el('span', { text: name })]);
     ui.onRefresh(() => b.classList.toggle('on', isPreset(s.highlights, h)));
     sw.append(b);
   }
@@ -462,12 +470,15 @@ export function buildPanel() {
   ui.select(r1, null, s.export, 'size', [
     ['1920x1080', '1920 × 1080', 'HD'], ['2560x1440', '2560 × 1440', '2K'], ['3840x2160', '3840 × 2160', '4K'], ['1280x720', '1280 × 720'], '-',
     ['1080x1080', '1080 × 1080', 'Square'], ['2160x2160', '2160 × 2160', 'Square'], ['1080x1350', '1080 × 1350', '4 : 5'], ['1080x1920', '1080 × 1920', 'Story'],
-  ], { onChange: () => { ctx.layout(); saveSettings(s); pushQuiet(); ctx.touchPreviews(); ctx.updateReadout(); } });
-  ui.select(r1, null, s.export, 'samples', [[128, 'Draft', 'Fast'], [512, 'High'], [1536, 'Best', 'Slow']], { onChange: () => { saveSettings(s); pushQuiet(); } });
+  ], { onChange: () => { ctx.layout(); saveSettings(s); pushQuiet(); ctx.touchPreviews(); ctx.updateReadout(); } }).title = 'Picture size';
+  ui.select(r1, null, s.export, 'samples', [[128, 'Draft', 'Fast'], [512, 'High'], [1536, 'Best', 'Slow']], { onChange: () => { saveSettings(s); pushQuiet(); } }).title = 'Quality\nHow clean the light is. Higher takes longer';
   ui.toggle(bar, 'Trim empty space', s.export, 'trim', { onChange: () => { saveSettings(s); pushQuiet(); }, title: 'Crops the PNG tightly around the character' });
+  // the main action alone on its row, the two others share the row under it
   ui.buttons(bar, [
     { label: 'Export picture', primary: true, icon: 'image-down', onClick: () => ctx.exportPicture(), ref: (b) => { b.id = 'btn-export'; }, title: 'Renders the picture as a PNG (Ctrl E)' },
-    { label: 'Export poses to folder…', onClick: () => ctx.exportBatch(), ref: (b) => { b.id = 'btn-batch'; }, title: 'Renders every pose shown in the list (at its best frame) into a folder' },
+  ]);
+  ui.buttons(bar, [
+    { label: 'Export all poses…', onClick: () => ctx.exportBatch(), ref: (b) => { b.id = 'btn-batch'; }, title: 'Export all poses\nRenders every pose shown in the list, at its best frame, into a folder you pick' },
     { label: 'Make thumbnail', onClick: () => setMode('thumbnail'), title: 'Put this pose and camera into the thumbnail template' },
   ]);
 }
@@ -479,17 +490,21 @@ function pushQuiet() { ctx.engine?.setSettings(JSON.stringify(settings)); }
 export function buildPartsList() {
   const wrap = $('parts-list');
   wrap.replaceChildren();
+  if (S.parts.length) wrap.append(ui.el('h4', { text: 'Parts' }));
   S.parts.forEach((p, i) => {
-    const cb = ui.el('input', { type: 'checkbox' });
+    const cb = ui.el('input', { type: 'checkbox', class: 'switch', 'aria-label': 'Show ' + p.name, title: 'Show or hide this part' });
     cb.checked = p.visible;
-    cb.addEventListener('change', () => { p.visible = cb.checked; ctx.engine.setPartShown(i, cb.checked); ctx.emit('pose'); ctx.touchPreviews(); });
+    cb.addEventListener('change', () => { p.visible = cb.checked; row.classList.toggle('off', !cb.checked); ctx.engine.setPartShown(i, cb.checked); ctx.emit('pose'); ctx.touchPreviews(); });
     // the mode the part draws with now (the model's own, a see-through texture makes it a cut-out), as 1.2.7 listed it
     const now = ctx.engine.partAlpha?.(i);
     if (now && p.cutoff == null) p.cutoff = now.cutoff;
     const alpha = ui.el('select', { title: 'How see-through parts are drawn' }, [['opaque', 'Solid'], ['cutout', 'Cut-out'], ['blend', 'Blend']].map(([v, t]) => ui.el('option', { value: v, text: t })));
     alpha.value = p.alpha || now?.mode || 'opaque';
     alpha.addEventListener('change', () => { p.alpha = alpha.value; ctx.engine.setPartAlpha(i, alpha.value, alpha.value === 'cutout' ? p.cutoff ?? undefined : undefined); ctx.engine.invalidate(); ctx.touchPreviews(); });
-    wrap.append(ui.el('label', { class: p.effect ? 'effect' : '' }, [cb, ui.el('span', { text: p.name, title: p.name }), alpha]));
+    // a box like every other control: the name, how it is drawn, and a switch to show it
+    const name = ui.el('span', { class: 'lbl', title: p.name }, [p.name, p.effect ? ui.el('small', { text: 'Effect' }) : null]);
+    const row = ui.el('div', { class: 'ctl box pick part' + (p.visible ? '' : ' off') }, [name, alpha, cb]);
+    wrap.append(row);
   });
 }
 ctx.buildPartsList = buildPartsList;

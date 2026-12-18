@@ -42,6 +42,8 @@ const gameSpot = (x, z) => [z / DL_UNIT, x / DL_UNIT];
 export function mountScenePanel(left, right, ctx) {
   const { ui, settings } = ctx;
   const v = settings.video;
+  // Edge blending's old default (35%) glowed around the outline; settings still on it move to the new 15%
+  if (v.blend === 0.35) v.blend = 0.15;
   const S = ctx.state;
   const st = { maps: null, gameFound: null, loading: false, loaded: '', near: null, minimap: null, gradeBefore: null, lensBefore: null };
   const els = {};
@@ -224,6 +226,11 @@ export function mountScenePanel(left, right, ctx) {
   ui.buttons(moodBox, moods.map((name) => ({ label: name, isOn: () => v.mood === name, onClick: () => { v.mood = name; v.scene = ''; ui.refreshAll(); changed(); } })));
   ui.showWhen(moodBox, () => (v.background || 'none') !== 'none');
 
+  // how far out of focus the map is: up front whenever a map is on, not tucked into Build your own scene
+  const lens = ui.group(right, 'Background');
+  ui.slider(lens, 'Background blur', v, 'bgBlur', { min: 0, max: 2.5, step: 0.01, ...ui.pct, onChange: () => changed(), title: 'Background blur\nHow far out of focus the map behind the character is. 0 keeps it sharp' });
+  ui.showWhen(lens, () => (v.background || 'none') !== 'none');
+
   const m = ui.more(right, 'Build your own scene');
   els.background = ui.el('div', { class: 'mapsel', title: 'Which map. None gives a transparent background' });
   m.append(els.background);
@@ -237,7 +244,6 @@ export function mountScenePanel(left, right, ctx) {
   ui.slider(els.placeBox, 'Sun', v, 'sun', { min: -180, max: 180, step: 1, unit: '°', onChange: () => changed(), title: 'Where the sun stands. 0 shines from the camera, 180 from behind the character' });
   ui.toggle(els.placeBox, 'Light the character from the scene', v, 'sceneLight', { onChange: () => { changed(); ui.refreshAll(); } }).title = 'Off uses the lights under Light instead';
   ui.slider(els.placeBox, 'Edge blending', v, 'blend', { min: 0, max: 1.5, step: 0.01, ...ui.pct, onChange: () => changed(), title: 'Lets the light of the surroundings spill a little over the outline' });
-  ui.slider(els.placeBox, 'Background blur', v, 'bgBlur', { min: 0, max: 2.5, step: 0.01, unit: '×', onChange: () => changed(), title: 'How far out of focus the map behind the character is' });
   m.append(els.placeBox);
   ui.select(right, 'Map detail', v, 'mapDetail', [['light', 'Light'], ['balanced', 'Balanced'], ['full', 'Full']], {
     onChange: () => {

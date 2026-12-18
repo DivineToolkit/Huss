@@ -56,6 +56,7 @@ export const ctx = {
   },
 };
 window.__huss = ctx; // for the console and the automated checks (SKINSHOT_EVAL)
+ctx.prettyName = (name) => prettyName(name); // for modules that only get ctx (video.js)
 
 export function pushSettings() {
   if (!ctx.engine) return;
