@@ -13,6 +13,7 @@ mod winproc;
 mod league;
 mod thumb;
 mod deadlock;
+mod live;
 
 use huss_core::adapter::{self, GameAdapter};
 use serde::Serialize;
@@ -147,16 +148,21 @@ async fn pick_skin(folder: bool, app: tauri::AppHandle) -> Option<String> {
 }
 
 fn main() {
-    tauri::Builder::default()
-        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+    let mut builder = tauri::Builder::default();
+    // one Huss at a time; automated checks (SKINSHOT_TEST=1) may run several side by side
+    if !paths::test_mode() {
+        builder = builder.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             if let Some(w) = app.get_webview_window("main") {
                 let _ = w.unminimize();
                 let _ = w.set_focus();
             }
-        }))
+        }));
+    }
+    builder
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .manage(settings_store::Store::open(paths::settings_dir()))
         .manage::<encoder::EncoderState>(encoder::Encoder::new(paths::resume_root()))
         .manage(export::Session::default())
@@ -170,6 +176,7 @@ fn main() {
             // the main window is made here (not from the config) so it gets the navigation guard and crash watch
             shell::create_main(app.handle())?;
             updater::setup(app.handle());
+            live::init(app.handle());
             Ok(())
         })
         .manage(thumb::ThumbState::default())
@@ -245,6 +252,11 @@ fn main() {
             deadlock::deadlock_maps,
             deadlock::deadlock_prepare_map,
             deadlock::deadlock_map_file,
+            live::live_open,
+            live::live_call,
+            live::live_copy_launch,
+            live::live_on_top,
+            live::live_fit,
         ])
         .build(tauri::generate_context!())
         .expect("Huss failed to start")
@@ -252,6 +264,7 @@ fn main() {
             if let tauri::RunEvent::Exit = event {
                 // no ffmpeg left running, nothing unsaved, and a downloaded update goes in now
                 app.state::<encoder::EncoderState>().stop_all();
+                live::shutdown(app);
                 app.state::<settings_store::Store>().flush();
                 updater::install_on_quit(app);
             }
