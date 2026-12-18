@@ -478,7 +478,7 @@ export async function openThumbnailEditor(host, opts = {}) {
       ]);
       rows.set(null, { row: global });
       list.replaceChildren(el('div', { class: 'ht-sect' }, [global]), ...secs.map((s) => {
-        const cap = el('div', { class: 'ht-cap' + (s.fold ? ' fold' + (templateOpen ? ' open' : '') : ''), text: '' }, [s.fold ? svg('chevron') : null, s.cap]);
+        const cap = el('div', { class: 'ht-cap' + (s.fold ? ' fold' + (templateOpen ? ' open' : '') : ''), text: '' }, [s.fold ? svg('chevron') : null, s.cap, el('span', { class: 'ht-n', text: String(s.rows.length) })]);
         if (s.fold) cap.addEventListener('click', () => { templateOpen = !templateOpen; listKey = ''; fillList(); });
         const kids = s.fold && !templateOpen ? [] : s.rows.map(rowOf);
         return el('div', { class: 'ht-sect' }, [cap, ...kids]);
