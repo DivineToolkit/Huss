@@ -1,6 +1,8 @@
 // No console window in release builds.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod thumb;
+
 use huss_core::adapter::{self, GameAdapter};
 use serde::Serialize;
 use std::path::PathBuf;
@@ -136,6 +138,7 @@ fn main() {
         }))
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
+        .manage(thumb::ThumbState::default())
         .manage(App {
             adapters: vec![Box::new(huss_league::League), Box::new(huss_deadlock::Deadlock)],
             league: Mutex::new(None),
@@ -148,7 +151,23 @@ fn main() {
                 let _ = window.emit("huss://dropped", found);
             }
         })
-        .invoke_handler(tauri::generate_handler![identify, version, open_skin, load_model, pick_skin, startup_open])
+        .invoke_handler(tauri::generate_handler![
+            identify,
+            version,
+            open_skin,
+            load_model,
+            pick_skin,
+            startup_open,
+            thumb::thumb_template,
+            thumb::thumb_reset,
+            thumb::thumb_set_image,
+            thumb::thumb_render,
+            thumb::thumb_layer_bounds,
+            thumb::thumb_pick,
+            thumb::thumb_previews,
+            thumb::thumb_accent_swatches,
+            thumb::thumb_names
+        ])
         .run(tauri::generate_context!())
         .expect("Huss failed to start");
 }
