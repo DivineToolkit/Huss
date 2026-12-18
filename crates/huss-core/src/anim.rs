@@ -58,26 +58,21 @@ pub struct Sample {
     pub s: Option<[f32; 3]>,
 }
 
-fn lerp3(a: [f32; 3], b: [f32; 3], k: f32) -> [f32; 3] {
-    [a[0] + (b[0] - a[0]) * k, a[1] + (b[1] - a[1]) * k, a[2] + (b[2] - a[2]) * k]
+// Sampling runs in f64 like anm.js (JS numbers), so poses match 1.2.7 to float32 precision.
+
+fn dot4(a: [f32; 4], b: [f32; 4]) -> f64 {
+    (0..4).map(|i| a[i] as f64 * b[i] as f64).sum()
 }
 
-fn dot4(a: [f32; 4], b: [f32; 4]) -> f32 {
-    a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3]
-}
-
-fn norm4(q: [f32; 4]) -> [f32; 4] {
-    let l = dot4(q, q).sqrt();
-    if l > 0.0 { [q[0] / l, q[1] / l, q[2] / l, q[3] / l] } else { [0.0, 0.0, 0.0, 1.0] }
-}
-
-fn nlerp(a: [f32; 4], b: [f32; 4], k: f32) -> [f32; 4] {
-    let b = if dot4(a, b) < 0.0 { [-b[0], -b[1], -b[2], -b[3]] } else { b };
-    norm4([a[0] + (b[0] - a[0]) * k, a[1] + (b[1] - a[1]) * k, a[2] + (b[2] - a[2]) * k, a[3] + (b[3] - a[3]) * k])
+/// Normalised; zero length gives the zero quaternion back unchanged (anm.js `len || 1`).
+fn norm4(q: [f64; 4]) -> [f32; 4] {
+    let l = (q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]).sqrt();
+    let l = if l > 0.0 { l } else { 1.0 };
+    [(q[0] / l) as f32, (q[1] / l) as f32, (q[2] / l) as f32, (q[3] / l) as f32]
 }
 
 /// Index i such that times[i] <= t < times[i+1] (clamped), plus the blend amount.
-fn segment(times: &[f32], t: f32) -> (usize, usize, f32) {
+fn segment(times: &[f32], t: f32) -> (usize, usize, f64) {
     let n = times.len();
     if n == 1 || t <= times[0] {
         return (0, 0, 0.0);
@@ -86,83 +81,105 @@ fn segment(times: &[f32], t: f32) -> (usize, usize, f32) {
         return (n - 1, n - 1, 0.0);
     }
     let i = times.partition_point(|&x| x <= t) - 1;
-    let span = times[i + 1] - times[i];
-    (i, i + 1, if span > 0.0 { (t - times[i]) / span } else { 0.0 })
+    let span = times[i + 1] as f64 - times[i] as f64;
+    (i, i + 1, if span > 1e-8 { (t as f64 - times[i] as f64) / span } else { 0.0 })
+}
+
+/// Keys exactly one per frame from 0 (League palette clips): pick the frames from time * fps like
+/// anm.js paletteClip does, which differs from searching the f32 key times right at frame edges.
+fn frame_segment(times: &[f32], fps: f32, t: f32) -> Option<(usize, usize, f64)> {
+    let n = times.len();
+    if n < 2 || fps <= 0.0 || times[0] != 0.0 || times[n - 1] != ((n - 1) as f64 / fps as f64) as f32 {
+        return None;
+    }
+    // League stores the frame duration (f32) and anm.js uses 1 / duration in f64; recover that rate
+    // (integral rates, e.g. legacy clips, are exact already)
+    let rate = if fps.fract() == 0.0 { fps as f64 } else { 1.0 / ((1.0 / fps as f64) as f32) as f64 };
+    let f = (t as f64 * rate).clamp(0.0, (n - 1) as f64);
+    let f0 = f.floor() as usize;
+    let f1 = (f0 + 1).min(n - 1);
+    Some((f0, f1, f - f0 as f64))
 }
 
 /// anm.js evalChannel weights for the 4-key curve.
-fn curve_weights(times: &[f32], i1: usize, i2: usize, a: f32, param: bool) -> ([usize; 4], [f32; 4]) {
+fn curve_weights(times: &[f32], i1: usize, i2: usize, a: f64, param: bool) -> ([usize; 4], [f64; 4]) {
     let n = times.len();
     let i0 = i1.saturating_sub(1);
     let i3 = (i2 + 1).min(n - 1);
-    let (mut ein, mut eout) = (0.5f32, 0.5f32);
+    let (mut ein, mut eout) = (0.5f64, 0.5f64);
     if param {
-        let span = times[i2] - times[i1];
-        let d_in = times[i2] - times[i0];
-        let d_out = times[i3] - times[i1];
-        if d_in > 0.0 {
-            ein = span / d_in;
-        }
-        if d_out > 0.0 {
-            eout = span / d_out;
-        }
+        let tm = |i: usize| times[i] as f64;
+        let span = tm(i2) - tm(i1);
+        let d_in = tm(i2) - tm(i0);
+        let d_out = tm(i3) - tm(i1);
+        // anm.js: 0.5 when the neighbours coincide
+        ein = if d_in > 1e-8 { span / d_in } else { 0.5 };
+        eout = if d_out > 1e-8 { span / d_out } else { 0.5 };
     }
     let w0 = ((2.0 - a) * a - 1.0) * (a * ein);
-    let w1 = ((2.0 - eout) * a + (eout - 3.0)) * a * a + 1.0;
-    let w2 = ((3.0 - 2.0 * ein + (ein - 2.0) * a) * a + ein) * a;
+    let w1 = ((2.0 - eout) * a + (eout - 3.0)) * (a * a) + 1.0;
+    let w2 = ((3.0 - ein * 2.0 + (ein - 2.0) * a) * a + ein) * a;
     let w3 = (a - 1.0) * a * (a * eout);
     ([i0, i1, i2, i3], [w0, w1, w2, w3])
 }
 
 impl Clip {
     /// Samples one track at `time` seconds (clamped to the clip).
+    ///
+    /// Linear: lerp T/S and nlerp R (short way) between the two keys around `time` (anm.js paletteClip,
+    /// whose frames are keys at f / fps). League curves: anm.js evalChannel (4 keys, quaternions kept on
+    /// the hemisphere of the segment start, then normalised).
     pub fn sample(&self, track: usize, time: f32) -> Sample {
         let Some(tr) = self.tracks.get(track) else { return Sample::default() };
         let time = time.clamp(0.0, self.duration.max(0.0));
         let curve = self.interp != Interp::Linear;
         let param = self.interp == Interp::LeagueCurveParam;
+        let seg = |times: &[f32]| if curve { segment(times, time) } else { frame_segment(times, self.fps, time).unwrap_or_else(|| segment(times, time)) };
         let vec3 = |k: &Keys<[f32; 3]>| -> Option<[f32; 3]> {
             if k.is_empty() {
                 return None;
             }
-            let (i1, i2, a) = segment(&k.times, time);
+            let (i1, i2, a) = seg(&k.times);
             if i1 == i2 {
                 return Some(k.values[i1]);
             }
             if !curve {
-                return Some(lerp3(k.values[i1], k.values[i2], a));
+                let (p, q) = (k.values[i1], k.values[i2]);
+                let l = |c: usize| (p[c] as f64 + (q[c] as f64 - p[c] as f64) * a) as f32;
+                return Some([l(0), l(1), l(2)]);
             }
             let (ix, w) = curve_weights(&k.times, i1, i2, a, param);
-            let mut out = [0f32; 3];
+            let mut out = [0f64; 3];
             for j in 0..4 {
                 for c in 0..3 {
-                    out[c] += k.values[ix[j]][c] * w[j];
+                    out[c] += k.values[ix[j]][c] as f64 * w[j];
                 }
             }
-            Some(out)
+            Some([out[0] as f32, out[1] as f32, out[2] as f32])
         };
         let quat = |k: &Keys<[f32; 4]>| -> Option<[f32; 4]> {
             if k.is_empty() {
                 return None;
             }
-            let (i1, i2, a) = segment(&k.times, time);
+            let (i1, i2, a) = seg(&k.times);
             if i1 == i2 {
                 return Some(k.values[i1]);
             }
             if !curve {
-                return Some(nlerp(k.values[i1], k.values[i2], a));
+                let (p, q) = (k.values[i1], k.values[i2]);
+                let sign = if dot4(p, q) < 0.0 { -1.0 } else { 1.0 };
+                let l = |c: usize| p[c] as f64 + (q[c] as f64 * sign - p[c] as f64) * a;
+                return Some(norm4([l(0), l(1), l(2), l(3)]));
             }
             let (ix, w) = curve_weights(&k.times, i1, i2, a, param);
             let q1 = k.values[ix[1]];
-            let mut out = [0f32; 4];
+            let mut out = [0f64; 4];
             for j in 0..4 {
-                let mut q = k.values[ix[j]];
+                let q = k.values[ix[j]];
                 // keep every key on q1's hemisphere
-                if j != 1 && dot4(q, q1) < 0.0 {
-                    q = [-q[0], -q[1], -q[2], -q[3]];
-                }
+                let wj = if j != 1 && dot4(q, q1) < 0.0 { -w[j] } else { w[j] };
                 for c in 0..4 {
-                    out[c] += q[c] * w[j];
+                    out[c] += q[c] as f64 * wj;
                 }
             }
             Some(norm4(out))
