@@ -519,6 +519,9 @@ impl Game {
                         cutoff: 0.35,
                         double_sided: true,
                         ground: is_ground(&s.material),
+                        color: [1.0; 4],
+                        roughness: 1.0,
+                        ..Default::default()
                     });
                     materials.len() as u32 - 1
                 });
@@ -579,6 +582,7 @@ impl Game {
                 submeshes: subs,
                 bounds_min: lo.to_array(),
                 bounds_max: hi.to_array(),
+                uvs2: Vec::new(),
             });
         }
         if meshes.is_empty() {
