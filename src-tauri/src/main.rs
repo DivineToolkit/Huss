@@ -4,6 +4,7 @@
 mod aftereffects;
 mod encoder;
 mod export;
+mod migrate;
 mod paths;
 mod procs;
 mod settings_store;
@@ -170,6 +171,8 @@ fn main() {
         .manage(aftereffects::AeSession::default())
         .manage(updater::Updates::default())
         .setup(|app| {
+            // 1.2.7's settings, once, before the page reads any
+            migrate::run_once(&app.state::<settings_store::Store>());
             // ae\Deadlock Loader.jsx ships as a resource next to the exe
             if let Ok(p) = app.path().resolve("ae/Deadlock Loader.jsx", tauri::path::BaseDirectory::Resource) {
                 paths::set_deadlock_loader(p);
