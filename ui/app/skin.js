@@ -1,0 +1,244 @@
+// Opening skins and loading models (app.js openSkin / loadModel): the backend reads the files (League or Deadlock),
+// the engine gets the packed model and clips, the skin's own settings come back, and the character opens on its
+// calmest idle, framed as a thumbnail, with auto exposure.
+import { ctx, $, skinTitle, prettyName } from './core.js';
+import { settings, useSkinSettings, saveSettings, getKey, setKey } from './settings.js';
+import * as ui from './ui.js';
+import { buildPoseTiles, selectAnimation, generatePoseThumbs, filterPoseTiles } from './poses.js';
+import { buildPartsList } from './panels.js';
+
+const S = ctx.state;
+
+export async function pickSkin(kind) {
+  try {
+    const p = await ctx.invoke('pick_skin', { folder: kind === 'folder' });
+    if (p) openSkin(p);
+  } catch (e) { ctx.toast(String(e), 'error'); }
+}
+ctx.pickSkin = pickSkin;
+
+let deadlockStep = '';
+ctx.listen('deadlock://step', ({ payload }) => { deadlockStep = String(payload || ''); if (opening) ctx.busy('Opening skin · ' + deadlockStep); });
+let opening = false;
+
+export async function openSkin(path) {
+  if (!ctx.engine) return;
+  opening = true;
+  ctx.busy('Opening ' + skinTitle(path));
+  // the first Deadlock skin downloads the decoder (s2v): its progress shows in place of "Opening skin"
+  let fetching = false;
+  const watch = setInterval(async () => {
+    const s = await ctx.invoke('deadlock_decoder_status').catch(() => null);
+    if (s?.state === 'downloading') { ctx.busy(`Getting the Deadlock decoder (once) · ${s.percent ?? 0}%`); fetching = true; }
+    else if (s?.state === 'installing') ctx.busy('Getting the Deadlock decoder (once) · unpacking');
+    else if (s?.state === 'error') ctx.busy('Deadlock decoder: ' + (s.message || 'failed'));
+    else if (fetching) { ctx.busy('Opening skin' + (deadlockStep ? ' · ' + deadlockStep : '')); fetching = false; }
+  }, 500);
+  try {
+    const opened = await ctx.invoke('open_skin', { path }).finally(() => { clearInterval(watch); opening = false; });
+    if (!opened.models?.length) throw new Error('No champion model was found in there. Open the .modpkg / .fantome file of the skin, or its unpacked folder.');
+    const otherSkin = opened.root !== S.root;
+    Object.assign(S, { game: opened.game, root: opened.root, name: opened.name, models: opened.models });
+    await rememberRecent(opened.root);
+    const restored = otherSkin && await useSkinSettings(settings, opened.root);
+    buildModelRow();
+    await loadModel(opened.models[0].id, { restored, otherSkin });
+  } catch (err) {
+    console.error(err);
+    ctx.toast(String(err.message || err), 'error');
+  } finally {
+    ctx.busy(null);
+  }
+}
+ctx.openSkin = openSkin;
+
+function buildModelRow() {
+  const row = $('model-row');
+  row.replaceChildren();
+  row.hidden = S.models.length < 2;
+  if (S.models.length > 1) {
+    const pick = { id: S.models[0].id };
+    row.append('Model');
+    ui.select(row, null, pick, 'id', S.models.map((m) => [m.id, m.label + (m.duplicates ? ` (+${m.duplicates} same)` : '')]), { onChange: (id) => loadModel(id, {}) });
+  }
+  $('skin-name').textContent = skinTitle(S.root);
+  $('skin-name').title = S.root;
+  $('st-skin').textContent = S.root;
+  $('btn-live').hidden = S.game !== 'deadlock';
+}
+
+let loadSeq = 0;
+/** Loads one model of the open skin (only the newest of overlapping loads goes on screen). */
+export async function loadModel(id, { restored = false, otherSkin = false } = {}) {
+  const seq = ++loadSeq;
+  const stale = () => seq !== loadSeq;
+  const label = S.models.find((m) => m.id === id)?.label || 'model';
+  ctx.busy('Loading ' + label);
+  try {
+    const bytes = await ctx.invoke('load_model', { id: Number(id) });
+    const clipBytes = await (S.game === 'deadlock' ? ctx.invoke('deadlock_load_animations', { id: Number(id) }) : ctx.invoke('load_animations', { modelId: Number(id) })).catch((e) => { ctx.toast('The animations could not be read: ' + e, 'error'); return null; });
+    if (stale()) return false;
+    S.thumbToken++;
+    if (S.poseMode) ctx.setPoseMode(false);
+    const info = ctx.engine.setModel(new Uint8Array(bytes));
+    const clips = clipBytes ? ctx.engine.setClips(new Uint8Array(clipBytes)) : [];
+    // a focus point picked on the last character means nothing for this one: every new model starts sharp on its face
+    if (settings.dof.focus === 'point') settings.dof.focus = 'face';
+    ctx.engine.setSettings(JSON.stringify(settings));
+    Object.assign(S, {
+      loaded: true, modelId: id, modelLabel: label, parts: info.parts.map((p) => ({ ...p })), clips: clips.map((c) => ({ ...c })),
+      clipIndex: -1, time: 0, playing: false, selectedBone: -1, hoverBone: -1,
+      posesRanked: false, poseFilter: 'all', poseFilterTouched: false, angle: null,
+    });
+    for (const k of Object.keys(S.adjust)) S.adjust[k] = 0;
+    document.body.classList.remove('empty');
+    ctx.layout();
+    buildPartsList();
+    buildFormRow();
+    buildPoseTiles();
+    $('st-skin').textContent = `${S.root}  ·  ${label}  ·  ${info.vertices.toLocaleString()} vertices, ${info.bones} bones, ${clips.length} animations`;
+
+    // open on the calmest idle frame (a Deadlock hero on the game's own standing idle)
+    const first = ctx.engine.openingPose(S.game === 'deadlock');
+    selectAnimation(first ? first.index : -1, first ? first.time : null);
+    ctx.frameShot('Thumbnail', true);
+    await autoExposure();
+    if (stale()) return false;
+    ctx.syncTimeline(true);
+    ctx.updateReadout();
+    if (otherSkin) saveSettings(settings); // a skin seen for the first time keeps what it opened with
+    ui.refreshAll();
+    ctx.emit('model', { restored });
+    generatePoseThumbs();
+    return true;
+  } catch (err) {
+    console.error(err);
+    if (!stale()) ctx.toast('Could not load this model: ' + (err.message || err), 'error');
+    return false;
+  } finally {
+    if (!stale()) ctx.busy(null);
+  }
+}
+ctx.loadModel = loadModel;
+
+/**
+ * Keeps any skin from washing out: while more than 2% of the character sits at full white, the exposure comes down
+ * 0.25 EV (at most 1.5 EV). Picture mode only.
+ */
+export async function autoExposure() {
+  if (!S.loaded) return;
+  S.autoEV = await ctx.engine.autoExposure();
+  if (S.mode === 'video') ctx.engine.setAutoExposure(0);
+  if (S.autoEV < 0) console.info('auto exposure for this skin:', S.autoEV, 'EV');
+}
+ctx.autoExposure = autoExposure;
+
+/*
+ * Forms: some skins keep a second form or a mount in the same mesh, hidden until the game shows it (Rimuru's wolf).
+ * Those parts (hidden at start, not effects) are offered: the skin as it starts, with one of them, or that one alone.
+ * A Deadlock hero's hidden meshes are ability props, not forms (Parts shows them).
+ */
+function buildFormRow() {
+  const row = $('form-row');
+  row.replaceChildren();
+  const base = S.parts.map((p, i) => ({ ...p, i })).filter((p) => !p.effect && p.visible);
+  const alts = S.game === 'deadlock' ? [] : S.parts.map((p, i) => ({ ...p, i })).filter((p) => !p.effect && !p.visible);
+  row.hidden = !alts.length || !base.length;
+  if (row.hidden) return;
+  const name = $('skin-name').textContent || 'Skin';
+  const nice = (p) => prettyName(p.name);
+  const opts = [['base', name]];
+  for (const p of alts) opts.push(['with:' + p.name, name + ' + ' + nice(p)], ['only:' + p.name, nice(p) + ' only']);
+  const pick = { form: 'base' };
+  const note = ui.el('span', { class: 'note', hidden: true });
+  let framingBefore = S.framing;
+  const cache = new Map();
+  row.append('Form');
+  ui.select(row, null, pick, 'form', opts, {
+    onChange: async (v) => {
+      const [kind, partName] = v.split(':');
+      const part = alts.find((p) => p.name === partName);
+      let shows = null;
+      if (part) {
+        if (!cache.has(part.i)) { ctx.busy('Finding the animations with ' + nice(part)); cache.set(part.i, ctx.engine.animationsShowing(part.i)); ctx.busy(null); }
+        shows = cache.get(part.i);
+      }
+      for (const p of base) { S.parts[p.i].visible = kind !== 'only'; ctx.engine.setPartShown(p.i, kind !== 'only'); }
+      for (const p of alts) { S.parts[p.i].visible = p === part; ctx.engine.setPartShown(p.i, p === part); }
+      buildPartsList();
+      note.hidden = !part;
+      if (part) {
+        const loops = shows.filter((s) => !s.handover), more = shows.length - loops.length;
+        note.textContent = !shows.length
+          ? `None of this skin's animations show ${nice(part)}; it may stay tiny or out of place.`
+          : `${nice(part)} shows in ${(loops.length ? loops : shows).map((s) => prettyName(S.clips[s.index].name)).join(', ')}` + (loops.length && more ? ` and ${more} animation${more > 1 ? 's' : ''} going into or out of it.` : '.');
+      }
+      const now = shows && shows.find((s) => s.index === S.clipIndex);
+      if (shows && shows.length && (!now || (now.handover && !shows[0].handover))) selectAnimation(shows[0].index);
+      else ctx.emit('pose');
+      if (part) { if (S.framing !== 'Full body') framingBefore = S.framing; ctx.frameShot('Full body'); } else ctx.frameShot(framingBefore || 'Thumbnail');
+    },
+  });
+  row.append(note);
+}
+
+/* ------------------------------------------------------------ recent skins and the skin menu */
+
+let recent = [];
+async function rememberRecent(root) {
+  setKey('lastFolder', root);
+  recent = [root, ...recent.filter((r) => r.toLowerCase() !== root.toLowerCase())].slice(0, 8);
+  setKey('recent', recent);
+  buildSkinMenu();
+  buildRecent();
+}
+
+export async function loadRecent() {
+  const last = await getKey('lastFolder');
+  const list = await getKey('recent');
+  recent = Array.isArray(list) ? list.filter((x) => typeof x === 'string') : [];
+  if (last && !recent.some((r) => r.toLowerCase() === String(last).toLowerCase())) recent.unshift(last);
+  buildSkinMenu();
+  buildRecent();
+  return last;
+}
+
+function buildRecent() {
+  const host = $('recent');
+  host.replaceChildren();
+  if (!recent.length) return;
+  host.append(ui.el('span', { class: 'cap', text: 'Last opened' }));
+  for (const r of recent.slice(0, 4)) {
+    const parts = r.split(/[\\/]/).filter(Boolean);
+    const ext = (parts.at(-1).match(/\.(modpkg|fantome|zip|vpk|client|wad)$/i)?.[1] || 'folder').toLowerCase();
+    const where = parts.slice(-3, -1).join(' / ');
+    host.append(ui.el('button', { type: 'button', title: r, onclick: () => openSkin(r) }, [ui.el('b', { text: skinTitle(r) }), ui.el('span', { text: (ext === 'folder' ? 'Folder' : '.' + ext) + (where ? '  ·  ' + where : '') })]));
+  }
+}
+
+function buildSkinMenu() {
+  const menu = $('skin-menu');
+  const light = document.documentElement.dataset.theme === 'light';
+  const row = (text, side, run, title) => {
+    const b = ui.el('button', { type: 'button', title: title || null }, [ui.el('span', { text }), side ? ui.el('small', { text: side }) : null]);
+    b.addEventListener('click', (e) => { e.stopPropagation(); menu.classList.remove('open'); run(); });
+    return b;
+  };
+  menu.replaceChildren(row('Open skin file…', 'Ctrl O', () => pickSkin('file')), row('Open unpacked folder…', '', () => pickSkin('folder')));
+  if (recent.length) {
+    menu.append(ui.el('hr'), ui.el('div', { class: 'mh', text: 'Recent' }));
+    for (const r of recent) menu.append(row(skinTitle(r), '', () => openSkin(r), r));
+  }
+  menu.append(ui.el('hr'), row(light ? 'Dark theme' : 'Light theme', '', () => applyTheme(light ? 'dark' : 'light')));
+}
+export function applyTheme(theme) {
+  document.documentElement.dataset.theme = theme;
+  setKey('theme', theme);
+  buildSkinMenu();
+}
+$('btn-skin').addEventListener('click', (e) => { e.stopPropagation(); $('skin-menu').classList.toggle('open'); });
+document.addEventListener('click', () => $('skin-menu').classList.remove('open'));
+$('btn-open-file').addEventListener('click', () => pickSkin('file'));
+$('btn-open-folder').addEventListener('click', () => pickSkin('folder'));
+$('btn-live').addEventListener('click', () => ctx.invoke('live_open').catch((e) => ctx.toast('Deadlock live: ' + e, 'error')));
+export { filterPoseTiles };
