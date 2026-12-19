@@ -221,38 +221,18 @@ function fallbackVideoBar(m) {
 }
 
 function lockedText() {
-  return 'Video needs your After Effects templates folder (the one with "Spotlight Template" or "Deadlock Template").';
+  return 'Video needs your After Effects templates folder. Click to choose it.';
 }
 
 /** Video is locked until the After Effects templates folder is known: ask for it, then open Video. */
-let askVeil = null;
-function askTemplates() {
-  if (!askVeil) {
-    const msg = ui.el('p', { text: lockedText() });
-    const err = ui.el('p', { class: 'err', hidden: true });
-    const pick = ui.el('button', { type: 'button', class: 'primary', text: 'Choose folder…' });
-    const cancel = ui.el('button', { type: 'button', text: 'Not now' });
-    const sheet = ui.el('div', { class: 'wn-sheet', role: 'dialog', 'aria-label': 'After Effects templates folder' }, [
-      ui.el('div', { class: 'wn-head' }, [ui.el('b', { text: 'Choose your templates folder' })]),
-      msg, err,
-      ui.el('div', { class: 'wn-foot' }, [cancel, pick]),
-    ]);
-    askVeil = ui.dialog(sheet, pick);
-    const hide = askVeil.hide;
-    cancel.addEventListener('click', hide);
-    pick.addEventListener('click', async () => {
-      err.hidden = true;
-      try {
-        const s = await ctx.invoke('templates_pick');
-        if (!s) return;
-        await ctx.readStatus();
-        if (S.access.video) { hide(); setMode('video'); }
-      } catch (e) { err.textContent = String(e.message || e); err.hidden = false; }
-    });
-    askVeil.err = err;
-  }
-  askVeil.err.hidden = true;
-  askVeil.open();
+let asking = false;
+async function askTemplates() {
+  if (asking) return;
+  asking = true;
+  try {
+    const { openTemplatesDialog } = await import('../video.js');
+    openTemplatesDialog(ctx, () => setMode('video'));
+  } finally { asking = false; }
 }
 ctx.askTemplates = askTemplates;
 
@@ -455,10 +435,6 @@ export function buildPanel() {
 
   /* ===== Video / Map / Camera path / Thumbnail: mount points ===== */
   ui.header(R.motion, 'Animation');
-  ui.header(L.scene, 'Map');
-  ui.header(R.scene, 'Scene');
-  ui.header(L.shot, 'Camera path');
-  ui.header(R.shot, 'Camera path');
   ui.header(L.thumb, 'Layers');
 
   /* ===== Export (under the right panel) ===== */

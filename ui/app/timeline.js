@@ -1,6 +1,6 @@
 // Timeline under the picture: play / pause, frame steps, best frame, scrubbing and the filmstrip (app.js timeline).
 // In Video mode W2's studio takes the timeline over by setting ctx.videoTimeline = { time, length, name, rate,
-// playing, togglePlay(), step(dir), scrub(p) }.
+// playing, busy, aspect, togglePlay(), step(dir), scrub(p), frameAt(p, w, h) }.
 import { icon } from './icons.js';
 import { ctx, $, nextFrame, prettyName, putPixels } from './core.js';
 import * as ui from './ui.js';
@@ -61,7 +61,7 @@ export function syncTimeline(rebuild = false) {
   let t = 0, dur = 0, name = '', meta = '', rate = '', playing = S.playing;
   const v = vt();
   const c = clip();
-  if (v) { t = v.time; dur = v.length; name = v.name || ''; rate = v.rate || ''; playing = v.playing; }
+  if (v) { t = v.time; dur = v.length; name = v.name || ''; rate = v.rate || ''; meta = v.meta || ''; playing = v.playing; }
   else if (c) {
     t = S.time; dur = c.duration;
     const fps = c.fps || 30, frames = Math.max(1, Math.round(dur * fps));
@@ -74,7 +74,8 @@ export function syncTimeline(rebuild = false) {
   $('clip-rate').textContent = rate;
   $('time-label').textContent = active ? `${fmtTime(t)} / ${fmtTime(dur)}` : '';
   const p = active ? Math.min(1, Math.max(0, t / dur)) : 0;
-  $('phl').style.left = p * 100 + '%'; $('past').style.width = p * 100 + '%';
+  // the 2px playhead stays whole at both ends of the track
+  $('phl').style.left = `calc(${p * 100}% - ${p * 2}px)`; $('past').style.width = p * 100 + '%';
   $('phl').hidden = !active;
   const best = !v && c?.best != null && active;
   $('best-mark').hidden = !best;
@@ -82,6 +83,7 @@ export function syncTimeline(rebuild = false) {
   $('btn-best').disabled = !best;
   $('btn-best').hidden = !best; // nothing to jump to (Video mode, or a clip without a best frame): no dead button
   const play = $('btn-play');
+  for (const id of ['btn-prev', 'btn-play', 'btn-next']) $(id).disabled = !active || !!v?.busy;
   if (play.dataset.icon !== (playing ? 'pause' : 'play')) {
     play.dataset.icon = playing ? 'pause' : 'play';
     play.replaceChildren(icon(play.dataset.icon, 16));
@@ -129,6 +131,7 @@ ctx.generateStripSoon = () => { clearTimeout(stripTimer); stripTimer = setTimeou
 async function generateStrip() {
   const token = ++stripToken;
   const strip = $('strip');
+  if (vt()?.frameAt && strip.clientWidth) { videoStrip(token, strip); return; }
   const width = strip.clientWidth;
   const count = Math.max(4, Math.min(24, Math.floor(width / 56)));
   const c = clip();
@@ -149,6 +152,27 @@ async function generateStrip() {
       const bh = Math.max(box.h * 0.66, 24), bw = bh * (cv.width / cv.height);
       g.drawImage(src, box.cx - bw / 2, box.y - bh * 0.04, bw, bh, 0, 0, cv.width, cv.height);
     }
+    await nextFrame();
+  }
+}
+/** Video mode: the move itself along the track, in the video's own shape (the old frames stay until redrawn). */
+async function videoStrip(token, strip) {
+  const { aspect } = vt(), h = strip.clientHeight || 40, width = strip.clientWidth;
+  const count = Math.max(4, Math.min(24, Math.round(width / (h * aspect))));
+  const cw = Math.round((width / count) * 2), ch = h * 2, fw = Math.round(ch * aspect);
+  let canvases = [...strip.children];
+  if (canvases.length !== count || canvases[0].tagName !== 'CANVAS' || canvases[0].width !== cw || canvases[0].height !== ch) {
+    canvases = Array.from({ length: count }, () => ui.el('canvas', { width: cw, height: ch }));
+    strip.replaceChildren(...canvases);
+  }
+  const src = ui.el('canvas', { width: fw, height: ch });
+  for (let i = 0; i < count; i++) {
+    while (S.exporting || S.orbiting || vt()?.playing) { await nextFrame(); if (token !== stripToken) return; }
+    const pic = await vt()?.frameAt((i + 0.5) / count, fw, ch);
+    if (token !== stripToken || !vt()) return;
+    const g = canvases[i].getContext('2d');
+    g.clearRect(0, 0, cw, ch);
+    if (pic) { putPixels(src.getContext('2d'), pic); g.drawImage(src, Math.round((cw - fw) / 2), 0); }
     await nextFrame();
   }
 }
