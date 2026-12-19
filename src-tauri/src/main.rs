@@ -154,6 +154,8 @@ async fn pick_skin(folder: bool, app: tauri::AppHandle) -> Option<String> {
 }
 
 fn main() {
+    let mut context = tauri::generate_context!();
+    updater::allow_local_feed(context.config_mut());
     let mut builder = tauri::Builder::default();
     // one Huss at a time; automated checks (SKINSHOT_TEST=1) may run several side by side
     if !paths::test_mode() {
@@ -276,7 +278,7 @@ fn main() {
             live::live_on_top,
             live::live_fit,
         ])
-        .build(tauri::generate_context!())
+        .build(context)
         .expect("Huss failed to start")
         .run(|app, event| {
             if let tauri::RunEvent::Exit = event {

@@ -156,18 +156,28 @@ fn test_footages() -> PathBuf {
 
 static LOADER: OnceLock<PathBuf> = OnceLock::new();
 
-/// Called once at startup with the bundled resource's path.
-pub fn set_deadlock_loader(p: PathBuf) {
-    let _ = LOADER.set(p);
+/// `\\?\D:\x` as `D:\x`: Tauri's resource folder comes in that form, which to After Effects' `new File(...)` is not a drive path.
+pub fn plain(p: &Path) -> PathBuf {
+    let s = p.to_string_lossy();
+    if let Some(share) = s.strip_prefix(r"\\?\UNC\") {
+        return PathBuf::from(format!(r"\\{share}"));
+    }
+    s.strip_prefix(r"\\?\").map(PathBuf::from).unwrap_or_else(|| p.to_path_buf())
 }
 
-/// ae\Deadlock Loader.jsx: the bundled resource, else the repo copy (dev builds and tests).
+/// Called once at startup with the bundled resource's path.
+pub fn set_deadlock_loader(p: PathBuf) {
+    let _ = LOADER.set(plain(&p));
+}
+
+/// ae\Deadlock Loader.jsx: the bundled resource; the repo copy in dev builds and tests.
 pub fn deadlock_loader() -> PathBuf {
-    LOADER
-        .get()
-        .filter(|p| p.exists())
-        .cloned()
-        .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("ae").join("Deadlock Loader.jsx"))
+    let bundled = LOADER.get().cloned();
+    if cfg!(any(debug_assertions, test)) && !bundled.as_ref().is_some_and(|p| p.exists()) {
+        return Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("ae").join("Deadlock Loader.jsx");
+    }
+    // an installed copy never looks at the PC it was built on: a missing file is reported by its real place
+    bundled.unwrap_or_else(|| PathBuf::from("ae").join("Deadlock Loader.jsx"))
 }
 
 /// A skin's folder name: `\/:*?"<>|` become spaces, whitespace collapses, at most 80 characters (UTF-16 units, as JS).
@@ -224,6 +234,13 @@ mod tests {
         assert_eq!(templates_from(None, Some(r#"{"templates":"D:/W"}"#), home), PathBuf::from("D:/W"));
         assert_eq!(templates_from(Some(String::new()), Some("not json"), home), home.join("Templates"));
         assert_eq!(templates_from(None, None, home), home.join("Templates"));
+    }
+
+    #[test]
+    fn plain_paths() {
+        assert_eq!(plain(Path::new(r"\\?\D:\Huss\ae\Deadlock Loader.jsx")), PathBuf::from(r"D:\Huss\ae\Deadlock Loader.jsx"));
+        assert_eq!(plain(Path::new(r"\\?\UNC\pc\share\ae")), PathBuf::from(r"\\pc\share\ae"));
+        assert_eq!(plain(Path::new(r"D:\Huss")), PathBuf::from(r"D:\Huss"));
     }
 
     #[test]

@@ -2,7 +2,8 @@
 //!
 //! The installed app looks for a newer release 5 s after it starts and every 4 hours, and downloads it quietly. The
 //! page shows "Restart to update" (update_install); if it is never clicked, the update is put in when the app
-//! closes. SKINSHOT_UPDATE_URL points it at another latest.json (for testing, also in debug builds).
+//! closes. SKINSHOT_UPDATE_URL points it at another latest.json (for testing, also in debug builds; plain http is
+//! accepted from this PC only). The signature is always checked.
 //! State event `huss://update`: { state: "idle" | "downloading" | "ready", version?, percent? }.
 
 use serde::Serialize;
@@ -39,6 +40,21 @@ fn send<R: Runtime>(app: &AppHandle<R>, s: UpdateState) {
 /// The public key from tauri.conf.json (plugins.updater.pubkey); empty until a signing key is made.
 fn pubkey<R: Runtime>(app: &AppHandle<R>) -> String {
     app.config().plugins.0.get("updater").and_then(|u| u.get("pubkey")).and_then(|k| k.as_str()).unwrap_or("").trim().to_string()
+}
+
+/// http://127.0.0.1 or http://localhost: a release folder served on this PC.
+fn is_local_http(url: &str) -> bool {
+    url.parse::<tauri::Url>().is_ok_and(|u| u.scheme() == "http" && matches!(u.host_str(), Some("127.0.0.1" | "localhost")))
+}
+
+/// Release builds of the updater plugin refuse anything but https, so trying an update from this PC before it is
+/// published (docs/port/RELEASING.md) needs the switch. Called before the app is built.
+pub fn allow_local_feed(config: &mut tauri::Config) {
+    if std::env::var("SKINSHOT_UPDATE_URL").is_ok_and(|u| is_local_http(&u))
+        && let Some(serde_json::Value::Object(o)) = config.plugins.0.get_mut("updater")
+    {
+        o.insert("dangerousInsecureTransportProtocol".into(), true.into());
+    }
 }
 
 async fn check<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
@@ -139,4 +155,17 @@ pub fn update_install(app: AppHandle, updates: tauri::State<'_, Updates>) -> boo
         s.flush();
     }
     install(&updates, true)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn local_feeds_only() {
+        assert!(super::is_local_http("http://127.0.0.1:8765/latest.json"));
+        assert!(super::is_local_http("http://localhost:8765/latest.json"));
+        assert!(!super::is_local_http("http://127.0.0.1.example.com/latest.json"));
+        assert!(!super::is_local_http("http://example.com/latest.json"));
+        assert!(!super::is_local_http("https://127.0.0.1/latest.json")); // allowed anyway
+        assert!(!super::is_local_http("127.0.0.1"));
+    }
 }
