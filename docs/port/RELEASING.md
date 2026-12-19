@@ -81,7 +81,8 @@ node scripts/release-tauri.js --dry                    # unsigned installer only
 - Needs the GitHub CLI (`gh auth status` signed in to an account that can publish to `oldeeey/Huss`).
 - The release is tagged on the branch you are on (`git rev-parse --abbrev-ref HEAD`); set
   `$env:HUSS_RELEASE_BRANCH = 'tauri'` to be sure.
-- NSIS dislikes long paths: `$env:HUSS_TARGET_DIR = 'C:\hussb'` builds somewhere short.
+- NSIS dislikes long paths: `$env:HUSS_TARGET_DIR = 'C:\hussb'` builds the app somewhere short. The engine (wasm) is
+  always built in the repo's own `target`, where `scripts/build-engine.ps1` reads it back.
 - A release build takes several GB in `target\release`; delete it afterwards if the disk is tight.
 
 ## The first 2.0 release
@@ -101,8 +102,10 @@ node scripts/release-tauri.js --dry                    # unsigned installer only
      Settings > Apps lists one Huss (2.0.0), and the folder has no Electron files left (`resources\`, `locales\`,
      `*.pak`, `Uninstall Huss.exe`). 2.0 shows 1.x's last skin, settings, per-skin looks, thumbnail edits and
      After Effects forms (imported once from 1.x's localStorage; `crash.log` says how many keys).
-   - **2.x to 2.x**: install 2.0, then build 2.0.1 the same way and run 2.0 with `SKINSHOT_UPDATE_URL` pointing at
-     its `latest.json` (served the same way).
+   - **2.x to 2.x**: install 2.0, then build 2.0.1 the same way. Change the `url` in its `latest.json` to
+     `http://127.0.0.1:8765/Huss-Setup-2.0.1.exe`, serve `dist\2.0.1` the same way, and start 2.0 with
+     `$env:SKINSHOT_UPDATE_URL = 'http://127.0.0.1:8765/latest.json'`. Plain http is accepted from 127.0.0.1 and
+     localhost only, and the signature is checked as always.
 4. Promote it: `gh release edit v2.0.0 -R oldeeey/Huss --prerelease=false --latest`.
    1.x copies pick it up within 4 hours or on their next start, download it quietly, show "Restart to update",
    and put it in when clicked or when they close.
@@ -123,9 +126,30 @@ the newest 2.x.
   builder's id for `com.oldeeey.huss`) and install 2.x there when `--updated` is given and 2.x is not installed yet.
 - After the files are in, the hooks delete Electron's files from that folder (2.x's `huss.exe` replaces `Huss.exe`),
   remove 1.x's uninstall entry and registry key, point any shortcut still aimed at the old `Huss.exe` (desktop,
-  Start menu, taskbar pin) at 2.x, and start 2.x when `--force-run` was given.
-- Installed by hand while 1.x lives elsewhere: 2.x goes where the installer says (default `%LOCALAPPDATA%\Huss`), and
-  the hooks remove the old 1.x folder and entry. If 1.x is running at that moment its folder is left alone.
+  Start menu, taskbar pin) at 2.x with its icon and folder, and start 2.x when `--force-run` was given. Files the
+  user put in the folder stay. An update adds no shortcuts, so one the user removed or moved does not come back.
+- Installed by hand with 1.x on the PC: the folder page starts at 1.x's folder, so shortcuts kept anywhere still work.
+  With another folder picked, the hooks remove the old 1.x files and entry there. If 1.x is running at that moment its
+  folder is left alone.
 - On its first start 2.x copies 1.x's localStorage (`%APPDATA%\SkinShot Studio\Local Storage\leveldb`) to a temp
   folder, imports the `skinshot.*` keys it does not have yet into `%APPDATA%\SkinShot Studio\settings\`, and records
   `migrated127` so it never runs again (`src-tauri/src/migrate.rs`).
+
+## What the installer needs and leaves
+
+- WebView2: Windows 11 and up to date Windows 10 have it. Without it the installer downloads Microsoft's bootstrapper
+  and runs it quietly (Tauri's default), so that PC has to be online. Nothing else is needed: the Visual C++ runtime
+  is linked into the exe.
+- ffmpeg is not shipped. Huss looks for it on PATH, in winget's links folder, in `C:\ffmpeg\bin` and in
+  `C:\Program Files\ffmpeg\bin`, and says `winget install ffmpeg` when a video is exported without it.
+- Source 2 Viewer is not shipped. It is only fetched (68 MB, once) for a Deadlock file Huss's own reader can't do.
+- Uninstalling keeps the settings. With "Delete the application data" ticked it also removes Huss's settings and caches
+  in `%APPDATA%\SkinShot Studio` and `%LOCALAPPDATA%\SkinShot Studio`, but never `Templates\` or `exports\`.
+
+## Trying the installer without touching an installed Huss
+
+Never run a test build of the real installer on a PC whose Huss you want to keep: it replaces 1.x. Build a copy with
+another identity through `cargo tauri build --config <overlay>`: its own `productName`, `mainBinaryName`, `identifier`
+and `bundle.publisher`, and an `installerHooks` file that defines `HUSS_OLD_GUID`, `HUSS_OLD_UNINSTKEY`, `HUSS_OLD_KEY`,
+`HUSS_DESKTOP`, `HUSS_STARTMENU`, `HUSS_TASKBAR`, `HUSS_DATA_ROAMING` and `HUSS_DATA_LOCAL` as scratch places before it
+includes `${TAURIDIR}\nsis\hooks.nsh`. Check the generated `target\release\nsis\x64\installer.nsi` before running it.
