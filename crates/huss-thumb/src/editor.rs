@@ -4,8 +4,8 @@
 
 use crate::color::{hex_to_rgb, DESIGN};
 use crate::compositor::{Compositor, Item, Replacement, Resources};
-use crate::edits::{DarkEdit, Edits, LayerEdit};
-use crate::extras::{finish, style_fx, Extra};
+use crate::edits::{DarkEdit, Edits, Finish, LayerEdit};
+use crate::extras::{finish_rows, grades, style_fx, Extra};
 use crate::fonts::FontBook;
 use crate::image::Rgba;
 use crate::model::{Kind, Layer};
@@ -24,7 +24,11 @@ pub struct Session {
     versions: u64,
     made_key: String,
     oval: Option<(Canvas, f64, f64, f64, f64)>,
-    extras: HashMap<String, (String, Extra)>,
+    /// The finished picture as last drawn (straight RGBA), its grade, and the part nobody was given yet (`view`).
+    out: Vec<u8>,
+    grade: Option<Finish>,
+    unseen: Area,
+    previews: HashMap<String, (String, Rgba)>,
 }
 
 fn is_render(l: &Layer) -> bool {
@@ -59,7 +63,7 @@ impl Session {
             }
         }
         let res = Resources { images, masks, fonts, replace: HashMap::new(), made_mask: None, icon: None };
-        Session { game: t.game, key: t.key, comp: Compositor::new(t.model), res, versions: 0, made_key: String::new(), oval: None, extras: HashMap::new() }
+        Session { game: t.game, key: t.key, comp: Compositor::new(t.model), res, versions: 0, made_key: String::new(), oval: None, out: Vec::new(), grade: None, unseen: Area::default(), previews: HashMap::new() }
     }
 
     pub fn model(&self) -> &crate::model::Model {
@@ -175,7 +179,7 @@ impl Session {
         let sigma = 6.0 + de.soft.unwrap_or(0.85) * 24.0;
         let p = (sigma * 3.0).ceil();
         let base = padded(&small, p as u32);
-        let mut soft = blurred(&base, sigma, 0.0, 0.0);
+        let mut soft = soft(&base, sigma, (0.0, 0.0), None, [0.0; 3], 1.0);
         let mut d = get_image_data(&soft);
         let top = 0.62 - de.spread.unwrap_or(0.7) * 0.46;
         for px in d.chunks_exact_mut(4) {
@@ -201,7 +205,7 @@ impl Session {
         }
         self.oval.clone()
     }
-    /// The background's mask: white (shows) except where the dark shape is (followMask).
+    /// The background's mask put in place, made again when it would come out differently.
     fn follow_mask(&mut self, edits: &Edits) {
         let key = self.follow_key(edits);
         let Some(bg) = self.bg_layer() else {
@@ -211,46 +215,58 @@ impl Session {
         if key == self.made_key && self.res.made_mask.is_some() {
             return;
         }
-        let (w, h) = (self.comp.w as f64, self.comp.h as f64);
-        let de = edits.dark.clone().unwrap_or_default();
-        let mode = self.dark_mode(&de);
-        let mut full = canvas(self.comp.w, self.comp.h);
-        fill_all(&mut full, [255.0; 3], 1.0, BlendMode::SourceOver);
-        if de.hidden != Some(true) {
-            let s = de.scale.unwrap_or(1.0);
-            let tf = Mat([s, 0.0, 0.0, s, de.x.unwrap_or(0.0) + w / 2.0 - (w / 2.0) * s, de.y.unwrap_or(0.0) + h / 2.0 - (h / 2.0) * s]);
-            let alpha = de.amount.unwrap_or(1.0).clamp(0.0, 1.0) as f32;
-            if mode == "follow" {
-                let k = 1.0 / 8.0;
-                let (o, pad) = self.outline_darkness(&de, edits, k, w, h);
-                // drawn with a margin: the blur takes in what lies just outside the frame (as the canvas filter does)
-                let mg = 24.0;
-                let mut big = canvas(self.comp.w + 48, self.comp.h + 48);
-                let tfm = Mat::ID.translate(mg, mg).mul(&tf);
-                draw_rect(&mut big, &o, tfm.sk(), -pad / k, -pad / k, o.width() as f64 / k, o.height() as f64 / k, BlendMode::SourceOver, 1.0, FilterQuality::Bicubic);
-                blur(&mut big, 6.0);
-                draw(&mut full, &big, -24, -24, BlendMode::DestinationOut, alpha);
-            } else if let Some((o, x, y, ow, oh)) = self.template_darkness() {
-                draw_rect(&mut full, &o, tf.sk(), x, y, ow, oh, BlendMode::DestinationOut, alpha, FilterQuality::Bicubic);
-            }
-        }
+        let full = self.dark_mask(edits);
         self.made_key = key.clone();
         self.res.made_mask = Some((bg.id.clone(), full, key));
     }
+    /// The background's mask: white (shows) except where the dark shape is (followMask).
+    fn dark_mask(&mut self, edits: &Edits) -> Plane {
+        let (w, h) = (self.comp.w as f64, self.comp.h as f64);
+        let de = edits.dark.clone().unwrap_or_default();
+        let mode = self.dark_mode(&de);
+        let mut full = Plane { w: self.comp.w as usize, h: self.comp.h as usize, a: vec![255; w as usize * h as usize] };
+        if de.hidden == Some(true) {
+            return full;
+        }
+        let s = de.scale.unwrap_or(1.0);
+        let tf = Mat([s, 0.0, 0.0, s, de.x.unwrap_or(0.0) + w / 2.0 - (w / 2.0) * s, de.y.unwrap_or(0.0) + h / 2.0 - (h / 2.0) * s]);
+        let alpha = de.amount.unwrap_or(1.0).clamp(0.0, 1.0) as f32;
+        if mode == "follow" {
+            let k = 1.0 / 8.0;
+            let (o, pad) = self.outline_darkness(&de, edits, k, w, h);
+            // drawn with a margin: the blur takes in what lies just outside the frame (as the canvas filter does)
+            const MARGIN: usize = 24;
+            let tf = Mat::ID.translate(MARGIN as f64, MARGIN as f64).mul(&tf).sk();
+            let tf = tf.pre_concat(Transform::from_row((1.0 / k) as f32, 0.0, 0.0, (1.0 / k) as f32, (-pad / k) as f32, (-pad / k) as f32));
+            let mut big = Plane::of(&o).enlarged(tf, full.w + 2 * MARGIN, full.h + 2 * MARGIN);
+            big.blur(6.0);
+            // taken out of the white (destination-out), by how much for each alpha
+            let mut shades = canvas(256, 1);
+            for (a, p) in shades.data_mut().chunks_exact_mut(4).enumerate() {
+                p[3] = a as u8;
+            }
+            let mut left = canvas(256, 1);
+            fill_all(&mut left, [255.0; 3], 1.0, BlendMode::SourceOver);
+            draw(&mut left, &shades, 0, 0, BlendMode::DestinationOut, alpha);
+            let left = Plane::of(&left).a;
+            let fw = full.w;
+            rows(&mut full.a, fw, |y, d| {
+                for (y, d) in (y..).zip(d.chunks_exact_mut(fw)) {
+                    for (d, a) in d.iter_mut().zip(&big.a[(y + MARGIN) * big.w + MARGIN..]) {
+                        *d = left[*a as usize];
+                    }
+                }
+            });
+        } else if let Some((o, x, y, ow, oh)) = self.template_darkness() {
+            let mut c = canvas(self.comp.w, self.comp.h);
+            fill_all(&mut c, [255.0; 3], 1.0, BlendMode::SourceOver);
+            draw_rect(&mut c, &o, tf.sk(), x, y, ow, oh, BlendMode::DestinationOut, alpha, FilterQuality::Bicubic);
+            full = Plane::of(&c);
+        }
+        full
+    }
 
     /* ---------- the settings as drawn ---------- */
-    fn extras_of(&mut self, edits: &Edits) -> Vec<Extra> {
-        let mut out = Vec::new();
-        for d in &edits.extras {
-            let j = serde_json::to_string(d).unwrap_or_default();
-            let hit = self.extras.get(&d.id).filter(|(k, _)| *k == j).is_some();
-            if !hit {
-                self.extras.insert(d.id.clone(), (j, Extra::new(d)));
-            }
-            out.push(Extra::new(d));
-        }
-        out
-    }
     /// Title styles and fitted names put into the edits (drawnEdits).
     fn drawn_edits(&self, edits: &Edits, extras: &[Extra]) -> Edits {
         let mut out = edits.clone();
@@ -275,22 +291,54 @@ impl Session {
     }
 
     fn prepare(&mut self, edits: &Edits) -> (Edits, Vec<Extra>) {
-        let extras = self.extras_of(edits);
+        let extras: Vec<Extra> = edits.extras.iter().map(Extra::new).collect();
         self.follow_mask(edits);
         (self.drawn_edits(edits, &extras), extras)
     }
 
-    /// The thumbnail before the finishing grade (the editor's working picture).
-    pub fn render_work(&mut self, edits: &Edits, accent: Option<&str>) -> Canvas {
+    /// Brings the kept picture up to these edits: only what changed is drawn.
+    pub fn draw(&mut self, edits: &Edits, accent: Option<&str>) {
         let (eff, extras) = self.prepare(edits);
         let acc = accent.filter(|a| !a.is_empty()).map(hex_to_rgb);
-        self.comp.render(&eff, &self.res, acc, DESIGN, &extras)
+        let mut part = self.comp.render(&eff, &self.res, acc, DESIGN, &extras);
+        let grade = edits.finish.clone().filter(grades);
+        let work = self.comp.frame();
+        let (w, h) = (work.width() as usize, work.height() as usize);
+        if self.out.is_empty() || grade != self.grade {
+            self.out.resize(w * h * 4, 0);
+            part = Area::of(work);
+        }
+        self.grade = grade;
+        self.unseen = self.unseen.with(&part);
+        if part.is_empty() {
+            return;
+        }
+        let (row, y0, grade) = (w * 4, part.y0 as usize, &self.grade);
+        let cols = part.x0 as usize * 4..part.x1 as usize * 4;
+        rows(&mut self.out[y0 * row..part.y1 as usize * row], row, |y, d| {
+            let y = y0 + y;
+            for (o, s) in d.chunks_exact_mut(row).zip(work.data()[y * row..].chunks_exact(row)) {
+                o[cols.clone()].copy_from_slice(&s[cols.clone()]);
+            }
+            if let Some(f) = grade {
+                finish_rows(d, (w, h), y, &part, f);
+            }
+            for o in d.chunks_exact_mut(row) {
+                unpremultiply(&mut o[cols.clone()]);
+            }
+        });
     }
-    /// The finished thumbnail (1920x1080 straight RGBA, as exported).
+    /// The finished thumbnail (1920x1080 straight RGBA, as exported): put together anew from the layers.
     pub fn render(&mut self, edits: &Edits, accent: Option<&str>) -> Rgba {
-        let work = self.render_work(edits, accent);
-        let fin = finish(&work, edits.finish.as_ref());
-        to_rgba(fin.as_ref().unwrap_or(&work))
+        self.comp.forget_frame();
+        self.draw(edits, accent);
+        Rgba { width: self.comp.w, height: self.comp.h, data: self.out.clone() }
+    }
+    /// The finished thumbnail for the editor, as last drawn (`draw`): the part that changed since the last call
+    /// (everything with `all`) and the whole picture's pixels.
+    pub fn view(&mut self, all: bool) -> (Area, &[u8]) {
+        let part = std::mem::take(&mut self.unseen);
+        (if all { Area { x0: 0, y0: 0, x1: self.comp.w as i32, y1: self.comp.h as i32 } } else { part }, &self.out)
     }
 
     /// Every layer the editor can show, with its box on the picture (after a render, the boxes are those drawn).
@@ -391,47 +439,30 @@ impl Session {
 
     /// The layer list's previews (thumbnail.js paintThumbs): each listed layer as drawn, its see-through margins
     /// trimmed, fitted into a `tw` x `th` tile (the JS draws 80x48 for its 40x24 rows); the dark shape as the
-    /// frame, black where it darkens. Needs a render first (the kept pictures are what is shown).
+    /// frame, white where it darkens (also when it is hidden). Needs a render first (the kept pictures are what is
+    /// shown). Kept until a layer's picture changes.
     pub fn previews(&mut self, edits: &Edits, tw: u32, th: u32) -> Vec<(String, Rgba)> {
-        let mut out = Vec::new();
         let ids: Vec<String> = self.layer_info(edits).into_iter().filter(|l| l.section.is_some()).map(|l| l.id).collect();
-        let (w, h) = (self.comp.w as f64, self.comp.h as f64);
+        let mut out = Vec::new();
         for id in ids {
-            let mut tile = canvas(tw, th);
-            let (cw, ch) = (tw as f64, th as f64);
-            if id == "__dark" {
-                if let Some((_, m, _)) = &self.res.made_mask {
-                    let k = (cw / w).min(ch / h);
-                    let (dw, dh) = (w * k, h * k);
-                    let (x, y) = ((cw - dw) / 2.0, (ch - dh) / 2.0);
-                    let mut black = canvas(tw, th);
-                    let mut p = tiny_skia::Paint::default();
-                    p.set_color_rgba8(0, 0, 0, 255);
-                    black.fill_rect(tiny_skia::Rect::from_xywh(x as f32, y as f32, dw as f32, dh as f32).unwrap(), &p, Transform::identity(), None);
-                    draw_rect(&mut black, m, Transform::identity(), x, y, dw, dh, BlendMode::DestinationOut, 1.0, FilterQuality::Bicubic);
-                    tile = black;
-                }
-                out.push((id, to_rgba(&tile)));
+            let key = match self.comp.unit_of(&id) {
+                _ if id == "__dark" => format!("{} {tw} {th}", self.follow_key(&shown_dark(edits))),
+                Some(u) => format!("{} {tw} {th}", u.stamp),
+                None => String::new(),
+            };
+            if let Some((_, img)) = self.previews.get(&id).filter(|(k, _)| *k == key) {
+                out.push((id, img.clone()));
                 continue;
             }
-            if let Some(u) = self.comp.unit_of(&id) {
-                if let Some((bx, by, bw, bh)) = opaque_box(&u.canvas) {
-                    let pad = 3.0;
-                    let k = ((cw - pad * 2.0) / bw).min((ch - pad * 2.0) / bh);
-                    let (dw, dh) = (bw * k, bh * k);
-                    let tf = Transform::from_row(k as f32, 0.0, 0.0, k as f32, ((cw - dw) / 2.0 - bx * k) as f32, ((ch - dh) / 2.0 - by * k) as f32);
-                    // only the box's part of the picture
-                    let mut part = canvas(u.canvas.width(), u.canvas.height());
-                    draw(&mut part, &u.canvas, 0, 0, BlendMode::SourceOver, 1.0);
-                    let mut clip = tiny_skia::Mask::new(part.width(), part.height()).unwrap();
-                    if let Some(r) = tiny_skia::Rect::from_xywh(bx as f32, by as f32, bw as f32, bh as f32) {
-                        clip.fill_path(&tiny_skia::PathBuilder::from_rect(r), tiny_skia::FillRule::Winding, false, Transform::identity());
-                        part.apply_mask(&clip);
-                    }
-                    draw_tf(&mut tile, &part, tf, BlendMode::SourceOver, 1.0, FilterQuality::Bicubic);
-                }
-            }
-            out.push((id, to_rgba(&tile)));
+            let tile = if id == "__dark" {
+                let full = self.dark_mask(&shown_dark(edits));
+                dark_preview(&full, tw, th)
+            } else {
+                self.comp.unit_of(&id).and_then(|u| layer_preview(&u.canvas, tw, th)).unwrap_or_else(|| canvas(tw, th))
+            };
+            let img = to_rgba(&tile);
+            self.previews.insert(id.clone(), (key, img.clone()));
+            out.push((id, img));
         }
         out
     }
@@ -456,6 +487,44 @@ impl Session {
         }
         serde_json::Value::Object(m)
     }
+}
+
+/// The edits with the dark shape not hidden.
+fn shown_dark(edits: &Edits) -> Edits {
+    let mut e = edits.clone();
+    if let Some(d) = &mut e.dark {
+        d.hidden = None;
+    }
+    e
+}
+
+/// The dark shape from the mask it makes: white where it darkens, on the frame.
+fn dark_preview(mask: &Plane, tw: u32, th: u32) -> Canvas {
+    let (w, h, cw, ch) = (mask.w as f64, mask.h as f64, tw as f64, th as f64);
+    let k = (cw / w).min(ch / h);
+    let (dw, dh) = (w * k, h * k);
+    let (x, y) = ((cw - dw) / 2.0, (ch - dh) / 2.0);
+    let mut tile = canvas(tw, th);
+    let mut p = tiny_skia::Paint::default();
+    p.set_color_rgba8(255, 255, 255, 255);
+    tile.fill_rect(tiny_skia::Rect::from_xywh(x as f32, y as f32, dw as f32, dh as f32).unwrap(), &p, Transform::identity(), None);
+    draw_rect(&mut tile, &mask.black(), Transform::identity(), x, y, dw, dh, BlendMode::DestinationOut, 1.0, FilterQuality::Bicubic);
+    tile
+}
+
+/// A layer's picture trimmed and fitted into a tile.
+fn layer_preview(c: &Canvas, tw: u32, th: u32) -> Option<Canvas> {
+    let (bx, by, bw, bh) = opaque_box(c)?;
+    // only the box's part of the picture
+    let (x0, y0) = (bx.floor() as i32, by.floor() as i32);
+    let mut part = canvas((bx + bw).ceil() as u32 - x0 as u32, (by + bh).ceil() as u32 - y0 as u32);
+    draw(&mut part, c, -x0, -y0, BlendMode::SourceOver, 1.0);
+    let (cw, ch, pad) = (tw as f64, th as f64, 3.0);
+    let k = ((cw - pad * 2.0) / bw).min((ch - pad * 2.0) / bh);
+    let tf = Transform::from_row(k as f32, 0.0, 0.0, k as f32, ((cw - bw * k) / 2.0 + (x0 as f64 - bx) * k) as f32, ((ch - bh * k) / 2.0 + (y0 as f64 - by) * k) as f32);
+    let mut tile = canvas(tw, th);
+    draw_tf(&mut tile, &part, tf, BlendMode::SourceOver, 1.0, FilterQuality::Bicubic);
+    Some(tile)
 }
 
 /// titleCase: lower case, the first letter of each word (after a space or dash) upper.
