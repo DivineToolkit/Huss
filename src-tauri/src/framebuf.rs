@@ -14,7 +14,7 @@
 use crate::encoder::EncoderState;
 use std::sync::{Arc, Mutex, RwLock};
 
-/// The open buffers: the export they belong to and, per slot, the mapped memory (address, length).
+/// The open buffers: the export they belong to and, per slot, the mapped memory.
 #[derive(Default)]
 pub struct Shared {
     inner: Mutex<Option<Open>>,
@@ -22,11 +22,17 @@ pub struct Shared {
 
 struct Open {
     id: String,
-    slots: Vec<(usize, usize)>,
     /// Held (read) while the encoder copies out of a slot; closing waits for it (write).
     busy: Arc<RwLock<()>>,
+    bufs: Vec<Buffer>,
+}
+
+/// Shared memory with the page: where it is mapped and its length. Goes away with `shut`.
+pub struct Buffer {
+    pub ptr: usize,
+    pub len: usize,
     #[cfg(windows)]
-    bufs: Vec<SendBuf>,
+    buf: SendBuf,
 }
 
 /// A WebView2 shared buffer handle kept alive (and closed) on the main thread only; held here so the memory stays
@@ -39,17 +45,64 @@ unsafe impl Send for SendBuf {}
 fn close<R: tauri::Runtime>(w: &tauri::WebviewWindow<R>, open: Open) {
     // no slot is read any more once this is held (the memory goes away with Close)
     let _quiet = open.busy.write().unwrap_or_else(|e| e.into_inner());
+    shut(w, open.bufs);
+}
+
+/// Lets go of shared buffers: nothing may read or write them any more.
+pub fn shut<R: tauri::Runtime>(w: &tauri::WebviewWindow<R>, bufs: Vec<Buffer>) {
     #[cfg(windows)]
     {
-        let bufs = open.bufs;
         let _ = w.with_webview(move |_| unsafe {
             for b in bufs {
-                let _ = b.0.Close();
+                let _ = b.buf.0.Close();
             }
         });
     }
     #[cfg(not(windows))]
-    let _ = (w, open);
+    let _ = (w, bufs);
+}
+
+/// Makes `slots` shared buffers of `bytes` each and posts them to the page ('sharedbufferreceived' events with
+/// `{ huss: kind, id, slot }`).
+pub async fn make(window: &tauri::WebviewWindow, kind: &'static str, id: &str, bytes: u64, slots: u32) -> Result<Vec<Buffer>, String> {
+    #[cfg(windows)]
+    {
+        use webview2_com::Microsoft::Web::WebView2::Win32::*;
+        use windows::core::{HSTRING, Interface, PCWSTR};
+        let (tx, rx) = std::sync::mpsc::channel::<Result<Vec<Buffer>, String>>();
+        let id = id.to_string();
+        window
+            .with_webview(move |pv| {
+                let made = (|| unsafe {
+                    let core = pv.controller().CoreWebView2().map_err(|e| e.to_string())?;
+                    let core17: ICoreWebView2_17 = core.cast().map_err(|_| "WebView2 is too old for shared buffers".to_string())?;
+                    let env: ICoreWebView2Environment12 = pv.environment().cast().map_err(|_| "WebView2 is too old for shared buffers".to_string())?;
+                    let mut out = Vec::new();
+                    for slot in 0..slots {
+                        let buf = env.CreateSharedBuffer(bytes).map_err(|e| e.to_string())?;
+                        let mut ptr: *mut u8 = std::ptr::null_mut();
+                        buf.Buffer(&mut ptr).map_err(|e| e.to_string())?;
+                        let json = HSTRING::from(serde_json::json!({ "huss": kind, "id": id, "slot": slot }).to_string());
+                        core17
+                            .PostSharedBufferToScript(&buf, COREWEBVIEW2_SHARED_BUFFER_ACCESS_READ_WRITE, PCWSTR(json.as_ptr()))
+                            .map_err(|e| e.to_string())?;
+                        out.push(Buffer { ptr: ptr as usize, len: bytes as usize, buf: SendBuf(buf) });
+                    }
+                    Ok(out)
+                })();
+                let _ = tx.send(made);
+            })
+            .map_err(|e| e.to_string())?;
+        tauri::async_runtime::spawn_blocking(move || rx.recv_timeout(std::time::Duration::from_secs(10)))
+            .await
+            .map_err(|e| e.to_string())?
+            .map_err(|_| "The window did not answer.".to_string())?
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (window, kind, id, bytes, slots);
+        Err("Shared frame buffers need Windows.".into())
+    }
 }
 
 /// Makes `slots` shared buffers of `bytes` each for export `id` and posts them to the page. Closes any earlier ones.
@@ -62,48 +115,9 @@ pub async fn video_shared(id: String, bytes: u64, slots: u32, window: tauri::Web
     if let Some(old) = old {
         tokio::task::block_in_place(|| close(&window, old));
     }
-    #[cfg(windows)]
-    {
-        use webview2_com::Microsoft::Web::WebView2::Win32::*;
-        use windows::core::{HSTRING, Interface, PCWSTR};
-        let (tx, rx) = std::sync::mpsc::channel::<Result<Vec<(SendBuf, usize)>, String>>();
-        let id2 = id.clone();
-        window
-            .with_webview(move |pv| {
-                let made = (|| unsafe {
-                    let core = pv.controller().CoreWebView2().map_err(|e| e.to_string())?;
-                    let core17: ICoreWebView2_17 = core.cast().map_err(|_| "WebView2 is too old for shared buffers".to_string())?;
-                    let env: ICoreWebView2Environment12 = pv.environment().cast().map_err(|_| "WebView2 is too old for shared buffers".to_string())?;
-                    let mut out = Vec::new();
-                    for slot in 0..slots {
-                        let buf = env.CreateSharedBuffer(bytes).map_err(|e| e.to_string())?;
-                        let mut ptr: *mut u8 = std::ptr::null_mut();
-                        buf.Buffer(&mut ptr).map_err(|e| e.to_string())?;
-                        let json = HSTRING::from(serde_json::json!({ "huss": "frame", "id": id2, "slot": slot }).to_string());
-                        core17
-                            .PostSharedBufferToScript(&buf, COREWEBVIEW2_SHARED_BUFFER_ACCESS_READ_WRITE, PCWSTR(json.as_ptr()))
-                            .map_err(|e| e.to_string())?;
-                        out.push((SendBuf(buf), ptr as usize));
-                    }
-                    Ok(out)
-                })();
-                let _ = tx.send(made);
-            })
-            .map_err(|e| e.to_string())?;
-        let made = tauri::async_runtime::spawn_blocking(move || rx.recv_timeout(std::time::Duration::from_secs(10)))
-            .await
-            .map_err(|e| e.to_string())?
-            .map_err(|_| "The window did not answer.".to_string())??;
-        let slots = made.iter().map(|(_, p)| (*p, bytes as usize)).collect();
-        let bufs = made.into_iter().map(|(b, _)| b).collect();
-        *state.inner.lock().unwrap() = Some(Open { id, slots, busy: Arc::new(RwLock::new(())), bufs });
-        Ok(())
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = (id, window);
-        Err("Shared frame buffers need Windows.".into())
-    }
+    let bufs = make(&window, "frame", &id, bytes, slots).await?;
+    *state.inner.lock().unwrap() = Some(Open { id, busy: Arc::new(RwLock::new(())), bufs });
+    Ok(())
 }
 
 /// The page wrote a frame into `slot`: it goes to the encoder (returns once ffmpeg took it, like `video_frame`).
@@ -112,7 +126,7 @@ pub async fn video_frame_slot(id: String, slot: usize, state: tauri::State<'_, S
     let ((ptr, len), busy) = {
         let g = state.inner.lock().unwrap();
         let open = g.as_ref().filter(|o| o.id == id).ok_or("That video export is no longer running.")?;
-        (*open.slots.get(slot).ok_or("No such frame buffer.")?, open.busy.clone())
+        (open.bufs.get(slot).map(|b| (b.ptr, b.len)).ok_or("No such frame buffer.")?, open.busy.clone())
     };
     let enc = enc.inner().clone();
     tokio::task::block_in_place(|| {
