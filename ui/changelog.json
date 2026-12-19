@@ -1,5 +1,16 @@
 [
   {
+    "version": "2.0.2",
+    "date": "2026-12-19",
+    "items": [
+      "Huss has its own title bar now, in the app's colours.",
+      "Messages show at the bottom middle and stack up. Hover them to see them all.",
+      "A new update now shows its own message with a Restart button.",
+      "The recent skins and the skin card show the champion's or hero's picture.",
+      "Fixed: after using a Deadlock scene in Video, Picture mode came up too bright the next time."
+    ]
+  },
+  {
     "version": "2.0.1",
     "date": "2026-12-19",
     "items": [
