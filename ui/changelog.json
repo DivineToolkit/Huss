@@ -1,6 +1,6 @@
 [
   {
-    "version": "2.0.0",
+    "version": "2.0.1",
     "date": "2026-12-19",
     "items": [
       "Huss runs on its own engine now: skins open, render and export faster, with the same features as before.",
@@ -8,6 +8,7 @@
       "Thumbnails redraw right away while you drag, and titles can use any installed font and your own gradient.",
       "Video exports show their progress with a Cancel button, and an export that stops carries on where it left off.",
       "The map in Video mode is easy to read on Deadlock maps too: click where the character should stand.",
+      "A character's shadow on a Video map stays short and close to the feet, like in the game.",
       "Deadlock heroes open without the separate decoder for most skins.",
       "Your settings, saved skins and thumbnail edits from Huss 1.x come along on the first start."
     ]
