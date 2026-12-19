@@ -129,8 +129,8 @@ fn main() {
         }
     }
     if let Ok(p) = std::env::var("HUSS_MINIMAP") {
-        if let Some(px) = block_on(env_jobs::minimap(&cine, 256)) {
-            std::fs::write(&p, encode_png(&px, 256, 256).unwrap()).unwrap();
+        if let Some(px) = block_on(huss_engine::env::topview::minimap(&cine, 612)) {
+            std::fs::write(&p, encode_png(&px, 612, 612).unwrap()).unwrap();
             println!("minimap -> {p}");
         }
     }

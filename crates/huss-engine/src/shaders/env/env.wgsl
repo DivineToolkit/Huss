@@ -330,7 +330,7 @@ fn surface(i: LitOut) -> Surface {
     return s;
 }
 
-// also on the minimap: 1.2.7 drew it with the scene's FogExp2 still set (only League's own fog was turned off there)
+// the scene's FogExp2 (the minimap has its own programs and no fog: topview.wgsl)
 fn fog2(col: vec3<f32>, dist: f32) -> vec3<f32> {
     if (w.fog2.w <= 0.0) {
         return col;

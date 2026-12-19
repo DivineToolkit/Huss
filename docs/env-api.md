@@ -66,7 +66,7 @@ before the map's lamps (8 at most) on the map and on the character's key light.
 | `groundAt(x, z)` | ground height or null |
 | `findSpot()` | `[x, z]` of a floor near the middle |
 | `spotFromMinimap(u, v)` / `minimapFromSpot(x, z)` | minimap (0..1) <-> map spot |
-| `renderMinimap(size)` -> Promise | `{ width, height, pixels }` top view, or null |
+| `renderMinimap(size)` -> Promise | `{ width, height, pixels }` the map from above (env/topview.rs: no fog, mood or light, framed on the playable area), or null. The two calls above follow its framing once it resolves |
 | `renderBackground(w, h, samples?)` -> Promise | the background alone at the current camera, RGBA top row first, straight alpha |
 | `Engine.backgroundTables()` | `{ moods: [name], studios: [{ key, label }] }` |
 
