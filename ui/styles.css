@@ -480,7 +480,7 @@ input.switch:focus-visible { outline: 2px solid var(--accent); outline-offset: 2
 #left .count b, #left .pane > h2 { font-size: 14px; font-weight: 600; color: var(--text); }
 #left .count span, #left .pane > h2 small { height: 20px; padding: 0 7px; border-radius: 6px; background: var(--bg-3); color: var(--text-2); font: 500 11.5px/20px "Segoe UI", system-ui, sans-serif; font-variant-numeric: tabular-nums; }
 .sub-h { padding: 12px 0 8px; letter-spacing: .05em; line-height: 16px; }
-#left #frame-seg > button { flex: 1 1 0; min-width: 0; padding: 0 6px; font-size: 12.5px; }
+#left #frame-seg > button { flex: 1 1 auto; padding: 0 6px; font-size: 12.5px; } /* by their words: "Thumbnail" needs more room than "Full" */
 #left #frame-seg { margin-bottom: 20px; } /* 20 to the Angle heading, like any two sections (its own 12 collapses into this) */
 /* tiles: 8 apart, the image's radius follows the tile's (12 - 4 padding), the chosen ring sits inside the tile */
 #left .tiles { gap: 8px; }
