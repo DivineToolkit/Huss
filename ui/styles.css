@@ -489,6 +489,7 @@ body[data-mode=video] #toasts { right: 342px; bottom: 110px; }
 /* rendering: the panels rest, the export bar shows how far it is */
 body.rendering #left > *, body.rendering #right .body { opacity: .5; }
 body.rendering :is(#btn-undo, #btn-redo) { opacity: .5; pointer-events: none; }
+body.rendering #progress { visibility: hidden; } /* the still preview's own bar would stand stuck beside the export's */
 .vprogress .fill { position: absolute; inset: 0 auto 0 0; width: 0; background: rgb(4 133 247 / .28); }
 .ctl.vprogress .lbl, .ctl.vprogress:hover .lbl { color: var(--text); font-variant-numeric: tabular-nums; }
 
