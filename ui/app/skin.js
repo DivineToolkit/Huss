@@ -4,6 +4,7 @@
 import { ctx, $, skinTitle, prettyName } from './core.js';
 import { settings, useSkinSettings, saveSettings, getKey, setKey } from './settings.js';
 import * as ui from './ui.js';
+import { icon } from './icons.js';
 import { buildPoseTiles, selectAnimation, generatePoseThumbs, filterPoseTiles } from './poses.js';
 import { buildPartsList } from './panels.js';
 import { showChampionIcon } from './whatsnew.js';
@@ -22,8 +23,20 @@ let deadlockStep = '';
 ctx.listen('deadlock://step', ({ payload }) => { deadlockStep = String(payload || ''); if (opening) ctx.busy('Opening skin · ' + deadlockStep); });
 let opening = false;
 
+/** What went wrong, in plain words. A skin that is gone from the disk also leaves the recent list. */
+function openError(path, err) {
+  const text = String(err?.message || err), name = skinTitle(path);
+  if (/os error [23]\b/.test(text)) {
+    forgetRecent(path);
+    return `${name} is not there any more. It was moved or deleted.`;
+  }
+  if (/^Not a zip/i.test(text)) return `${name} could not be opened. The file is damaged or is not a skin.`;
+  return text;
+}
+
 export async function openSkin(path) {
   if (!ctx.engine) return;
+  if (opening || S.exporting) { ctx.toast(S.exporting ? 'Wait for the export to finish, then open the skin.' : 'Wait for the other skin to open first.'); return; }
   opening = true;
   ctx.busy('Opening ' + skinTitle(path));
   // the first Deadlock skin downloads the decoder (s2v): its progress shows in place of "Opening skin"
@@ -46,7 +59,7 @@ export async function openSkin(path) {
     await loadModel(opened.models[0].id, { restored, otherSkin });
   } catch (err) {
     console.error(err);
-    ctx.toast(String(err.message || err), 'error');
+    ctx.toast(openError(path, err), 'error');
   } finally {
     ctx.busy(null);
   }
@@ -59,10 +72,11 @@ function buildModelRow() {
   row.hidden = S.models.length < 2;
   if (S.models.length > 1) {
     const pick = { id: S.models[0].id };
-    row.append(ui.el('span', { class: 'lrow-l', text: 'Model' }));
-    ui.select(row, null, pick, 'id', S.models.map((m) => [m.id, m.label + (m.duplicates ? ` (+${m.duplicates} same)` : '')]), { onChange: (id) => loadModel(id, {}) });
+    ui.select(row, 'Model', pick, 'id', S.models.map((m) => [m.id, m.label, m.duplicates ? `${m.duplicates} more like it` : undefined]), { onChange: (id) => loadModel(id, {}) });
   }
   $('skin-name').textContent = skinTitle(S.root);
+  $('skin-name').title = $('skin-name').scrollWidth > $('skin-name').clientWidth ? skinTitle(S.root) : '';
+  $('skin-icon').parentElement.querySelector('svg')?.replaceWith(icon('user', 16)); // shows while there is no portrait
   ctx.refreshSkinCard();
   $('st-skin').textContent = S.root.split(/[\\/]/).pop(); $('st-skin').title = S.root;
   $('btn-live').hidden = S.game !== 'deadlock';
@@ -94,6 +108,7 @@ export async function loadModel(id, { restored = false, otherSkin = false } = {}
     });
     for (const k of Object.keys(S.adjust)) S.adjust[k] = 0;
     document.body.classList.remove('empty');
+    for (const id of ['left-body', 'right-body', 'export-bar', 'timeline']) $(id).inert = false;
     ctx.layout();
     buildPartsList();
     buildFormRow();
@@ -153,11 +168,10 @@ function buildFormRow() {
   const opts = [['base', name]];
   for (const p of alts) opts.push(['with:' + p.name, name + ' + ' + nice(p)], ['only:' + p.name, nice(p) + ' only']);
   const pick = { form: 'base' };
-  const note = ui.el('span', { class: 'note', hidden: true });
+  const note = ui.el('div', { class: 'note', hidden: true });
   let framingBefore = S.framing;
   const cache = new Map();
-  row.append(ui.el('span', { class: 'lrow-l', text: 'Form' }));
-  ui.select(row, null, pick, 'form', opts, {
+  ui.select(row, 'Form', pick, 'form', opts, {
     onChange: async (v) => {
       const [kind, partName] = v.split(':');
       const part = alts.find((p) => p.name === partName);
@@ -196,6 +210,16 @@ async function rememberRecent(root) {
   buildRecent();
 }
 
+function forgetRecent(path) {
+  const n = recent.length;
+  recent = recent.filter((r) => r.toLowerCase() !== String(path).toLowerCase());
+  if (recent.length === n) return;
+  setKey('recent', recent);
+  getKey('lastFolder').then((l) => { if (String(l || '').toLowerCase() === String(path).toLowerCase()) setKey('lastFolder', recent[0] || ''); });
+  buildSkinMenu();
+  buildRecent();
+}
+
 export async function loadRecent() {
   const last = await getKey('lastFolder');
   const list = await getKey('recent');
@@ -210,20 +234,20 @@ function buildRecent() {
   const host = $('recent');
   host.replaceChildren();
   if (!recent.length) return;
-  host.append(ui.el('span', { class: 'cap', text: 'Last opened' }));
+  host.append(ui.el('h3', { text: 'Recent' }));
   for (const r of recent.slice(0, 4)) {
     const parts = r.split(/[\\/]/).filter(Boolean);
     const ext = (parts.at(-1).match(/\.(modpkg|fantome|zip|vpk|client|wad)$/i)?.[1] || 'folder').toLowerCase();
     const where = parts.slice(-3, -1).join(' / ');
-    host.append(ui.el('button', { type: 'button', onclick: () => openSkin(r) }, [ui.el('b', { text: skinTitle(r) }), ui.el('span', { text: (ext === 'folder' ? 'Folder' : '.' + ext) + (where ? '  ·  ' + where : '') })]));
+    host.append(ui.el('button', { type: 'button', title: r, onclick: () => openSkin(r) }, [icon(ext === 'folder' ? 'folder' : 'file', 16), ui.el('b', { text: skinTitle(r) }), ui.el('span', { text: where })]));
   }
 }
 
 function buildSkinMenu() {
   const menu = $('skin-menu');
   const row = (text, side, run, title) => {
-    const b = ui.el('button', { type: 'button', title: title || null }, [ui.el('span', { text }), side ? ui.el('small', { text: side }) : null]);
-    b.addEventListener('click', (e) => { e.stopPropagation(); menu.classList.remove('open'); run(); });
+    const b = ui.el('button', { type: 'button', role: 'menuitem', title: title || null }, [ui.el('span', { text }), side ? ui.el('small', { text: side }) : null]);
+    b.addEventListener('click', (e) => { e.stopPropagation(); showSkinMenu(false); run(); });
     return b;
   };
   menu.replaceChildren(row('Open skin file…', 'Ctrl O', () => pickSkin('file')), row('Open unpacked folder…', '', () => pickSkin('folder')));
@@ -231,16 +255,34 @@ function buildSkinMenu() {
     menu.append(ui.el('hr'), ui.el('div', { class: 'mh', text: 'Recent' }));
     for (const r of recent) menu.append(row(skinTitle(r), '', () => openSkin(r), r));
   }
-  if (ctx.whatsNew) menu.append(ui.el('hr'), row("What's new", ctx.appVersion ? 'Huss ' + ctx.appVersion : '', () => ctx.whatsNew.open()));
+  if (ctx.whatsNew) menu.append(ui.el('hr'), row("What's new", ctx.appVersion ? 'Huss ' + ctx.appVersion.replace(/-.*$/, '') : '', () => ctx.whatsNew.open()));
 }
-$('btn-skin').addEventListener('click', (e) => { e.stopPropagation(); buildSkinMenu(); $('skin-menu').classList.toggle('open'); });
+function showSkinMenu(on, focus = false) {
+  if (on) buildSkinMenu();
+  $('skin-menu').classList.toggle('open', on);
+  $('btn-skin').setAttribute('aria-expanded', String(on)); // also keeps the tooltip away while it is open
+  if (on && focus) $('skin-menu').querySelector('button').focus();
+}
+$('btn-skin').addEventListener('click', (e) => showSkinMenu(!$('skin-menu').classList.contains('open'), e.detail === 0));
+$('skin-menu-wrap').addEventListener('keydown', (e) => {
+  if (!$('skin-menu').classList.contains('open')) return;
+  const rows = [...$('skin-menu').querySelectorAll('button')], at = rows.indexOf(document.activeElement);
+  if (e.key === 'Escape') { showSkinMenu(false); $('btn-skin').focus(); }
+  else if (e.key === 'ArrowDown') rows[(at + 1) % rows.length].focus();
+  else if (e.key === 'ArrowUp') rows[(at <= 0 ? rows.length : at) - 1].focus();
+  else if (e.key === 'Tab') { showSkinMenu(false); return; }
+  else return;
+  e.preventDefault(); e.stopPropagation();
+});
 /** The skin card's second line: the game, then Huss and its version. */
 ctx.refreshSkinCard = () => {
   const game = S.loaded || S.root ? ({ league: 'League', deadlock: 'Deadlock' }[S.game] || '') : '';
   const huss = 'Huss' + (ctx.appVersion ? ' ' + ctx.appVersion.replace(/-.*$/, '') : '');
   $('skin-sub').textContent = [game, huss].filter(Boolean).join(' · ');
 };
-document.addEventListener('click', () => $('skin-menu').classList.remove('open'));
+// a press anywhere else closes it (before the press does its own thing, like a dropdown)
+document.addEventListener('pointerdown', (e) => { if (!$('skin-menu-wrap').contains(e.target)) showSkinMenu(false); }, true);
+window.addEventListener('blur', () => showSkinMenu(false));
 $('btn-open-file').addEventListener('click', () => pickSkin('file'));
 $('btn-open-folder').addEventListener('click', () => pickSkin('folder'));
 $('btn-live').addEventListener('click', () => ctx.invoke('live_open').catch((e) => ctx.toast('Deadlock live: ' + e, 'error')));

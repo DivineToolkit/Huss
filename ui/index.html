@@ -5,26 +5,26 @@
   <title>Huss</title>
   <link rel="stylesheet" href="styles.css">
 </head>
-<body class="empty" data-mode="picture">
+<body class="empty boot" data-mode="picture">
 
-  <div id="recovered" class="banner" hidden></div>
+  <div id="recovered" class="banner" role="alert" hidden></div>
 
   <main id="main">
     <aside id="left">
       <div class="lhead">
         <div class="menu-wrap" id="skin-menu-wrap">
-          <button id="btn-skin" class="skin-card" type="button" aria-label="Skin menu">
-            <span class="sc-av"><img id="skin-icon" alt="" hidden></span>
+          <button id="btn-skin" class="skin-card" type="button" aria-label="Skin menu" aria-haspopup="menu" aria-expanded="false">
+            <span class="sc-av" data-icon="folder-open"><img id="skin-icon" alt="" hidden></span>
             <span class="sc-text"><b id="skin-name">Open a skin</b><small id="skin-sub">Huss</small></span>
             <span class="sc-chev" data-icon="chevrons-up-down"></span>
           </button>
-          <div class="menu" id="skin-menu"></div>
+          <div class="menu" id="skin-menu" role="menu"></div>
         </div>
         <div id="model-row" class="lrow" hidden></div>
         <div id="form-row" class="lrow" hidden></div>
       </div>
       <nav id="tools"></nav>
-      <div id="left-body" class="body"></div>
+      <div id="left-body" class="body" inert></div>
     </aside>
 
     <section id="center">
@@ -47,7 +47,7 @@
         <div id="thumb-host" hidden></div>
         <div id="empty">
           <h1>Open a skin</h1>
-          <p>Drop a .fantome, .modpkg, .zip, .wad.client or Deadlock .vpk / .zip here, or a folder.</p>
+          <p>Drop a .fantome, .modpkg, .wad.client, .vpk or .zip file here, or a folder.</p>
           <div class="row">
             <button id="btn-open-file" type="button" class="primary" data-icon="folder-open">Open skin file…</button>
             <button id="btn-open-folder" type="button" data-icon="folder">Open unpacked folder…</button>
@@ -55,14 +55,16 @@
           <div id="recent"></div>
         </div>
         <div id="hint" hidden></div>
-        <div id="busy" hidden><span class="spin"></span><span id="busy-text"></span></div>
+        <div id="busy" role="status" hidden><span class="spin"></span><span id="busy-text"></span></div>
+        <!-- over the picture, so a message never covers the panels, the export buttons or the timeline -->
+        <div id="toasts"></div>
       </div>
-      <div id="timeline">
+      <div id="timeline" inert>
         <div class="tl-row">
           <div class="btn-group">
-            <button id="btn-prev" type="button" class="icon" data-icon="skip-back" aria-label="Previous frame" title="Previous frame (←)"></button>
+            <button id="btn-prev" type="button" class="icon" data-icon="skip-back" aria-label="Previous frame" title="Previous frame (Left)"></button>
             <button id="btn-play" type="button" class="icon" data-icon="play" aria-label="Play" title="Play (Space)"></button>
-            <button id="btn-next" type="button" class="icon" data-icon="skip-forward" aria-label="Next frame" title="Next frame (→)"></button>
+            <button id="btn-next" type="button" class="icon" data-icon="skip-forward" aria-label="Next frame" title="Next frame (Right)"></button>
           </div>
           <button id="btn-best" type="button" title="Best frame (B)" disabled>Best</button>
           <span id="clip-name"></span>
@@ -81,8 +83,8 @@
     </section>
 
     <aside id="right">
-      <div id="right-body" class="body"></div>
-      <div id="export-bar" class="exportbar picture-only"></div>
+      <div id="right-body" class="body" inert></div>
+      <div id="export-bar" class="exportbar picture-only" inert></div>
       <!-- W2 mounts the video export bar (Export video, Send to After Effects) here -->
       <div id="export-bar-video" class="exportbar video-only"></div>
       <!-- the thumbnail editor puts Save to Footages / Export PNG here -->
@@ -99,8 +101,7 @@
     <span id="st-version" class="dim"></span>
   </footer>
 
-  <div id="drop" hidden><div>Drop the skin to open it</div></div>
-  <div id="toasts"></div>
+  <div id="drop" hidden><div><span data-icon="folder-open"></span>Drop to open</div></div>
   <script type="module" src="main.js"></script>
 </body>
 </html>

@@ -5,7 +5,7 @@
 //   ctx.settings    the 1.2.7-shaped settings object (call ctx.changed() after editing it)
 //   ctx.state       what is open: game, root, models, clips, pose, mode, tool...
 //   ctx.changed()   push settings to the engine, save them (debounced), refresh panels, record undo
-//   ctx.busy(text)  the spinner on the view (null hides it)
+//   ctx.busy(text)  the spinner on the view (null hides it); with no skin open it takes the place of the open prompt
 //   ctx.toast(text, kind, action)
 //   ctx.on(name, fn) / ctx.emit(name, data)   app events: 'model' (a model is on screen), 'pose' (pose changed),
 //                   'mode' (Picture / Video / Thumbnail), 'settings'
@@ -94,16 +94,25 @@ ctx.restoreHistory = (dir) => {
   history.restoring = false;
   syncUndo();
 };
-function syncUndo() { $('btn-undo').disabled = history.index <= 0; $('btn-redo').disabled = history.index >= history.list.length - 1; }
-$('btn-undo').addEventListener('click', () => ctx.restoreHistory(-1));
-$('btn-redo').addEventListener('click', () => ctx.restoreHistory(1));
+/** The two buttons act on what is on screen: in Thumbnail mode that is the thumbnail's own history. */
+function syncUndo() {
+  const t = ctx.state.mode === 'thumbnail' ? ctx.thumb : null;
+  $('btn-undo').disabled = t ? t.canUndo?.(-1) === false : history.index <= 0;
+  $('btn-redo').disabled = t ? t.canUndo?.(1) === false : history.index >= history.list.length - 1;
+}
+ctx.syncUndo = syncUndo;
+ctx.on('mode', syncUndo);
+ui.onRefresh(syncUndo);
+ctx.undo = (dir) => { if (ctx.state.mode === 'thumbnail') ctx.thumb?.undo?.(dir); else ctx.restoreHistory(dir); syncUndo(); };
+$('btn-undo').addEventListener('click', () => ctx.undo(-1));
+$('btn-redo').addEventListener('click', () => ctx.undo(1));
 
 /* ------------------------------------------------------------ names */
 
 /** "pool-party-briar-Main.modpkg" -> "Pool Party Briar", "Rimuru Tempest Talon V2.0.0 by DAKA" -> "Rimuru Tempest Talon" */
 export function skinTitle(path) {
   let t = String(path || '').split(/[\\/]/).filter(Boolean).pop() || '';
-  t = t.replace(/\.(modpkg|fantome|zip|client|wad|vpk)$/i, '');
+  t = t.replace(/\.(modpkg|fantome|zip|wad\.client|client|wad|vpk)$/i, '');
   t = t.replace(/[-_]+/g, ' ').replace(/\s+by\s+.*$/i, '').replace(/\bv?\d+(\.\d+)+\b/gi, '').replace(/\b(main|final)\s*$/i, '').replace(/\s+/g, ' ').trim();
   return t.replace(/\b[a-z]/g, (c) => c.toUpperCase()) || 'Skin';
 }

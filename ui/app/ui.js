@@ -1,6 +1,8 @@
 // Small DOM helpers for the panels (a plain port of 1.2.7's ui.js controls). Every control reads its value from
 // an object key and is redrawn by refreshAll(), so changing settings anywhere keeps the panels right.
 
+import { icon } from './icons.js';
+
 const refreshers = new Set();
 let into = refreshers;
 export const onRefresh = (fn) => { into.add(fn); return fn; };
@@ -61,6 +63,7 @@ export function showWhen(node, test) {
 
 const fmt = (v, o) => String(o.format ? o.format(v) : (Math.round(v * 100) / 100) + (o.unit || '')).replace(/^-/, '\u2212'); // a real minus sign
 export const pct = { format: (v) => Math.round(v * 100) + '%' };
+const perUnit = (o) => (o.format === pct.format ? 100 : 1); // what is typed into a slider: percent as shown, else the number
 
 /** A slider bound to obj[key], drawn as a box: the label on the left, the value on the right, the part up to the
  *  value filled, a thin handle at its edge and faint ticks. The real range input lies over it, invisible, so
@@ -117,10 +120,31 @@ export function slider(host, label, obj, key, o = {}) {
     paint();
     o.onChange?.(obj[key]);
   });
-  // double-click: type a number
-  row.addEventListener('dblclick', () => {
-    const v = prompt(label, obj[key]);
-    if (v != null && v.trim() !== '' && Number.isFinite(Number(v))) { obj[key] = Math.min(o.max, Math.max(o.min, Number(v))); refreshAll(); o.onChange?.(obj[key]); }
+  // double-click: type a number where the value stands. Enter or a click elsewhere keeps it, Esc does not.
+  // The first click of the two already moved the handle: the value from before it is the one to edit.
+  let before = null;
+  const set = (v) => { obj[key] = v; input.value = toPos(v); val.textContent = fmt(v, o); paint(); o.onChange?.(v); };
+  row.addEventListener('mousedown', (e) => { if (e.detail === 1) before = obj[key]; }, true);
+  row.addEventListener('dblclick', (e) => {
+    if (input.disabled || row.classList.contains('typing')) return;
+    e.preventDefault();
+    if (before != null && before !== obj[key]) set(before);
+    const k = perUnit(o);
+    const box = el('input', { type: 'text', class: 'val-in', 'aria-label': label, spellcheck: 'false', value: String(Math.round(obj[key] * k * 100) / 100) });
+    let open = true;
+    const done = (keep) => {
+      if (!open) return;
+      open = false;
+      const n = Number(box.value.trim().replace(',', '.').replace('\u2212', '-'));
+      box.remove(); row.classList.remove('typing');
+      if (keep && box.value.trim() !== '' && Number.isFinite(n)) { const v = Math.min(o.max, Math.max(o.min, n / k)); if (v !== obj[key]) set(v); }
+      paint();
+    };
+    box.addEventListener('keydown', (ev) => { ev.stopPropagation(); if (ev.key === 'Enter') done(true); else if (ev.key === 'Escape') done(false); });
+    box.addEventListener('blur', () => done(true));
+    row.classList.add('typing');
+    row.append(box);
+    box.focus(); box.select();
   });
   onRefresh(() => { if (document.activeElement !== input) input.value = toPos(obj[key]); val.textContent = fmt(obj[key], o); paint(); });
   input.value = toPos(obj[key]); val.textContent = fmt(obj[key], o); paint();
@@ -153,6 +177,8 @@ export function select(host, label, obj, key, opts, o = {}) {
   s.addEventListener('change', () => { obj[key] = values[Number(s.value)]; o.onChange?.(obj[key]); });
   onRefresh(sync); sync();
   const row = label ? el('div', { class: 'ctl box pick', title: o.title || null }, [el('span', { class: 'lbl', text: label }), s]) : s;
+  // the whole box opens the list, as the whole box of a switch flips it
+  if (label) row.addEventListener('click', (e) => { if (!s._trigger?.btn.contains(e.target)) s._trigger?.btn.click(); });
   host.append(row);
   return row;
 }
@@ -209,11 +235,40 @@ export function tiles(host, items, { onPick, isActive, cls = 'wide' }) {
   return grid;
 }
 
+/** A dialog over the window: `sheet` in the middle; Esc or a press beside it closes it, Tab stays inside, and the
+ *  keyboard goes to `first` and back to where it was. */
+export function dialog(sheet, first) {
+  sheet.setAttribute('aria-modal', 'true');
+  const veil = el('div', { class: 'wn-veil', hidden: true }, [sheet]);
+  document.body.append(veil);
+  let was = null;
+  const open = () => { if (!veil.hidden) return; was = document.activeElement; veil.hidden = false; first.focus({ focusVisible: false }); };
+  const hide = () => { if (veil.hidden) return; veil.hidden = true; was?.focus?.({ focusVisible: false }); };
+  veil.addEventListener('pointerdown', (e) => { if (e.target === veil) hide(); });
+  document.addEventListener('keydown', (e) => {
+    if (veil.hidden) return;
+    if (e.key === 'Escape') { e.stopPropagation(); hide(); return; }
+    if (e.key !== 'Tab') return;
+    const all = [...sheet.querySelectorAll('button:not(:disabled), input:not(:disabled)')].filter((b) => b.offsetParent);
+    const i = all.indexOf(document.activeElement), to = e.shiftKey ? (i <= 0 ? all.length - 1 : -1) : (i < 0 || i === all.length - 1 ? 0 : -1);
+    if (to >= 0) { e.preventDefault(); all[to]?.focus(); }
+  }, true);
+  return { veil, open, hide };
+}
+
+/** A message over the picture. kind: '' (plain), 'done' or 'error'; action: { label, run }; ms 0 keeps it until closed. */
 export function toast(text, kind = '', action = null, ms = 5000) {
-  const t = el('div', { class: 'toast ' + kind }, [el('span', { text })]);
-  if (action) t.append(el('button', { type: 'button', text: action.label, onclick: () => { action.run(); t.remove(); } }));
-  t.append(el('button', { type: 'button', text: '×', title: 'Close', onclick: () => t.remove() }));
-  document.getElementById('toasts').append(t);
+  if (!kind && /^Show/.test(action?.label || '')) kind = 'done'; // "Saved x · Show in folder"
+  const host = document.getElementById('toasts');
+  const t = el('div', { class: 'toast ' + kind, role: kind === 'error' ? 'alert' : 'status' }, [icon({ error: 'alert', done: 'done' }[kind] || 'info', 16), el('span', { text })]);
+  if (action) t.append(el('button', { type: 'button', class: 'act', text: action.label, onclick: async () => { t.remove(); try { await action.run(); } catch (e) { toast(String(e?.message || e), 'error'); } } }));
+  t.append(el('button', { type: 'button', class: 'icon', 'data-icon': 'x', 'aria-label': 'Close', onclick: () => t.remove() }));
+  // saying the same thing again replaces it; at most four at once, the ones that wait for an answer stay
+  t.keep = !ms;
+  const all = [...host.children];
+  for (const o of all.filter((x) => x.querySelector('span')?.textContent === text)) o.remove();
+  for (const o of [...host.children].filter((x) => !x.keep).slice(0, Math.max(0, host.children.length - 3))) o.remove();
+  host.append(t);
   if (ms) setTimeout(() => t.remove(), kind === 'error' ? ms * 2 : ms);
   return t;
 }

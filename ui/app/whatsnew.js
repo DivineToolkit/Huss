@@ -29,26 +29,22 @@ export async function setupWhatsNew(version) {
   const rel = log.find((r) => r.version === version) || log.find((r) => r.version === base(version)) || log[0] || { version, items: [] };
 
   const list = ui.el('ul', { class: 'wn-items' }, (rel.items || []).map((t) => ui.el('li', { text: t })));
-  const done = ui.el('button', { type: 'button', text: 'Got it' });
+  const done = ui.el('button', { type: 'button', class: 'primary', text: 'Got it' });
+  const earlier = ui.el('button', { type: 'button', text: 'Earlier versions', title: 'Opens the releases page in your browser' });
+  earlier.addEventListener('click', () => { const url = 'https://github.com/oldeeey/Huss/releases'; Promise.resolve(ctx.tauri?.opener?.openUrl(url)).catch(() => window.open(url, '_blank')); });
   const sheet = ui.el('div', { class: 'wn-sheet', role: 'dialog', 'aria-label': "What's new" }, [
     ui.el('div', { class: 'wn-head' }, [
-      ui.el('small', { text: "What's new" }),
-      ui.el('b', { text: 'Huss ' + rel.version }),
-      ui.el('small', { text: longDate(rel.date) }),
+      ui.el('b', { text: "What's new in Huss " + base(rel.version) }),
+      longDate(rel.date) ? ui.el('small', { text: longDate(rel.date) }) : null,
     ]),
     list,
     ui.el('div', { class: 'wn-foot' }, [
-      ui.el('a', { href: '#', text: 'Earlier versions', onclick: (e) => { e.preventDefault(); const url = 'https://github.com/oldeeey/Huss/releases'; Promise.resolve(ctx.tauri?.opener?.openUrl(url)).catch(() => window.open(url, '_blank')); } }),
-      done,
+      earlier, done,
     ]),
   ]);
-  const veil = ui.el('div', { id: 'whatsnew', class: 'wn-veil', hidden: true }, [sheet]);
-  document.body.append(veil);
-  const open = () => { veil.hidden = false; list.scrollTop = 0; setKey(SEEN, version); };
-  const hide = () => { veil.hidden = true; };
+  const { open: show, hide } = ui.dialog(sheet, done);
+  const open = () => { show(); list.scrollTop = 0; setKey(SEEN, version); };
   done.addEventListener('click', hide);
-  veil.addEventListener('pointerdown', (e) => { if (e.target === veil) hide(); });
-  document.addEventListener('keydown', (e) => { if (!veil.hidden && e.key === 'Escape') hide(); });
 
   // the version shows on the skin card; What's new is in the skin menu
   ctx.appVersion = version;

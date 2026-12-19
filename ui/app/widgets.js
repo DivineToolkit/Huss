@@ -10,13 +10,14 @@ const GAP = 6, EDGE = 8, TIP_GAP = 10, TIP_DELAY = 250;
 
 let open = null; // { sel, trig, pop, rows, active, close }
 
-const optionsOf = (sel) => [...sel.options].map((o, i) => ({ i, text: o.text, value: o.value, disabled: o.disabled, sep: o.disabled && /^[─—-]+$/.test(o.text.trim()) }));
+// "Label  ·  hint" (two spaces each side; option.text would collapse them): the list shows the hint at the right, quieter
+const optionsOf = (sel) => [...sel.options].map((o, i) => ({ i, text: o.textContent, value: o.value, disabled: o.disabled, sep: o.disabled && /^[─—-]+$/.test(o.text.trim()) }));
 
 function sync(sel) {
   const t = sel._trigger;
   if (!t) return;
   const o = sel.options[sel.selectedIndex];
-  t.value.textContent = o ? o.text.split('  ·  ')[0] : '';
+  t.value.textContent = o ? o.textContent.split('  ·  ')[0] : '';
   t.btn.disabled = sel.disabled;
   t.btn.hidden = sel.hidden;
   const tip = sel.getAttribute('title');
@@ -25,14 +26,17 @@ function sync(sel) {
 
 function place(anchor, pop, matchWidth = true) {
   const a = anchor.getBoundingClientRect();
+  // a value in a labelled box: the list ends where the box ends, so it stays inside the panel
+  const box = anchor.closest('.ctl.pick:not(.part)')?.getBoundingClientRect();
   const min = matchWidth ? a.width : 0;
   pop.style.minWidth = min + 'px';
   const width = Math.min(Math.max(min, pop.offsetWidth), innerWidth - 2 * EDGE);
   const below = innerHeight - a.bottom - GAP - EDGE, over = a.top - GAP - EDGE;
-  const flip = below < Math.min(280, 160) && over > below;
-  pop.style.left = Math.min(Math.max(a.left, EDGE), innerWidth - width - EDGE) + 'px';
-  if (flip) { pop.style.top = ''; pop.style.bottom = (innerHeight - a.top + GAP) + 'px'; pop.style.maxHeight = Math.min(280, over) + 'px'; }
-  else { pop.style.bottom = ''; pop.style.top = (a.bottom + GAP) + 'px'; pop.style.maxHeight = Math.min(280, below) + 'px'; }
+  pop.style.maxHeight = '280px';
+  const flip = below < Math.min(280, pop.scrollHeight) && over > below; // up when the whole list does not fit under it
+  pop.style.left = Math.min(Math.max(box ? box.right - width : a.left, EDGE), innerWidth - width - EDGE) + 'px';
+  if (flip) { pop.style.top = ''; pop.style.bottom = (innerHeight - (box || a).top + GAP) + 'px'; pop.style.maxHeight = Math.min(280, over) + 'px'; }
+  else { pop.style.bottom = ''; pop.style.top = ((box || a).bottom + GAP) + 'px'; pop.style.maxHeight = Math.min(280, below) + 'px'; }
   pop.classList.toggle('pop-above', flip);
 }
 
@@ -85,9 +89,10 @@ function openList(sel) {
   pop.addEventListener('mousedown', (e) => e.preventDefault()); // keep focus on the trigger
   document.body.append(pop);
   const onScroll = (e) => { if (e?.target && pop.contains(e.target)) return; place(trig, pop); };
-  const onPress = (e) => { if (!pop.contains(e.target) && !trig.contains(e.target)) closeOpen(); };
+  const onPress = (e) => { if (!pop.contains(e.target) && !(trig.closest('.ctl.pick:not(.part)') || trig).contains(e.target)) closeOpen(); };
   open = { sel, trig, pop, rows, active: -1, onScroll, onPress };
   place(trig, pop);
+  trig.focus({ preventScroll: true }); // the keys go to it however it was opened
   trig.classList.add('open');
   trig.setAttribute('aria-expanded', 'true');
   setActive(Math.max(0, rows.findIndex((r) => r._i === sel.selectedIndex)));

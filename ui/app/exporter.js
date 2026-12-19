@@ -7,6 +7,9 @@ import { settings } from './settings.js';
 const S = ctx.state;
 const clean = (t) => String(t || '').split('/').pop().replace(/[^a-z0-9]+/gi, '-').replace(/^-|-$/g, '').toLowerCase();
 
+/** An export is running (or done): the state everything checks, and the export buttons. */
+function exporting(on) { S.exporting = on; ctx.emit('exporting', on); }
+
 /** Renders the current shot: `{ png, name, width, height }`. */
 export async function renderPng(onProgress) {
   const [w, h] = ctx.exportSize();
@@ -26,7 +29,7 @@ export async function exportPicture() {
   if (!S.loaded || S.exporting) return;
   if (S.mode === 'video') { ctx.video?.exportVideo?.(); return; }
   if (S.mode === 'thumbnail') { ctx.thumb?.exportPng?.(); return; }
-  S.exporting = true;
+  exporting(true);
   ctx.busy('Rendering 0%');
   try {
     const res = await renderPng((p) => ctx.busy(`Rendering ${Math.round(p * 100)}%`));
@@ -37,7 +40,7 @@ export async function exportPicture() {
     console.error(err);
     ctx.toast('Export failed: ' + (err.message || err), 'error');
   } finally {
-    S.exporting = false;
+    exporting(false);
     ctx.busy(null);
     ctx.touchPreviews?.();
   }
@@ -48,11 +51,11 @@ ctx.exportPicture = exportPicture;
 export async function exportBatch() {
   if (!S.loaded || S.exporting) return;
   const list = S.clips.filter((c) => c.shown !== false);
-  if (!list.length) { ctx.toast('No pose is shown in the list.'); return; }
+  if (!list.length) { ctx.toast('No pose is shown in the list. Clear the search first.'); return; }
   const dir = await ctx.invoke('pick_export_folder').catch((e) => { ctx.toast(String(e), 'error'); return null; });
   if (!dir) return;
   const keep = { index: S.clipIndex, time: S.time };
-  S.exporting = true;
+  exporting(true);
   let done = 0;
   const written = [];
   try {
@@ -68,9 +71,9 @@ export async function exportBatch() {
     ctx.toast(`Saved ${done} picture${done === 1 ? '' : 's'}`, '', { label: 'Show in folder', run: () => ctx.invoke('show_file', { path: written[0] }) });
   } catch (err) {
     console.error(err);
-    ctx.toast(`Export stopped after ${done}: ${err.message || err}`, 'error');
+    ctx.toast(`Export stopped after ${done} picture${done === 1 ? '' : 's'}: ${err.message || err}`, 'error');
   } finally {
-    S.exporting = false;
+    exporting(false);
     ctx.busy(null);
     ctx.selectAnimation(keep.index, keep.time);
   }

@@ -145,8 +145,8 @@ ctx.setPickFocus = setPickFocus;
 function showHint() {
   const h = $('hint');
   const text = S.pickFocus ? 'Click the spot that should be sharp  ·  Esc to cancel'
-    : S.poseMode ? (S.selectedBone >= 0 ? 'Drag to turn the joint (Shift: roll)  ·  click another dot to switch  ·  Alt-drag or right-drag moves the camera' : 'Click a dot to pick a joint') : '';
-  h.hidden = !text; h.textContent = text;
+    : S.poseMode ? (S.selectedBone >= 0 ? 'Drag to turn the joint, with Shift to roll it  ·  Right-drag moves the camera' : 'Click a dot to pick a joint') : '';
+  h.hidden = !text; h.replaceChildren(ui.el('span', { text }));
 }
 
 /* ------------------------------------------------------------ joints */
