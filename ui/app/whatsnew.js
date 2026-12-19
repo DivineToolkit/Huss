@@ -59,23 +59,40 @@ export async function setupWhatsNew(version) {
   return ctx.whatsNew;
 }
 
-/** The champion's square portrait from the installed game beside the skin name (app.js showChampionIcon). */
+const portraits = new Map();
+/** A champion's (League) or hero's (Deadlock) square picture as a data URL, or null when the game is not there. */
+export function portrait(game, champ) {
+  const key = game + ':' + String(champ).toLowerCase();
+  if (!portraits.has(key)) {
+    const call = game === 'deadlock'
+      ? ctx.invoke('deadlock_hero_icon', { hero: String(champ) })
+      : ctx.invoke('champion_icon', { c: String(champ).toLowerCase().replace(/[^a-z0-9]/g, '') });
+    portraits.set(key, call.then((buf) => {
+      const dv = new DataView(buf), w = dv.getUint32(0, true), h = dv.getUint32(4, true);
+      const c = document.createElement('canvas'); c.width = 80; c.height = 80;
+      const src = document.createElement('canvas'); src.width = w; src.height = h;
+      src.getContext('2d').putImageData(new ImageData(new Uint8ClampedArray(buf, 8, w * h * 4), w, h), 0, 0);
+      // a square from the middle of the picture (Deadlock's are not square)
+      const side = Math.min(w, h);
+      const g = c.getContext('2d'); g.imageSmoothingQuality = 'high';
+      g.drawImage(src, (w - side) / 2, 0, side, side, 0, 0, 80, 80);
+      return c.toDataURL('image/png');
+    }).catch(() => null));
+  }
+  return portraits.get(key);
+}
+
+/** The champion's (League) or hero's (Deadlock) picture from the installed game on the skin card. */
 let iconSeq = 0;
 export async function showChampionIcon(champ) {
   const img = $('skin-icon');
   if (!img) return;
   const seq = ++iconSeq;
   img.hidden = true;
-  const key = String(champ || '').toLowerCase().replace(/[^a-z0-9]/g, '');
-  if (!key || ctx.state.game !== 'league') return;
-  try {
-    const buf = await ctx.invoke('champion_icon', { c: key });
-    if (seq !== iconSeq) return;
-    const dv = new DataView(buf), w = dv.getUint32(0, true), h = dv.getUint32(4, true);
-    const c = document.createElement('canvas'); c.width = w; c.height = h;
-    c.getContext('2d').putImageData(new ImageData(new Uint8ClampedArray(buf, 8, w * h * 4), w, h), 0, 0);
-    img.src = c.toDataURL('image/png');
-    img.title = champ;
-    img.hidden = false;
-  } catch { /* no game install, or no icon: the name alone is fine */ }
+  if (!champ || !ctx.state.game) return;
+  const src = await portrait(ctx.state.game, champ);
+  if (seq !== iconSeq || !src) return; // no game install, or no picture: the name alone is fine
+  img.src = src;
+  img.title = champ;
+  img.hidden = false;
 }

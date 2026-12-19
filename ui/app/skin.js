@@ -7,7 +7,7 @@ import * as ui from './ui.js';
 import { icon } from './icons.js';
 import { buildPoseTiles, selectAnimation, generatePoseThumbs, filterPoseTiles } from './poses.js';
 import { buildPartsList } from './panels.js';
-import { showChampionIcon } from './whatsnew.js';
+import { showChampionIcon, portrait } from './whatsnew.js';
 
 const S = ctx.state;
 
@@ -257,28 +257,6 @@ function buildRecent() {
   }
 }
 
-const portraits = new Map();
-/** A champion's (League) or hero's (Deadlock) square picture as a data URL, or null when the game is not there. */
-function portrait(game, champ) {
-  const key = game + ':' + String(champ).toLowerCase();
-  if (!portraits.has(key)) {
-    const call = game === 'deadlock'
-      ? ctx.invoke('deadlock_hero_icon', { hero: String(champ) })
-      : ctx.invoke('champion_icon', { c: String(champ).toLowerCase().replace(/[^a-z0-9]/g, '') });
-    portraits.set(key, call.then((buf) => {
-      const dv = new DataView(buf), w = dv.getUint32(0, true), h = dv.getUint32(4, true);
-      const c = document.createElement('canvas'); c.width = 40; c.height = 40;
-      const src = document.createElement('canvas'); src.width = w; src.height = h;
-      src.getContext('2d').putImageData(new ImageData(new Uint8ClampedArray(buf, 8, w * h * 4), w, h), 0, 0);
-      // a square from the middle of the picture (Deadlock's are not square)
-      const side = Math.min(w, h);
-      const g = c.getContext('2d'); g.imageSmoothingQuality = 'high';
-      g.drawImage(src, (w - side) / 2, 0, side, side, 0, 0, 40, 40);
-      return c.toDataURL('image/png');
-    }).catch(() => null));
-  }
-  return portraits.get(key);
-}
 
 function buildSkinMenu() {
   const menu = $('skin-menu');
