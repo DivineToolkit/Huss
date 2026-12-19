@@ -10,10 +10,7 @@ fn hue_sat(d: &mut [u8], hue: f64, saturation: f64, lightness: f64) {
     let v = saturation / 100.0;
     let lt = lightness / 100.0;
     let k = if v > 0.0 { if v >= 0.99 { 99.0 } else { 1.0 / (1.0 - v) - 1.0 } } else { v };
-    for p in d.chunks_exact_mut(4) {
-        if p[3] == 0 {
-            continue;
-        }
+    each_colour(d, |p| {
         let mut c = [p[0] as f64, p[1] as f64, p[2] as f64];
         if hue != 0.0 {
             let mut h = rgb_to_hsl(c);
@@ -35,9 +32,25 @@ fn hue_sat(d: &mut [u8], hue: f64, saturation: f64, lightness: f64) {
                 *x *= 1.0 + lt;
             }
         }
-        p[0] = clamp_u8(c[0]);
-        p[1] = clamp_u8(c[1]);
-        p[2] = clamp_u8(c[2]);
+        [clamp_u8(c[0]), clamp_u8(c[1]), clamp_u8(c[2])]
+    });
+}
+
+/// Every pixel that shows put through `f`, which is asked once for a colour that keeps coming back.
+fn each_colour(d: &mut [u8], f: impl Fn([u8; 3]) -> [u8; 3]) {
+    const N: usize = 4096;
+    let mut seen = vec![(u32::MAX, [0u8; 3]); N];
+    for p in d.chunks_exact_mut(4) {
+        if p[3] == 0 {
+            continue;
+        }
+        let c = [p[0], p[1], p[2]];
+        let key = u32::from_le_bytes([c[0], c[1], c[2], 0]);
+        let at = &mut seen[(key.wrapping_mul(0x9E37_79B1) >> 20) as usize];
+        if at.0 != key {
+            *at = (key, f(c));
+        }
+        p[..3].copy_from_slice(&at.1);
     }
 }
 
@@ -92,10 +105,7 @@ fn curves(d: &mut [u8], rgb: &Option<Vec<f64>>, r: &Option<Vec<f64>>, g: &Option
 fn balance(d: &mut [u8], sh: [f64; 3], mid: [f64; 3], hi: [f64; 3], keep_light: bool) {
     let (a, b, scale) = (0.25, 0.333, 0.7);
     let cl = |v: f64| v.clamp(0.0, 1.0);
-    for p in d.chunks_exact_mut(4) {
-        if p[3] == 0 {
-            continue;
-        }
+    each_colour(d, |p| {
         let c = [p[0] as f64, p[1] as f64, p[2] as f64];
         let l = (c[0].max(c[1]).max(c[2]) + c[0].min(c[1]).min(c[2])) / 510.0;
         let ws = cl((l - b) / -a + 0.5) * scale;
@@ -110,14 +120,14 @@ fn balance(d: &mut [u8], sh: [f64; 3], mid: [f64; 3], hi: [f64; 3], keep_light: 
             h[2] = l;
             n = hsl_to_rgb(h);
         }
-        p[0] = clamp_u8(n[0]);
-        p[1] = clamp_u8(n[1]);
-        p[2] = clamp_u8(n[2]);
-    }
+        [clamp_u8(n[0]), clamp_u8(n[1]), clamp_u8(n[2])]
+    });
 }
 
 /// One adjustment on straight RGBA, its opacity (edit, else the layer's) mixed back over the pixels before it
 /// (thumbcomp.js adjustImage). Other kinds do nothing.
+///
+/// The pixels do not depend on one another: a picture can be given in parts.
 pub fn adjust_image(d: &mut [u8], l: &Layer, e: &LayerEdit) {
     let op = e.opacity.unwrap_or(l.opacity);
     let before = if op < 0.999 { Some(d.to_vec()) } else { None };
