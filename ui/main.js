@@ -28,6 +28,7 @@ const ready = () => document.body.classList.remove('boot');
 
 async function boot() {
   initWidgets();
+  $('export-bar-video').inert = true; // like the other panels, until a skin is open (skin.js loadModel)
   try {
     await init();
     const canvas = $('view');
@@ -38,6 +39,7 @@ async function boot() {
   } catch (e) {
     $('st-gpu').textContent = 'Renderer failed';
     document.body.classList.add('failed');
+    $('btn-skin').disabled = true;
     $('empty').replaceChildren(ui.el('h1', { text: '3D graphics are unavailable' }), ui.el('p', { text: `Huss needs WebGPU. Update your graphics driver, then start it again.` }), ui.el('p', { class: 'why', text: String(e.message || e) }));
     ready();
     return;
@@ -158,4 +160,4 @@ window.addEventListener('dragover', (e) => { e.preventDefault(); if (e.dataTrans
 window.addEventListener('dragleave', (e) => { if (!e.relatedTarget) $('drop').hidden = true; });
 window.addEventListener('drop', (e) => { e.preventDefault(); $('drop').hidden = true; });
 
-boot();
+boot().catch((e) => { console.error(e); ready(); ctx.toast('Huss could not start properly: ' + (e.message || e), 'error', null, 0); });
