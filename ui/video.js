@@ -528,7 +528,7 @@ export function mountVideo(ctx, { motion, shotLeft, shotRight, exportBar }) {
   const idleNote = ui.note(motion, '');
   ui.onRefresh(() => {
     const i = ctx.engine?.videoOn() ? ctx.engine.videoInfo().idle : -1;
-    idleNote.textContent = i >= 0 ? `Then it carries on in ${ctx.state.clips[i] ? (ctx.prettyName ?? String)(ctx.state.clips[i].name) : 'its idle'}.` : 'No clean idle, so the last pose is held.';
+    idleNote.textContent = i >= 0 ? `Then it carries on in ${ctx.state.clips[i] ? (ctx.prettyName ?? String)(ctx.state.clips[i].name).replace(/^Idle\b/, 'idle') : 'its idle'}.` : 'No clean idle, so the last pose is held.';
   });
   ui.showWhen(idleNote, () => v.animate && v.animEnd === 'idle' && !isOutro(ctx));
 
@@ -757,7 +757,7 @@ const hint = (ui, text, level = 'info') => ui.el('div', { class: 'vnote ' + leve
 export function openTemplatesDialog(ctx, then) {
   const ui = ctx.ui;
   const d = openSheet(ctx, 'After Effects templates', { cls: 'small', text: 'Video needs the folder that holds your After Effects templates. Choose it once and Huss remembers it.' });
-  d.body.append(hint(ui, 'Look for the folder with "Spotlight Template" or "Deadlock Template" in it.'));
+  d.body.append(hint(ui, 'It holds “Spotlight Template” or “Deadlock Template”.'));
   const err = ui.el('div');
   d.body.append(err);
   const pick = ui.el('button', { type: 'button', class: 'primary', 'data-icon': 'folder-open', text: 'Choose folder…' });
