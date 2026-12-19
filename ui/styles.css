@@ -476,11 +476,12 @@ input.switch:focus-visible { outline: 2px solid var(--accent); outline-offset: 2
 #readout { right: var(--inset); bottom: 8px; }
 
 /* ------------------------------------------------------------ video mode */
-.tile.vmove-tile .img { aspect-ratio: 192 / 120; }
+.tile.vmove-tile .img, .scenes .tile .img { aspect-ratio: 192 / 120; }
+.scenes .tile img { display: block; width: 100%; height: 100%; object-fit: cover; }
 #right .btns:has(> :nth-child(4)) > button.on { background: var(--bg-3); border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
 body[data-mode=video] #overlay { cursor: default; }
 /* not enough room beside the floating bar: the busy pill goes under it */
-@media (max-width: 1460px) { body[data-mode=video] #busy { top: 68px; } }
+@media (max-width: 1540px) { body[data-mode=video] #busy { top: 68px; } }
 #clip-name { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #clip-meta, #time-label, #clip-rate { flex: none; white-space: nowrap; font-variant-numeric: tabular-nums; }
 /* messages stand over the view, not on the export buttons they are about (right panel 330, timeline 98, 12 around) */

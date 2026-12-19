@@ -115,7 +115,8 @@ export function mountScenePanel(left, right, ctx) {
       try {
         await loadBackground(id);
         st.loaded = id;
-        if (v.placedOn !== id) {
+        const still = (v.background || 'none') === id; // another scene picked meanwhile keeps its own spot
+        if (still && v.placedOn !== id) {
           const start = START_SPOTS[id.split('/')[0]] || (isMap(id) ? (([x, z]) => ({ x, z, turn: 0 }))(e.findSpot()) : { x: 0, z: 0, turn: 0 });
           Object.assign(v, { spotX: start.x, spotZ: start.z, turn: start.turn, placedOn: id });
         }
@@ -123,7 +124,7 @@ export function mountScenePanel(left, right, ctx) {
       } catch (err) {
         console.error(err);
         ctx.toast('That background could not be loaded: ' + (err.message || err), 'error');
-        v.background = 'none';
+        if ((v.background || 'none') === id) v.background = 'none';
         st.loaded = '';
         e.clearScene();
       } finally {
@@ -326,6 +327,7 @@ export function mountScenePanel(left, right, ctx) {
   };
   ctx.scene = { SCENES, applyScene, showBackground, gameSpot, get loading() { return st.loading; } };
 
+  fillBackgrounds(); // first, so a map of the other game is never loaded
   findGame();
   apply();
 }

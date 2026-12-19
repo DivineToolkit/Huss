@@ -634,23 +634,33 @@ export function mountVideo(ctx, { motion, shotLeft, shotRight, exportBar }) {
       if (f == null) progress.removeAttribute('aria-valuenow'); else progress.setAttribute('aria-valuenow', String(Math.floor(f * 100)));
       ctx.busy(p.frame ? `Rendering ${pct}` : p.text);
     };
-    try { return await fn(st.abort.signal, step); }
+    const signal = st.abort.signal;
+    try {
+      if (ctx.scene?.loading) { // a render without its map would be wrong: wait for it, Cancel still works
+        step({ text: 'Waiting for the map' });
+        await Promise.race([ctx.scene.showBackground(), new Promise((r) => signal.addEventListener('abort', r, { once: true }))]);
+        if (signal.aborted) { return null; }
+      }
+      return await fn(signal, step);
+    }
     finally { if (on) setRendering(false); ctx.busy(null); st.abort = null; }
   };
   ctx.runVideoRender = runRender;
   let asking = false; // the save dialog is open
   async function exportVideo() {
     if (!ctx.state.loaded || st.exporting || asking) return null;
-    if (ctx.scene?.loading) { ctx.toast('Wait for the map to finish loading, then export.'); return null; }
     asking = true;
-    let last = null, path = null;
+    let last = null, path = null, stopped = false;
     try {
       const check = await ctx.invoke('video_check').catch(() => ({ ffmpeg: false }));
       if (!check.ffmpeg) { ctx.toast(NO_FFMPEG, 'error'); return null; }
-      path = await runRender((signal, step) => renderVideo(ctx, { pick: true, signal }, (p) => { step(p); last = p; }));
+      const run = runRender((signal, step) => renderVideo(ctx, { pick: true, signal }, (p) => { step(p); last = p; }));
+      const { signal } = st.abort;
+      path = await run;
+      stopped = signal.aborted;
     } finally { asking = false; }
     if (path) ctx.toast('Saved ' + path.split(/[\\/]/).pop(), '', { label: 'Show in folder', run: () => ctx.invoke('show_file', { path }) });
-    else if (last?.cancelled) ctx.toast('Export cancelled.');
+    else if (last?.cancelled || stopped) ctx.toast('Export cancelled.');
     else if (last?.error) ctx.toast(last.text, 'error');
     return path;
   }
@@ -770,7 +780,6 @@ export function openTemplatesDialog(ctx, then) {
 let aeOpening = false;
 async function openAeDialog(ctx) {
   if (!ctx.state.loaded || st.exporting || aeOpening) return;
-  if (ctx.scene?.loading) { ctx.toast('Wait for the map to finish loading, then send.'); return; }
   aeOpening = true;
   const ui = ctx.ui, deadlock = deadlockOf(ctx);
   ctx.busy('Getting the skin ready');
@@ -902,6 +911,7 @@ async function openAeDialog(ctx) {
       else if (s.step === 'wait') { ctx.toast(s.text); step({ text: 'Waiting for After Effects' }); }
       else step(s);
     } }));
-    if (!res.ok && /not rendered/.test(res.message || '')) ctx.toast('Nothing was sent: ' + res.message);
+    if (!res) ctx.toast('Nothing was sent.');
+    else if (!res.ok && /not rendered/.test(res.message || '')) ctx.toast('Nothing was sent: ' + res.message);
   });
 }
