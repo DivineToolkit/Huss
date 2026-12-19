@@ -18,10 +18,10 @@
 // Optional: championKey (League internal name for the icon, default from champion), accent ("#rrggbb" the first
 // time, e.g. from Send to After Effects), samples (character render samples, default the engine's export samples),
 // toast(message, kind, action) to use the app's toasts, renderMapScene(w, h) -> {width, height, pixels} for the
-// background button, onChange({edits, accent}), panes: { left, right } (the app's side panels: the layer list goes
+// background button, onChange({edits, accent}), onHistory() (what can be undone changed: see canUndo), panes: { left, right } (the app's side panels: the layer list goes
 // into left, the settings into right, the picture into host; Ctrl Z is then left to the app, which calls undo(dir)).
 //
-// Returns { close(), rerender(), undo(), redo(), exportPng(), saveToFootages(), select(id), get edits, get accent,
+// Returns { close(), rerender(), undo(), redo(), canUndo(dir), exportPng(), saveToFootages(), select(id), get edits, get accent,
 // get ready (a promise) }.
 
 import { icon } from '../app/icons.js';
@@ -82,8 +82,6 @@ export async function openThumbnailEditor(host, opts = {}) {
   const list = el('div', { class: 'ht-list' });
   const addBtn = el('button', { type: 'button', class: 'ht-add', title: 'Add\nText, a badge, the icon, an arrow or a circle', onclick: (e) => { e.stopPropagation(); toggleAddMenu(); } }, [svg('plus'), 'Add']);
   const pic = el('canvas', { width: FRAME_W, height: FRAME_H });
-  const picHalf = el('canvas', { width: FRAME_W / 2, height: FRAME_H / 2 }); // the quick picture while dragging
-  let shown = pic;
   const view = el('canvas', { class: 'ht-view' });
   const overlay = el('canvas', { class: 'ht-overlay' });
   const busyBar = el('b');
@@ -134,7 +132,6 @@ export async function openThumbnailEditor(host, opts = {}) {
   const vctx = view.getContext('2d');
   const octx = overlay.getContext('2d');
   const pctx = pic.getContext('2d');
-  const hctx = picHalf.getContext('2d');
 
   function toast(message, kind = '', action = null) {
     if (opts.toast) return opts.toast(message, kind, action);
@@ -166,7 +163,7 @@ export async function openThumbnailEditor(host, opts = {}) {
   }
   function paintView() {
     vctx.imageSmoothingQuality = 'high';
-    vctx.drawImage(shown, 0, 0, view.width, view.height);
+    vctx.drawImage(pic, 0, 0, view.width, view.height);
     paintOverlay();
   }
 
@@ -214,9 +211,27 @@ export async function openThumbnailEditor(host, opts = {}) {
   const saveSoon = () => { clearTimeout(saveTimer); saveTimer = setTimeout(save, 400); };
 
   /* ---------- drawing: Rust draws, the newest edits win ---------- */
-  // While changes come quickly (a slider, a drag) Rust sends a half-size picture: a quarter of the bytes, which is
-  // most of the wait. The sharp one follows once things settle.
-  let inflight = false, again = false, previewTimer = 0, sharpTimer = 0, lastChange = 0, quick = false;
+  // Rust writes the part of the picture that changed into memory it shares with the page; without that (an old
+  // WebView2) the pixels come with the answer.
+  let shared = null;
+  async function shareMemory() {
+    const wv = window.chrome?.webview;
+    if (!wv?.addEventListener) return;
+    const id = 'thumb' + Date.now().toString(36) + Math.random().toString(36).slice(2);
+    let stopWaiting;
+    const got = new Promise((resolve) => {
+      on(wv, 'sharedbufferreceived', (e) => { if (e.additionalData?.huss === 'thumb' && e.additionalData.id === id) resolve(e.getBuffer()); });
+      stopWaiting = () => resolve(null);
+    });
+    try {
+      await invoke('thumb_shared', { id });
+      setTimeout(stopWaiting, 3000);
+      const buf = await got;
+      if (buf && !T.closed) shared = { buf, image: new ImageData(new Uint8ClampedArray(buf, 0, FRAME_W * FRAME_H * 4), FRAME_W, FRAME_H) };
+      else if (buf) wv.releaseBuffer?.(buf);
+    } catch (err) { console.info('shared picture memory unavailable:', err); }
+  }
+  let inflight = false, again = false, whole = true, previewTimer = 0;
   async function render() {
     if (!T.tpl || T.closed) return;
     if (inflight) { again = true; return; }
@@ -224,23 +239,25 @@ export async function openThumbnailEditor(host, opts = {}) {
     try {
       do {
         again = false;
-        const edits = T.edits, accent = T.accent;
-        const half = !!drag || quick;
-        const buf = await invoke('thumb_render', { game, edits, accent, encoding: 'rgba', half });
+        const all = whole;
+        whole = false;
+        const ans = await invoke('thumb_view', { game, edits: T.edits, accent: T.accent, all, shared: !!shared }).catch((err) => { whole = true; throw err; });
         if (T.closed) return;
-        shown = half ? picHalf : pic;
-        (half ? hctx : pctx).putImageData(new ImageData(new Uint8ClampedArray(buf), shown.width, shown.height), 0, 0);
-        T.layers = await invoke('thumb_layer_bounds', { game, edits });
-        paintView();
+        const n = new DataView(ans).getUint32(0, true);
+        const { area: [x, y, w, h], layers } = JSON.parse(new TextDecoder().decode(new Uint8Array(ans, 4, n)));
+        T.layers = layers;
+        if (w > 0 && h > 0) {
+          if (shared) pctx.putImageData(shared.image, 0, 0, x, y, w, h);
+          else pctx.putImageData(new ImageData(new Uint8ClampedArray(ans, 4 + n, w * h * 4), w, h), x, y);
+          paintView();
+        } else paintOverlay();
         fillList();
       } while (again);
     } catch (err) {
       toast('The thumbnail could not be drawn: ' + (err?.message || err), 'error');
     } finally { inflight = false; }
-    clearTimeout(sharpTimer);
-    if (shown !== pic) sharpTimer = setTimeout(() => { if (drag) return; quick = false; render(); }, 220);
     clearTimeout(previewTimer);
-    previewTimer = setTimeout(previews, drag ? 600 : 250);
+    previewTimer = setTimeout(previews, 250);
   }
   async function previews() {
     if (drag || inflight || T.closed) { clearTimeout(previewTimer); previewTimer = setTimeout(previews, 400); return; }
@@ -256,12 +273,10 @@ export async function openThumbnailEditor(host, opts = {}) {
   function changed({ picture = true, panel = false } = {}) {
     if (panel) fillProps();
     if (picture) {
-      const now = performance.now();
-      quick = now - lastChange < 200; // the second change in a row onwards
-      lastChange = now;
       if (!raf) raf = requestAnimationFrame(() => { raf = 0; render(); });
       saveSoon();
       scheduleStep();
+      syncUndo();
       opts.onChange?.({ edits: T.edits, accent: T.accent });
     } else paintOverlay();
   }
@@ -298,7 +313,15 @@ export async function openThumbnailEditor(host, opts = {}) {
     hist.restoring = false;
     syncUndo();
   }
-  function syncUndo() { if (undoBtn) { undoBtn.disabled = hist.at <= 0; redoBtn.disabled = hist.at >= hist.list.length - 1; } }
+  /** dir -1: something to undo (also a change that is not a step yet), 1: to redo. */
+  function canUndo(dir) {
+    const open = hist.at >= 0 && hist.list[hist.at] !== snapshot();
+    return dir < 0 ? hist.at > 0 || open : !open && hist.at < hist.list.length - 1;
+  }
+  function syncUndo() {
+    if (undoBtn) { undoBtn.disabled = !canUndo(-1); redoBtn.disabled = !canUndo(1); }
+    opts.onHistory?.();
+  }
   function resetAll() {
     const keep = {};
     // the words stay (they are the skin's names), everything else goes back to the template
@@ -371,7 +394,7 @@ export async function openThumbnailEditor(host, opts = {}) {
     const h = handleAt(x, y);
     overlay.className = 'ht-overlay ' + (h ? (h[2] % 2 ? 'scale2' : 'scale') : T.selected ? 'move' : '');
   });
-  const stop = () => { if (drag) { drag = null; step(); refreshPanel(); if (shown !== pic) { quick = false; render(); } } };
+  const stop = () => { if (drag) { drag = null; step(); refreshPanel(); } };
   on(overlay, 'pointerup', stop);
   on(overlay, 'pointercancel', stop);
   on(overlay, 'wheel', (ev) => {
@@ -538,7 +561,7 @@ export async function openThumbnailEditor(host, opts = {}) {
       el('div', { class: 'pop-option', role: 'menuitem', onclick: () => { closeMenu(); add(name); } }, [svg(ADD_ICON[a.make.type] || 'plus'), el('span', { class: 'pop-option-label', text: a.label })])));
     document.body.append(menu);
     const r = addBtn.getBoundingClientRect();
-    menu.style.left = Math.max(8, Math.min(r.left, innerWidth - menu.offsetWidth - 8)) + 'px';
+    menu.style.left = Math.max(8, Math.min(r.right - menu.offsetWidth, innerWidth - menu.offsetWidth - 8)) + 'px';
     menu.style.top = (r.bottom + 6) + 'px';
   }
   async function add(name) {
@@ -967,18 +990,19 @@ export async function openThumbnailEditor(host, opts = {}) {
   /* ---------- start ---------- */
   const ready = (async () => {
     layout();
-    await loadTemplate();
+    await Promise.all([loadTemplate(), shareMemory()]);
     await restore();
     if (T.closed) return;
     hist.list = []; hist.at = -1; step();
     if (extras().some((d) => d.type === 'icon')) await ensureIcon();
     // the character as set up in the 3D view, rendered the first time for this skin; another skin's is taken out
-    if (renderedFor.get(game) !== root) {
+    if (renderedFor.get(game) !== root || !T.tpl.character) {
       if (engine) await rerender();
       else { await setImage('character', null); renderedFor.delete(game); }
     } else await swatches();
     await render();
     fillProps();
+    syncUndo();
     setTimeout(loadFonts, 1500); // the font list read ahead (seconds on a PC with thousands of fonts)
   })().catch((err) => { busy(null); toast(err?.message || String(err), 'error'); });
 
@@ -992,14 +1016,17 @@ export async function openThumbnailEditor(host, opts = {}) {
     /** undo() / undo(-1) one step back, undo(1) one step forward. */
     undo: (dir = -1) => undo(dir < 0 ? -1 : 1),
     redo: () => undo(1),
+    canUndo,
     /** Leaves the editor: what was changed is kept, the host is emptied. */
     close() {
       if (T.closed) return;
       save();
       T.closed = true;
+      if (shared) { window.chrome.webview.releaseBuffer?.(shared.buf); shared = null; }
+      invoke('thumb_shared_release').catch(() => {});
       ro.disconnect();
       for (const off of listeners) off();
-      clearTimeout(previewTimer); clearTimeout(stepTimer); clearTimeout(sharpTimer);
+      clearTimeout(previewTimer); clearTimeout(stepTimer);
       closeMenu();
       closeFonts();
       live.clear();
