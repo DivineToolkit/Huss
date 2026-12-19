@@ -444,6 +444,26 @@ fn vs_ground(@builtin(vertex_index) vi: u32) -> GOut {
 
 @fragment
 fn fs_ground(i: GOut) -> @location(0) vec4<f32> {
+    if (f.ground2.z > 0.5) {
+        // On a map: the share of this sample's light that the character blocks. Each light counts by how
+        // much it lights a flat floor (its height above the horizon), so sky light from the horizon,
+        // which throws endless streaks, adds almost nothing.
+        let lum = vec3(0.2126, 0.7152, 0.0722);
+        var total = 0.0;
+        var lit = 0.0;
+        if (f.key_dir.w > 0.5) {
+            let wk = dot(f.key_color.rgb, lum) * max(view_to_world(f.key_dir.xyz).y, 0.0);
+            total += wk;
+            lit += wk * get_shadow(key_map, f.shadow.z, f.shadow.x, i.key_coord, i.clip.xy);
+        }
+        if (f.sky_dir.w > 0.5) {
+            let ws = dot(f.sky_color.rgb, lum) * max(view_to_world(f.sky_dir.xyz).y, 0.0);
+            total += ws;
+            lit += ws * get_shadow(sky_map, f.shadow.w, f.shadow.y, i.sky_coord, i.clip.xy);
+        }
+        let shade = select(0.0, 1.0 - lit / total, total > 1e-6);
+        return vec4(0.0, 0.0, 0.0, f.ground.x * shade);
+    }
     // getShadowMask: every shadow-casting directional light
     var mask = 1.0;
     if (f.key_dir.w > 0.5) {
