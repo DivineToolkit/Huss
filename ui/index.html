@@ -7,6 +7,18 @@
 </head>
 <body class="empty boot" data-mode="picture">
 
+  <!-- the window's own title bar (the Windows one is off): drag it to move, double-click to maximise -->
+  <header id="titlebar" data-tauri-drag-region>
+    <img src="app-icon.png" alt="" draggable="false">
+    <span class="tb-name" data-tauri-drag-region>Huss</span>
+    <span id="tb-ver" class="tb-ver" data-tauri-drag-region></span>
+    <div class="tb-ctl">
+      <button type="button" id="tb-min" aria-label="Minimise"><svg width="10" height="10" viewBox="0 0 10 10"><path d="M0 5h10" stroke="currentColor"/></svg></button>
+      <button type="button" id="tb-max" aria-label="Maximise"><svg width="10" height="10" viewBox="0 0 10 10"><rect x=".5" y=".5" width="9" height="9" fill="none" stroke="currentColor"/></svg></button>
+      <button type="button" id="tb-close" aria-label="Close"><svg width="10" height="10" viewBox="0 0 10 10"><path d="M0 0l10 10M10 0L0 10" stroke="currentColor"/></svg></button>
+    </div>
+  </header>
+
   <div id="recovered" class="banner" role="alert" hidden></div>
 
   <main id="main">

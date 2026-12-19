@@ -53,7 +53,7 @@ export async function openSkin(path) {
     if (!opened.models?.length) throw new Error('No champion model was found in there. Open the .modpkg / .fantome file of the skin, or its unpacked folder.');
     const otherSkin = opened.root !== S.root;
     Object.assign(S, { game: opened.game, root: opened.root, name: opened.name, models: opened.models });
-    await rememberRecent(opened.root);
+    await rememberRecent(opened.root, opened.game, opened.models.find((m) => m.champion)?.champion);
     const restored = otherSkin && await useSkinSettings(settings, opened.root);
     buildModelRow();
     await loadModel(opened.models[0].id, { restored, otherSkin });
@@ -202,8 +202,11 @@ function buildFormRow() {
 /* ------------------------------------------------------------ recent skins and the skin menu */
 
 let recent = [];
-async function rememberRecent(root) {
+/** Per recent skin (lower-case path): its game and champion or hero code, for the portrait in the list. */
+let recentWho = {};
+async function rememberRecent(root, game, champ) {
   setKey('lastFolder', root);
+  if (game && champ) { recentWho[root.toLowerCase()] = { game, champ }; setKey('recentWho', recentWho); }
   recent = [root, ...recent.filter((r) => r.toLowerCase() !== root.toLowerCase())].slice(0, 8);
   setKey('recent', recent);
   buildSkinMenu();
@@ -224,6 +227,8 @@ export async function loadRecent() {
   const last = await getKey('lastFolder');
   const list = await getKey('recent');
   recent = Array.isArray(list) ? list.filter((x) => typeof x === 'string') : [];
+  const who = await getKey('recentWho');
+  recentWho = who && typeof who === 'object' ? who : {};
   if (last && !recent.some((r) => r.toLowerCase() === String(last).toLowerCase())) recent.unshift(last);
   buildSkinMenu();
   buildRecent();
@@ -239,8 +244,40 @@ function buildRecent() {
     const parts = r.split(/[\\/]/).filter(Boolean);
     const ext = (parts.at(-1).match(/\.(modpkg|fantome|zip|vpk|client|wad)$/i)?.[1] || 'folder').toLowerCase();
     const where = parts.slice(-3, -1).join(' / ');
-    host.append(ui.el('button', { type: 'button', title: r, onclick: () => openSkin(r) }, [icon(ext === 'folder' ? 'folder' : 'file', 16), ui.el('b', { text: skinTitle(r) }), ui.el('span', { text: where })]));
+    const fallback = icon(ext === 'folder' ? 'folder' : 'file', 16);
+    const row = ui.el('button', { type: 'button', title: r, onclick: () => openSkin(r) }, [fallback, ui.el('b', { text: skinTitle(r) }), ui.el('span', { text: where })]);
+    host.append(row);
+    // the champion's or hero's own picture from the installed game, when Huss knows who the skin is for
+    const who = recentWho[r.toLowerCase()];
+    if (who) portrait(who.game, who.champ).then((src) => {
+      if (!src || !row.isConnected) return;
+      fallback.replaceWith(ui.el('img', { class: 'who', src, alt: '' }));
+      row.classList.add('has-who');
+    });
   }
+}
+
+const portraits = new Map();
+/** A champion's (League) or hero's (Deadlock) square picture as a data URL, or null when the game is not there. */
+function portrait(game, champ) {
+  const key = game + ':' + String(champ).toLowerCase();
+  if (!portraits.has(key)) {
+    const call = game === 'deadlock'
+      ? ctx.invoke('deadlock_hero_icon', { hero: String(champ) })
+      : ctx.invoke('champion_icon', { c: String(champ).toLowerCase().replace(/[^a-z0-9]/g, '') });
+    portraits.set(key, call.then((buf) => {
+      const dv = new DataView(buf), w = dv.getUint32(0, true), h = dv.getUint32(4, true);
+      const c = document.createElement('canvas'); c.width = 40; c.height = 40;
+      const src = document.createElement('canvas'); src.width = w; src.height = h;
+      src.getContext('2d').putImageData(new ImageData(new Uint8ClampedArray(buf, 8, w * h * 4), w, h), 0, 0);
+      // a square from the middle of the picture (Deadlock's are not square)
+      const side = Math.min(w, h);
+      const g = c.getContext('2d'); g.imageSmoothingQuality = 'high';
+      g.drawImage(src, (w - side) / 2, 0, side, side, 0, 0, 40, 40);
+      return c.toDataURL('image/png');
+    }).catch(() => null));
+  }
+  return portraits.get(key);
 }
 
 function buildSkinMenu() {

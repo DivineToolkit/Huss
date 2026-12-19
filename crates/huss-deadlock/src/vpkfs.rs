@@ -196,6 +196,11 @@ fn game_folders(citadel: &Path) -> Vec<PathBuf> {
 
 impl Game {
     /// The installed game's packages, opened once per process.
+    /// A file from the game's own packages (not a skin's), or None.
+    pub fn read(&self, file: &str) -> Option<Vec<u8>> {
+        self.packages.iter().find_map(|p| p.read(file).ok().flatten())
+    }
+
     pub fn get(citadel: &Path) -> Result<Arc<Game>, String> {
         static GAMES: OnceLock<Mutex<HashMap<PathBuf, Arc<Game>>>> = OnceLock::new();
         let map = GAMES.get_or_init(|| Mutex::new(HashMap::new()));

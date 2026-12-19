@@ -9,8 +9,19 @@
 }
 * { box-sizing: border-box; }
 html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text); font: 12.5px/1.4 "Segoe UI", system-ui, sans-serif; overflow: hidden; }
-body { display: grid; grid-template-rows: auto minmax(0, 1fr); }
-#recovered { grid-row: 1; } #main { grid-row: 2; } #statusbar { grid-row: 3; }
+body { display: grid; grid-template-rows: 36px auto minmax(0, 1fr); }
+#titlebar { grid-row: 1; } #recovered { grid-row: 2; } #main { grid-row: 3; } #statusbar { grid-row: 4; }
+/* the title bar: the panel colour, the app's picture, name and version; Windows' own three buttons, drawn the same */
+#titlebar { display: flex; align-items: center; gap: 8px; height: 36px; padding-left: 10px; background: var(--bg-1); user-select: none; visibility: visible; }
+#titlebar > img { width: 18px; height: 18px; border-radius: 5px; pointer-events: none; }
+#titlebar .tb-name { font: 600 13px/18px "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif; color: var(--text); }
+#titlebar .tb-ver { font: 400 12px/18px "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; color: var(--text-3); font-variant-numeric: tabular-nums; }
+#titlebar .tb-ctl { display: flex; height: 100%; margin-left: auto; }
+#titlebar .tb-ctl > button { width: 46px; height: 100%; min-height: 0; padding: 0; border: 0; border-radius: 0; background: transparent; color: var(--icon); }
+#titlebar .tb-ctl > button:hover:not(:disabled) { background: rgb(255 255 255 / .06); color: var(--text); }
+#titlebar .tb-ctl > button:active:not(:disabled) { background: rgb(255 255 255 / .04); }
+#titlebar .tb-ctl > #tb-close:hover:not(:disabled) { background: #c42b1c; color: #fff; }
+#titlebar .tb-ctl > button:focus-visible { outline-offset: -2px; }
 [hidden] { display: none !important; }
 select, input[type=text] { background: var(--bg-2); color: inherit; border: 1px solid var(--line); border-radius: 8px; padding: 4px 9px; font: inherit; }
 /* Buttons, Yaqut's (dark "hero" theme): one grey fill and no stroke, radius 8, 34 tall; primary is the solid blue;
@@ -147,6 +158,8 @@ details > summary { cursor: pointer; }
 #recent button { justify-content: flex-start; gap: 8px; width: 100%; height: 32px; min-height: 32px; padding: 0 12px; background: var(--bg-2); font-size: 12.5px; text-align: left; }
 #recent button:hover:not(:disabled) { background: var(--bg-3); }
 #recent button svg { color: var(--icon); }
+#recent button.has-who { padding-left: 6px; }
+#recent button img.who { flex: none; width: 20px; height: 20px; border-radius: 5px; object-fit: cover; background: var(--bg-3); }
 #recent button b { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; font-weight: 500; }
 #recent button span { flex: 1 1 0; min-width: 96px; overflow: hidden; text-overflow: ellipsis; color: var(--text-3); font-size: 12px; font-weight: 400; text-align: right; }
 body:not(.empty) #empty { display: none; }
@@ -193,14 +206,32 @@ body:not([data-mode=thumbnail]) .thumb-only, .thumb-only:empty { display: none !
 #drop svg { width: 18px; height: 18px; }
 
 /* messages: bottom right over the picture, above its size readout */
-#toasts { position: absolute; right: 12px; bottom: 36px; display: flex; flex-direction: column; align-items: flex-end; gap: 6px; z-index: 50; max-width: min(420px, calc(100% - 24px)); pointer-events: none; }
-.toast { display: flex; gap: 8px; align-items: flex-start; max-width: 100%; padding: 6px 6px 6px 12px; border-radius: 10px; background: var(--menu); color: var(--text); box-shadow: 0 0 0 1px rgb(255 255 255 / .06), 0 12px 32px rgb(0 0 0 / .5); animation: pop-in-above .18s var(--ease); pointer-events: auto; user-select: text; }
-.toast > svg { flex: none; margin: 6px 0; color: var(--icon); }
+/* Toasts, Yaqut's: a stack at the bottom middle of the view (ui.js moves each one). The tooltip's dark fade and
+   corners, a white title, a grey line under it; the icon carries the tone; each has a filled Dismiss. */
+#toasts { position: absolute; left: 50%; bottom: 16px; z-index: 50; width: min(420px, calc(100% - 24px)); height: 0; translate: -50% 0; transition: height .4s var(--ease); pointer-events: none; }
+.toast { position: absolute; left: 0; right: 0; bottom: 0; display: flex; align-items: center; gap: 12px; padding: 10px 10px 10px 14px; overflow: hidden; border-radius: 12px;
+  background: linear-gradient(to bottom in oklab, #18181a, #262629); color: #fff; box-shadow: 0 12px 32px rgb(0 0 0 / .45); transform-origin: 50% 0; pointer-events: auto; user-select: text;
+  transition: transform .4s var(--ease), opacity .3s ease, height .4s var(--ease); }
+.toast > * { transition: opacity .2s ease; }
+.toast.behind > * { opacity: 0; }
+.toast > svg { flex: none; color: var(--icon); }
+.toast.done > svg { color: #5fd38d; }
 .toast.error > svg { color: var(--danger); }
-.toast > span { flex: 1; min-width: 0; padding: 5px 4px 5px 0; line-height: 18px; overflow-wrap: anywhere; }
-.toast > button.act { flex: none; height: 28px; min-height: 28px; padding: 0 10px; border-radius: 6px; font-size: 12.5px; }
-.toast > button.icon { flex: none; border-radius: 6px; }
-.toast > button.act + button.icon { margin-left: -2px; }
+.toast.update > svg { color: var(--accent); }
+.toast:has(.toast-line) { align-items: flex-start; }
+.toast:has(.toast-line) > svg { margin-top: 0; }
+.toast:has(.toast-line) > button { align-self: center; }
+.toast-words { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
+.toast-title { font: 500 13px/18px "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; color: #fff; }
+.toast-line { margin-top: 1px; font: 400 12px/16px "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; color: #a1a1aa; }
+.toast > button.toast-btn { flex: none; height: 30px; min-height: 30px; padding: 0 12px; border-radius: 8px; background: rgb(255 255 255 / .08); color: #fff; font: 500 12px/16px "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; }
+.toast > button.toast-btn:hover:not(:disabled) { background: rgb(255 255 255 / .14); }
+.toast > button.toast-btn.primary { background: var(--accent); }
+.toast > button.toast-btn.primary:hover:not(:disabled) { background: var(--accent-hover); }
+/* the update: its download bar, filled */
+.toast-done-bar { height: 3px; margin-top: 7px; border-radius: 2px; background: var(--accent); transform-origin: 0 50%; animation: toast-fill .9s var(--ease) both; }
+@keyframes toast-fill { from { transform: scaleX(0); } }
+@media (prefers-reduced-motion: reduce) { #toasts, .toast, .toast-done-bar { transition: none; animation: none; } }
 .mount-missing { color: var(--text-3); border: 1px dashed var(--line); border-radius: 6px; padding: 10px; }
 body[data-mode=thumbnail] #timeline { display: none; }
 
@@ -535,7 +566,7 @@ body[data-mode=video] #overlay { cursor: default; }
 #clip-name { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #clip-meta, #time-label, #clip-rate { flex: none; white-space: nowrap; font-variant-numeric: tabular-nums; }
 /* messages stand over the view, not on the export buttons they are about (right panel 330, timeline 98, 12 around) */
-body[data-mode=video] #toasts { right: 342px; bottom: 110px; }
+body[data-mode=video] #toasts { bottom: 16px; }
 /* rendering: the panels rest, the export bar shows how far it is */
 body.rendering #left > *, body.rendering #right .body { opacity: .5; }
 body.rendering :is(#btn-undo, #btn-redo) { opacity: .5; pointer-events: none; }

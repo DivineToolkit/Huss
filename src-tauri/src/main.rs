@@ -87,7 +87,7 @@ async fn open_skin(path: String, app: tauri::AppHandle) -> Result<Opened, String
         Some("league") => deadlock::set_inactive(&app),
         Some("deadlock") => {
             let (root, name, labels) = deadlock::open(&app, path).await?;
-            let models = labels.into_iter().enumerate().map(|(id, label)| ModelInfo { id, label, duplicates: 0, champion: None }).collect();
+            let models = labels.into_iter().enumerate().map(|(id, (label, hero))| ModelInfo { id, label, duplicates: 0, champion: (!hero.is_empty()).then_some(hero) }).collect();
             return Ok(Opened { game: "deadlock", root, name, models });
         }
         _ => return Err("Huss can't open this kind of file.".into()),
@@ -252,6 +252,7 @@ fn main() {
             league::champions,
             league::champion_icon,
             league::champion_icons,
+            deadlock::deadlock_hero_icon,
             league::ability_icons,
             thumb::thumb_template,
             thumb::thumb_reset,

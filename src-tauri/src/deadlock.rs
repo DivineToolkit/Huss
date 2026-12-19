@@ -34,7 +34,8 @@ pub fn set_inactive(app: &tauri::AppHandle) {
 
 /// Prepares a Deadlock skin (decoding it on first open) and makes it the open skin.
 /// Returns (root, name, model labels) for open_skin.
-pub async fn open(app: &tauri::AppHandle, path: String) -> Result<(String, String, Vec<String>), String> {
+/// The skin's root, name and its models as (label, hero code).
+pub async fn open(app: &tauri::AppHandle, path: String) -> Result<(String, String, Vec<(String, String)>), String> {
     let app2 = app.clone();
     let prep = tauri::async_runtime::spawn_blocking(move || {
         skin::prepare(std::path::Path::new(&path), &|s| {
@@ -43,7 +44,7 @@ pub async fn open(app: &tauri::AppHandle, path: String) -> Result<(String, Strin
     })
     .await
     .map_err(|e| e.to_string())??;
-    let out = (prep.root.clone(), prep.name.clone(), prep.models.iter().map(|m| m.label.clone()).collect());
+    let out = (prep.root.clone(), prep.name.clone(), prep.models.iter().map(|m| (m.label.clone(), m.hero.clone())).collect());
     let st = app.state::<DeadlockState>();
     *st.skin.lock().unwrap() = Some(prep);
     *st.hero.lock().unwrap() = None;
@@ -140,4 +141,30 @@ pub async fn deadlock_prepare_map(name: String, app: tauri::AppHandle) -> Result
 pub async fn deadlock_map_file(rel: String) -> Result<tauri::ipc::Response, String> {
     let bytes = tauri::async_runtime::spawn_blocking(move || maps::file(&rel)).await.map_err(|e| e.to_string())??;
     Ok(tauri::ipc::Response::new(bytes))
+}
+
+/// A hero's small portrait from the installed game (`hero` = its code, "inferno" or "hero_inferno"): u32 width,
+/// u32 height, RGBA, like League's champion_icon.
+#[tauri::command]
+pub async fn deadlock_hero_icon(hero: String) -> Result<tauri::ipc::Response, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let game = huss_deadlock::game::find_game().ok_or("Deadlock was not found on this PC.")?;
+        let code = hero.to_lowercase();
+        let code = code.strip_prefix("hero_").unwrap_or(&code).to_string();
+        let packages = huss_deadlock::vpkfs::Game::get(game)?;
+        let bytes = ["sm", "mm", "card"]
+            .iter()
+            .find_map(|k| packages.read(&format!("panorama/images/heroes/{code}_{k}_psd.vtex_c")))
+            .ok_or("not found")?;
+        let img = huss_deadlock::vtexf::Tex::open(bytes)?.image()?;
+        let mut out = Vec::with_capacity(8 + img.px.len() * 4);
+        out.extend_from_slice(&(img.width as u32).to_le_bytes());
+        out.extend_from_slice(&(img.height as u32).to_le_bytes());
+        for p in &img.px {
+            out.extend_from_slice(p);
+        }
+        Ok::<_, String>(tauri::ipc::Response::new(out))
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }

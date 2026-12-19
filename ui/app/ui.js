@@ -256,19 +256,85 @@ export function dialog(sheet, first) {
   return { veil, open, hide };
 }
 
-/** A message over the picture. kind: '' (plain), 'done' or 'error'; action: { label, run }; ms 0 keeps it until closed. */
+/* Toasts, Yaqut's: one stack at the bottom middle, the newest in front and up to two older ones peeking out
+   behind it, a little smaller. With the mouse on the stack it opens into a list and every timer waits. */
+const STACK = { peek: 10, gap: 6, shown: 3, leave: 240 };
+let stackOpen = false;
+function toastHost() {
+  const host = document.getElementById('toasts');
+  if (!host.wired) {
+    host.wired = true;
+    host.addEventListener('mouseenter', () => { stackOpen = true; host.classList.add('open'); for (const t of host.children) t.pause?.(); layoutToasts(); });
+    host.addEventListener('mouseleave', () => { stackOpen = false; host.classList.remove('open'); for (const t of host.children) t.resume?.(); layoutToasts(); });
+  }
+  return host;
+}
+function layoutToasts() {
+  const host = document.getElementById('toasts');
+  const order = [...host.children].filter((t) => !t.leaving).reverse(); // newest first
+  if (!order.length) { stackOpen = false; host.classList.remove('open'); host.style.height = '0px'; return; }
+  for (const t of order) { t.style.height = ''; t.natural = t.offsetHeight; }
+  const front = order[0].natural;
+  let sum = 0;
+  order.forEach((t, i) => {
+    const behind = !stackOpen && i > 0, k = Math.min(i, STACK.shown - 1);
+    t.classList.toggle('behind', behind);
+    t.inert = behind;
+    t.style.zIndex = String(100 - i);
+    t.style.height = behind ? front + 'px' : '';
+    t.style.transform = `translateY(${stackOpen ? -sum : -STACK.peek * k}px) scale(${stackOpen ? 1 : 1 - 0.05 * k})`;
+    t.style.opacity = !stackOpen && i >= STACK.shown ? '0' : '1';
+    sum += t.natural + STACK.gap;
+  });
+  host.style.height = (stackOpen ? sum - STACK.gap : front + STACK.peek * Math.min(order.length - 1, STACK.shown - 1)) + 'px';
+}
+function dropToast(t) {
+  if (t.leaving) return;
+  t.leaving = true;
+  clearTimeout(t.timer);
+  const m = /translateY\((-?[\d.]+)px\)(.*)/.exec(t.style.transform);
+  if (m) t.style.transform = `translateY(${Number(m[1]) + 12}px)${m[2]}`;
+  t.style.opacity = '0';
+  layoutToasts();
+  setTimeout(() => { t.remove(); layoutToasts(); }, STACK.leave);
+}
+
+/** A message over the picture. kind: '' (plain), 'done', 'error' or 'update' (Huss's own update: a blue mark, a
+ *  finished bar and a blue button); action: { label, run }; ms 0 keeps it until closed. The first sentence is
+ *  the title, the rest a grey line under it. */
 export function toast(text, kind = '', action = null, ms = 5000) {
   if (!kind && /^Show/.test(action?.label || '')) kind = 'done'; // "Saved x · Show in folder"
-  const host = document.getElementById('toasts');
-  const t = el('div', { class: 'toast ' + kind, role: kind === 'error' ? 'alert' : 'status' }, [icon({ error: 'alert', done: 'done' }[kind] || 'info', 16), el('span', { text })]);
-  if (action) t.append(el('button', { type: 'button', class: 'act', text: action.label, onclick: async () => { t.remove(); try { await action.run(); } catch (e) { toast(String(e?.message || e), 'error'); } } }));
-  t.append(el('button', { type: 'button', class: 'icon', 'data-icon': 'x', 'aria-label': 'Close', onclick: () => t.remove() }));
-  // saying the same thing again replaces it; at most four at once, the ones that wait for an answer stay
+  const host = toastHost();
+  text = String(text);
+  // saying the same thing again starts it over
+  for (const o of [...host.children].filter((x) => x.text === text)) { o.leaving = true; clearTimeout(o.timer); o.remove(); }
+  const m = /^(.+?[.!?])\s+(\S[\s\S]*)$/.exec(text.trim());
+  const [title, line] = m && m[1].length >= 8 ? [m[1], m[2]] : [text, ''];
+  const words = el('div', { class: 'toast-words' }, [el('div', { class: 'toast-title', text: title })]);
+  if (line) words.append(el('div', { class: 'toast-line', text: line }));
+  if (kind === 'update') words.append(el('div', { class: 'toast-done-bar' }));
+  const t = el('div', { class: 'toast ' + kind, role: kind === 'error' ? 'alert' : 'status' },
+    [icon({ error: 'alert', done: 'done', update: 'done' }[kind] || 'info', 18), words]);
+  t.text = text;
+  if (action) {
+    t.append(el('button', { type: 'button', class: kind === 'update' ? 'primary toast-btn' : 'toast-btn', text: action.label, onclick: async () => {
+      dropToast(t);
+      try { await action.run(); } catch (e) { toast(String(e?.message || e), 'error'); }
+    } }));
+  }
+  if (kind !== 'update') t.append(el('button', { type: 'button', class: 'toast-btn', text: 'Dismiss', onclick: () => dropToast(t) }));
+  // timers wait while the stack is open
+  let left = ms ? (kind === 'error' ? ms * 2 : ms) : 0, started = 0;
+  t.pause = () => { if (!left || t.leaving) return; clearTimeout(t.timer); left = Math.max(800, left - (Date.now() - started)); };
+  t.resume = () => { if (!left || t.leaving) return; started = Date.now(); t.timer = setTimeout(() => dropToast(t), left); };
+  // the ones that wait for an answer stay; past six the oldest others go
   t.keep = !ms;
-  const all = [...host.children];
-  for (const o of all.filter((x) => x.querySelector('span')?.textContent === text)) o.remove();
-  for (const o of [...host.children].filter((x) => !x.keep).slice(0, Math.max(0, host.children.length - 3))) o.remove();
+  const live = [...host.children].filter((x) => !x.leaving && !x.keep);
+  for (const o of live.slice(0, Math.max(0, live.length - 5))) dropToast(o);
+  t.style.transform = 'translateY(24px)';
+  t.style.opacity = '0';
   host.append(t);
-  if (ms) setTimeout(() => t.remove(), kind === 'error' ? ms * 2 : ms);
+  requestAnimationFrame(() => requestAnimationFrame(layoutToasts));
+  if (!stackOpen) t.resume();
   return t;
 }

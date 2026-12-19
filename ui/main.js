@@ -59,6 +59,7 @@ async function boot() {
   if (!ctx.tauri) { ready(); ctx.toast('Not running inside Huss (no Tauri bridge).', 'error'); return; }
   const version = await ctx.invoke('version').catch(() => '');
   $('st-version').textContent = 'Huss ' + version;
+  $('tb-ver').textContent = version;
   setupWhatsNew(version).catch((e) => console.warn('whats new', e));
   const last = await loadRecent();
   readStatus();
@@ -107,6 +108,26 @@ async function readStatus() {
 }
 ctx.readStatus = readStatus;
 
+/* ------------------------------------------------------------ title bar */
+
+(function wireTitlebar() {
+  const win = window.__TAURI__?.window?.getCurrentWindow?.();
+  if (!win) { $('titlebar').hidden = true; return; }
+  const maxIcon = $('tb-max').innerHTML;
+  // two offset squares while maximised, like Windows' restore button
+  const restoreIcon = '<svg width="10" height="10" viewBox="0 0 10 10"><path d="M2.5 2.5V.5h7v7h-2" fill="none" stroke="currentColor"/><rect x=".5" y="2.5" width="7" height="7" fill="none" stroke="currentColor"/></svg>';
+  const sync = async () => {
+    const big = await win.isMaximized().catch(() => false);
+    $('tb-max').innerHTML = big ? restoreIcon : maxIcon;
+    $('tb-max').setAttribute('aria-label', big ? 'Restore' : 'Maximise');
+  };
+  $('tb-min').onclick = () => win.minimize();
+  $('tb-max').onclick = () => win.toggleMaximize();
+  $('tb-close').onclick = () => win.close();
+  win.onResized(sync);
+  sync();
+})();
+
 /* ------------------------------------------------------------ updates */
 
 function watchUpdates() {
@@ -114,7 +135,7 @@ function watchUpdates() {
   const show = (u) => {
     if (u?.state !== 'ready' || shown === u.version) return;
     shown = u.version;
-    ctx.toast(`Huss ${u.version || ''} is ready to install.`, '', { label: 'Restart now', run: () => ctx.invoke('update_install') }, 0);
+    ctx.toast(`Huss ${u.version || ''} downloaded`, 'update', { label: 'Restart', run: () => ctx.invoke('update_install') }, 0);
   };
   ctx.invoke('update_get').then(show).catch(() => {});
   listen('huss://update', ({ payload }) => show(payload));
