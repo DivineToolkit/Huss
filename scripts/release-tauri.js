@@ -65,7 +65,9 @@ const overrides = { bundle: { createUpdaterArtifacts: !dry } };
 const cfgFile = path.join(require('os').tmpdir(), `huss-release-${process.pid}.json`);
 fs.writeFileSync(cfgFile, JSON.stringify(overrides));
 try {
-  run(`cargo tauri build --bundles nsis --config "${cfgFile}"`, { CARGO_TARGET_DIR: target });
+  // only the app goes to `target`: the engine step (scripts/build-engine.ps1) reads its wasm from the repo's own target
+  // folder, so a CARGO_TARGET_DIR around it would leave an old engine in ui/pkg, or none
+  run(`cargo tauri build --bundles nsis --config "${cfgFile}" -- --target-dir "${target}"`, { CARGO_TARGET_DIR: undefined });
 } finally { fs.rmSync(cfgFile, { force: true }); }
 
 const nsisDir = path.join(target, 'release', 'bundle', 'nsis');
