@@ -36,6 +36,15 @@ export function isLook(s, name) {
 export function applyPreset(group, preset) { Object.assign(group, clone(preset)); }
 export function isPreset(group, preset) { return Object.keys(preset).every((k) => group[k] === preset[k]); }
 
+/** A Video scene that copies a game's look (Deadlock's Storage street) sets the colour only while Video mode is up
+ *  (scene.js): `scene` is its colour, `before` the user's own, which is what gets saved. */
+export const sceneGrade = { before: null, scene: null };
+// Huss 2.0.0 and 2.0.1 saved the scene's colour as the user's own, so Picture mode came up brighter next time
+const OLD_SCENE_GRADE = { tone: 'deadlock', exposure: 0.25, contrast: 1, saturation: 1, temperature: 0, tint: 0, split: 0 };
+function undoOldSceneGrade(g) {
+  if (g && Object.entries(OLD_SCENE_GRADE).every(([k, x]) => g[k] === x)) merge(g, clone(DEFAULTS.grade));
+}
+
 let invoke = null;
 export async function initSettings(tables, inv) {
   TABLES = tables;
@@ -43,6 +52,7 @@ export async function initSettings(tables, inv) {
   invoke = inv;
   Object.assign(settings, clone(DEFAULTS));
   try { merge(settings, await invoke('settings_get', { key: 'settings.v3' })); } catch (e) { console.warn('settings', e); }
+  undoOldSceneGrade(settings.grade);
   return settings;
 }
 
@@ -69,7 +79,9 @@ function writeNow() {
 }
 /** Saves 400 ms after the last change (the skin it belongs to is fixed now). */
 export function saveSettings(s = settings) {
-  pending = { s: clone(s), key: skinKey };
+  const c = clone(s);
+  if (sceneGrade.before) c.grade = clone(sceneGrade.before);
+  pending = { s: c, key: skinKey };
   clearTimeout(saveTimer);
   saveTimer = setTimeout(writeNow, 400);
 }
@@ -82,6 +94,9 @@ export async function useSkinSettings(s, root) {
   const saved = await getKey(skinKey);
   if (!saved) return false;
   for (const g of SKIN_GROUPS) if (saved[g]) merge(s[g], saved[g]);
+  undoOldSceneGrade(s.grade);
+  // a scene's colour is up: this skin's own colour waits behind it
+  if (sceneGrade.before && saved.grade) { sceneGrade.before = clone(s.grade); Object.assign(s.grade, sceneGrade.scene); }
   if (saved.video) {
     const v = { ...saved.video };
     for (const k of SHARED_VIDEO) delete v[k];

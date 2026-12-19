@@ -3,6 +3,8 @@
 // settings.video in step. Exports mountScenePanel(left, right, ctx) and sets ctx.renderMapScene(w, h) for the
 // thumbnail editor.
 
+import { sceneGrade } from './app/settings.js';
+
 export const START_SPOTS = {
   map11: { x: -6588, z: 6780, turn: -135 },
   map12: { x: -6400, z: 6400, turn: 45 },
@@ -46,7 +48,7 @@ export function mountScenePanel(left, right, ctx) {
   // Edge blending's old default (35%) glowed around the outline; settings still on it move to the new 15%
   if (v.blend === 0.35) v.blend = 0.15;
   const S = ctx.state;
-  const st = { maps: null, gameFound: null, loading: false, loaded: '', near: null, minimap: null, minimapBusy: false, gradeBefore: null, lensBefore: null };
+  const st = { maps: null, gameFound: null, loading: false, loaded: '', near: null, minimap: null, minimapBusy: false, lensBefore: null };
   const els = {};
   const sceneGame = (sc) => sc.game || 'league';
   const gameNow = () => (S.game === 'deadlock' ? 'deadlock' : 'league');
@@ -144,15 +146,25 @@ export function mountScenePanel(left, right, ctx) {
 
   function changed() { ctx.changed(); apply(); }
 
-  /** A scene that copies a game's own picture sets the grade while it is up; real Deadlock places have no lens blur. */
-  function sceneGrade(sc) {
-    if (sc?.grade) {
-      if (!st.gradeBefore) st.gradeBefore = { ...settings.grade };
-      Object.assign(settings.grade, sc.grade);
-    } else if (st.gradeBefore) {
-      Object.assign(settings.grade, st.gradeBefore);
-      st.gradeBefore = null;
+  /** A scene that copies a game's own picture sets the colour while it is up in Video mode (the user's own is kept
+   *  in sceneGrade.before, and that is what gets saved); real Deadlock places have no lens blur. */
+  function gradeFor(sc) {
+    const want = S.mode === 'video' ? sc?.grade : null;
+    if (want) {
+      if (!sceneGrade.before) sceneGrade.before = { ...settings.grade };
+      sceneGrade.scene = { ...want };
+      Object.assign(settings.grade, want);
+      return true;
     }
+    if (!sceneGrade.before) return false;
+    Object.assign(settings.grade, sceneGrade.before);
+    sceneGrade.before = null;
+    sceneGrade.scene = null;
+    return true;
+  }
+  const currentScene = () => SCENES.find((sc) => sc.id === v.scene && sc.map === v.background) || null;
+  function sceneLook(sc) {
+    gradeFor(sc);
     const sharp = sceneGame(sc || {}) === 'deadlock' && !String(sc?.map || '').startsWith('studio/');
     if (sharp) {
       if (!st.lensBefore) st.lensBefore = { blur: v.blur, bgBlur: v.bgBlur };
@@ -166,7 +178,7 @@ export function mountScenePanel(left, right, ctx) {
   function applyScene(sc) {
     v.side = (((v.side + (v.face || 0)) + 540) % 360) - 180;
     Object.assign(v, { scene: sc.id, background: sc.map, mood: sc.mood, sun: sc.sun ?? 45, turn: sc.turn ?? 0, face: 0 });
-    sceneGrade(sc);
+    sceneLook(sc);
     if (sc.x != null) Object.assign(v, { spotX: sc.x, spotZ: sc.z, placedOn: sc.map });
     else v.placedOn = '';
     // the Deadlock light (reflections, lamps) is picked around the spot: another spot reads it again
@@ -335,7 +347,8 @@ export function mountScenePanel(left, right, ctx) {
     fillBackgrounds();
   }
 
-  ctx.on('mode', () => apply());
+  // the scene's colour is for Video only: Picture and Thumbnail get the user's own back
+  ctx.on('mode', () => { if (gradeFor(currentScene())) ctx.changed(); apply(); });
   ctx.on('model', () => { fillBackgrounds(); apply(); });
   // the character's light follows the pose (its height) and the camera side
   ctx.on('pose', () => { if (S.mode === 'video') apply(); });
@@ -357,6 +370,8 @@ export function mountScenePanel(left, right, ctx) {
   ctx.scene = { SCENES, applyScene, showBackground, gameSpot, get loading() { return st.loading; } };
 
   fillBackgrounds(); // first, so a map of the other game is never loaded
+  // mounted on the way into Video: its scene's colour comes up now (the mode event went by before this)
+  if (gradeFor(currentScene())) ctx.changed();
   findGame();
   apply();
 }
