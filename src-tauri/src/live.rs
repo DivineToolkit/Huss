@@ -1095,7 +1095,7 @@ pub async fn live_open(app: AppHandle) -> Result<bool, String> {
         .inner_size(360.0, 520.0)
         .min_inner_size(320.0, 360.0)
         .always_on_top(true)
-        .background_color(tauri::webview::Color(0x0f, 0x0e, 0x14, 0xff))
+        .background_color(tauri::webview::Color(0x11, 0x11, 0x13, 0xff))
         // like the studio: only the panel itself is shown here, links open in the browser
         .on_navigation(|url| {
             if crate::shell::is_app_url(url) {
