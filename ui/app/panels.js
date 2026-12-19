@@ -390,7 +390,7 @@ export function buildPanel() {
   ui.slider(g, 'Contrast', s.grade, 'contrast', { min: 0.6, max: 1.5, step: 0.01, ...ui.pct, ...on });
   ui.slider(g, 'Saturation', s.grade, 'saturation', { min: 0, max: 2, step: 0.01, ...ui.pct, ...on });
   ui.slider(g, 'Warmth', s.grade, 'temperature', { min: -1, max: 1, step: 0.01, ...ui.pct, ...on });
-  ui.buttons(g, [{ label: 'Auto exposure again', onClick: () => ctx.autoExposure?.(), title: 'Measures the character again and brings the exposure down while it clips to white' }]);
+  ui.buttons(g, [{ label: 'Auto exposure', onClick: () => ctx.autoExposure?.(), title: 'Measures the character again and brings the exposure down while it clips to white' }]);
   m = ui.more(R.look, 'Film and tint');
   ui.select(m, 'Film response', s.grade, 'tone', [['neutral', 'Neutral', 'True colours'], ['aces', 'Punchy film'], ['agx', 'Soft film'], ['deadlock', 'Deadlock', 'The game\'s own curve'], ['none', 'None']], on);
   ui.slider(m, 'Green / pink', s.grade, 'tint', { min: -1, max: 1, step: 0.01, ...ui.pct, ...on });
@@ -416,7 +416,8 @@ export function buildPanel() {
   ui.slider(g, 'Fade', s.fx, 'fade', { min: 0, max: 1, step: 0.01, ...ui.pct, ...on, title: 'Lifts the blacks a little' });
   ui.slider(g, 'Colour fringe', s.fx, 'fringe', { min: 0, max: 1, step: 0.01, ...ui.pct, ...on, title: 'Slight colour separation toward the edges' });
   g = ui.group(R.finish, 'Whole frame');
-  ui.showWhen(ui.note(g, 'These only show on videos with a scene.'), () => S.mode !== 'video' || s.video.background === 'none');
+  ui.showWhen(g, () => S.mode === 'video'); // they only ever draw over a video's scene
+  ui.showWhen(ui.note(g, 'These only show on videos with a scene.'), () => s.video.background === 'none');
   ui.slider(g, 'Halation', s.fx, 'halation', { min: 0, max: 1, step: 0.01, ...ui.pct, ...on, title: 'Bright lights bleed a warm red glow, as on film' });
   ui.slider(g, 'Lens streaks', s.fx, 'streak', { min: 0, max: 1, step: 0.01, ...ui.pct, ...on, title: 'Long thin blue lines through bright spots' });
   ui.slider(g, 'Light leak', s.fx, 'leak', { min: 0, max: 1, step: 0.01, ...ui.pct, ...on, title: 'Warm light spilling in from the edge of the frame' });
@@ -443,7 +444,7 @@ export function buildPanel() {
   bar.append(r1);
   ui.select(r1, null, s.export, 'size', [
     ['1920x1080', '1920 × 1080', 'HD'], ['2560x1440', '2560 × 1440', '2K'], ['3840x2160', '3840 × 2160', '4K'], ['1280x720', '1280 × 720'], '-',
-    ['1080x1080', '1080 × 1080', 'Square'], ['2160x2160', '2160 × 2160', 'Square'], ['1080x1350', '1080 × 1350', '4 : 5'], ['1080x1920', '1080 × 1920', 'Story'],
+    ['1080x1080', '1080 × 1080', 'Square'], ['2160x2160', '2160 × 2160', 'Square'], ['1080x1350', '1080 × 1350', '4:5'], ['1080x1920', '1080 × 1920', 'Story'],
   ], { onChange: () => { ctx.layout(); saveSettings(s); pushQuiet(); ctx.touchPreviews(); ctx.updateReadout(); } }).title = 'Picture size';
   ui.select(r1, null, s.export, 'samples', [[128, 'Draft', 'Fast'], [512, 'High'], [1536, 'Best', 'Slow']], { onChange: () => { saveSettings(s); pushQuiet(); } }).title = 'Quality\nHow clean the light is. Higher takes longer';
   ui.toggle(bar, 'Trim empty space', s.export, 'trim', { onChange: () => { saveSettings(s); pushQuiet(); }, title: 'Crops the PNG tightly around the character' });
