@@ -615,7 +615,17 @@ impl Cine {
         // Edge blending instead.
         l.rim_a.0 = Vec3::ZERO;
         l.rim_b.0 = Vec3::ZERO;
-        self.key_dir = e.sun_dir.normalize();
+        // The game's sun stands high, so a character's shadow stays short and close to the feet. A low mood
+        // sun (golden hour is 9 degrees up) would throw it many times the character's height across the
+        // map; the sky keeps its sun where it is, but the light on the character comes from at least 55 up.
+        let s = e.sun_dir.normalize();
+        let min_up = 55f32.to_radians();
+        self.key_dir = if s.y.asin() < min_up {
+            let flat = Vec3::new(s.x, 0.0, s.z).normalize_or(Vec3::Z);
+            (flat * min_up.cos() + Vec3::Y * min_up.sin()).normalize()
+        } else {
+            s
+        };
         self.on_map_ground();
     }
 
@@ -764,7 +774,7 @@ impl Cine {
                 sub.anchor.x,
                 sub.anchor.z,
             ],
-            ground2: [sub.radius * 30.0, 1.0, 0.0, 0.0],
+            ground2: [sub.radius * 30.0, 1.0, self.scene_lit as u32 as f32, 0.0],
         }
     }
 
