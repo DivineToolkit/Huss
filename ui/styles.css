@@ -471,9 +471,68 @@ input.switch:focus-visible { outline: 2px solid var(--accent); outline-offset: 2
 #st-samples { font-size: 11.5px; font-weight: 400; }
 #track { border: 0; border-radius: var(--r); background: var(--bg-2); }
 #past { background: rgb(255 255 255 / .04); }
-#phl { margin-left: -1px; }
+#phl { margin-left: 0; }
 #best-mark { top: 0; bottom: 0; width: 2px; height: auto; margin-left: -1px; border-radius: 1px; transform: none; background: var(--accent); }
 #readout { right: var(--inset); bottom: 8px; }
+
+/* ------------------------------------------------------------ video mode */
+.tile.vmove-tile .img { aspect-ratio: 192 / 120; }
+#right .btns:has(> :nth-child(4)) > button.on { background: var(--bg-3); border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+body[data-mode=video] #overlay { cursor: default; }
+/* not enough room beside the floating bar: the busy pill goes under it */
+@media (max-width: 1460px) { body[data-mode=video] #busy { top: 68px; } }
+#clip-name { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#clip-meta, #time-label, #clip-rate { flex: none; white-space: nowrap; font-variant-numeric: tabular-nums; }
+/* messages stand over the view, not on the export buttons they are about (right panel 330, timeline 98, 12 around) */
+body[data-mode=video] #toasts { right: 342px; bottom: 110px; }
+/* rendering: the panels rest, the export bar shows how far it is */
+body.rendering #left > *, body.rendering #right .body { opacity: .5; }
+body.rendering :is(#btn-undo, #btn-redo) { opacity: .5; pointer-events: none; }
+.vprogress .fill { position: absolute; inset: 0 auto 0 0; width: 0; background: rgb(4 133 247 / .28); }
+.ctl.vprogress .lbl, .ctl.vprogress:hover .lbl { color: var(--text); font-variant-numeric: tabular-nums; }
+
+/* dialogs: one sheet, the panels' rhythm inside (12 inset, boxes of 32, 6 apart, 20 between sections) */
+.vveil { position: fixed; inset: 0; z-index: 45; display: grid; place-items: center; padding: 16px; background: rgb(0 0 0 / .55); }
+.vsheet { display: flex; flex-direction: column; width: 664px; max-width: 100%; max-height: 100%; border-radius: 12px; background: var(--bg-1); outline: 0; box-shadow: 0 0 0 1px rgb(255 255 255 / .06), 0 12px 32px rgb(0 0 0 / .5); animation: pop-in .18s var(--ease); }
+.vsheet.small { width: 420px; }
+.vhead { display: flex; align-items: center; justify-content: space-between; height: 28px; margin: 12px var(--inset) 0; }
+.vhead h2 { margin: 0; font-size: 14px; line-height: 20px; font-weight: 600; }
+.vsheet > p { margin: 4px var(--inset) 0; color: var(--text-2); font-size: 12.5px; line-height: 18px; text-wrap: pretty; }
+.vbody { min-height: 0; overflow: auto; padding: 16px var(--inset) 12px; scrollbar-width: thin; scrollbar-color: rgb(255 255 255 / .15) transparent; }
+.vcols { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 20px; align-items: start; }
+.vsheet .group { margin: 20px 0 0; padding: 0; border: 0; }
+.vsheet .vcol > .group:first-child { margin-top: 0; }
+.vsheet .group > h3 { height: 16px; margin: 0 0 8px; line-height: 16px; }
+.vsheet :is(.ctl.box, .vnote, .seg.full, .vicons) { margin: var(--row-gap) 0 0; }
+.vsheet .group > h3 + * { margin-top: 0; }
+.vsheet .vbody > .vnote:first-child { margin-top: 0; }
+.vnote { display: flex; gap: 8px; padding: 8px 12px; border-radius: var(--r); background: color-mix(in srgb, var(--text) 4%, transparent); color: var(--text-2); font-size: 12px; line-height: 16px; overflow-wrap: anywhere; }
+.vnote svg { flex: none; color: var(--icon); }
+.vnote.warn { color: var(--text); }
+.vnote.stop, .vnote.stop svg { color: var(--danger); }
+.vchecks { margin-top: 20px; }
+.vchecks > .vnote:first-child { margin-top: 0; }
+/* a text field in a box: the label left, what you type right, ending 10 from the edge like every value */
+.vfield { cursor: text; }
+.ctl.vfield .lbl { flex: none; }
+.vfield input[type=text], .vfield input[type=text]:is(:hover, :focus) { flex: 1 1 0; width: 0; min-width: 0; height: 100%; padding: 0; border: 0; border-radius: 0; background: none; color: var(--text); font: 500 12.5px/16px "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; text-align: right; }
+.vfield:focus-within { box-shadow: inset 0 0 0 1px var(--accent); }
+.vswatches { gap: 6px; }
+.vswatches button { flex: none; width: 22px; height: 22px; min-height: 0; padding: 0; border-radius: 6px; box-shadow: inset 0 0 0 1px rgb(255 255 255 / .14); }
+.vswatches button.on { box-shadow: 0 0 0 1px var(--bg-2), 0 0 0 3px var(--accent); }
+.vfile { gap: 6px; }
+.ctl.vfile .lbl { flex: none; }
+.ctl.vfile .val { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.vfile button { flex: none; height: 24px; min-height: 0; margin-right: -6px; padding: 0 8px; border-radius: 6px; font-size: 12.5px; }
+.vfile button.icon { width: 24px; height: 24px; min-height: 0; margin-right: 0; padding: 0; }
+.vicons { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--row-gap); }
+.vicon { display: flex; align-items: center; height: 44px; padding: 4px; border-radius: var(--r); background: var(--bg-2); }
+.vicon :is(img, .none) { flex: none; display: block; width: 36px; height: 36px; border-radius: 4px; background: var(--bg-3); }
+.vicon b { flex: 1; font-size: 13px; font-weight: 600; text-align: center; }
+.vfoot { position: relative; display: flex; align-items: center; gap: var(--row-gap); padding: 12px var(--inset); }
+.vfoot::before { content: ""; position: absolute; top: 0; left: var(--inset); right: var(--inset); height: 1px; background: var(--line); }
+.vfoot button { flex: none; height: var(--row); min-height: var(--row); padding: 0 12px; }
+.vwhere { flex: 1 1 0; min-width: 0; color: var(--text-2); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* status bar: inset 12, the file name shrinks first with an ellipsis, its top rule inset */
 #statusbar { position: relative; padding: 0 var(--inset); border-top: 0; }
