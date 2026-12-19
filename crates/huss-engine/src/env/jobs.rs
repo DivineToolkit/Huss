@@ -1,4 +1,4 @@
-//! GPU round trips of the background: the light probe around the character and the top-view minimap.
+//! GPU round trips of the background: the light probe around the character (the minimap's are in topview.rs).
 //! They read pixels back, so they are futures (the page keeps running meanwhile).
 
 use super::Env;
@@ -59,34 +59,6 @@ impl Env {
         queue.submit([enc.finish()]);
         Some(buf)
     }
-
-    /// Encodes the top view (env.js minimap): no mood grade, no sky, transparent where there is nothing.
-    pub fn encode_minimap(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, size: u32) -> Option<(wgpu::Buffer, u32)> {
-        let (view, proj) = self.minimap_camera()?;
-        if !self.loaded() {
-            return None;
-        }
-        // drawn with the map at its own place (env.js: group matrix identity)
-        let saved = self.spot;
-        self.spot = super::Spot::default();
-        let row = (size * 4).div_ceil(256) * 256;
-        let buf = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("minimap read-back"),
-            size: (row * size) as u64,
-            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-            mapped_at_creation: false,
-        });
-        let mut enc = device.create_command_encoder(&Default::default());
-        let (tex, color) = target(device, size, false);
-        let (_, depth) = target(device, size, true);
-        self.draw(&mut enc, &color, wgpu::TextureFormat::Rgba8Unorm, &depth, view, proj, 7, true, false, 0.0);
-        copy(&mut enc, &tex, &buf, 0, size, row);
-        queue.submit([enc.finish()]);
-        self.spot = saved;
-        // the next draw puts the placement back into the uniforms
-        self.place(saved.x, saved.z, saved.turn);
-        Some((buf, row))
-    }
 }
 
 /// env.js lightProbe at `height` above the spot: (probe, sky colour). None when nothing is loaded.
@@ -110,26 +82,6 @@ pub async fn light_probe(cine: &RefCell<Cine>, height: f32) -> Option<(Probe, Ve
         })
         .collect();
     Some(probe_from_faces(&faces))
-}
-
-/// The top view as display RGBA8 (row 0 at the top; x runs right-to-left like the in-game minimap).
-pub async fn minimap(cine: &RefCell<Cine>, size: u32) -> Option<Vec<u8>> {
-    let (device, buf, row) = {
-        let mut c = cine.borrow_mut();
-        let (device, queue) = (c.device.clone(), c.queue.clone());
-        let (buf, row) = c.backdrop.encode_minimap(&device, &queue, size)?;
-        (device, buf, row)
-    };
-    let data = read_buffer(&device, &buf).await.ok()?;
-    let mut out = Vec::with_capacity((size * size * 4) as usize);
-    let lut: Vec<u8> = (0..256).map(|i| (255.0 * (i as f32 / 255.0).powf(1.0 / 2.2)).round() as u8).collect();
-    for y in 0..size as usize {
-        let r = &data[y * row as usize..y * row as usize + size as usize * 4];
-        for px in r.chunks_exact(4) {
-            out.extend_from_slice(&[lut[px[0] as usize], lut[px[1] as usize], lut[px[2] as usize], px[3]]);
-        }
-    }
-    Some(out)
 }
 
 /// The view used by stills of the background alone (tests): draws the env for a camera into an RGBA8 picture.

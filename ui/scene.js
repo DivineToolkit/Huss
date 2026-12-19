@@ -35,6 +35,7 @@ export const SCENES = [
 ];
 
 const DEG = Math.PI / 180;
+const ACCENT = '#0485f7';
 /** Deadlock scene units per game inch (0.0254 m x 75). Scene x = game y * k, scene z = game x * k. */
 const DL_UNIT = 0.0254 * 75;
 const gameSpot = (x, z) => [z / DL_UNIT, x / DL_UNIT];
@@ -45,7 +46,7 @@ export function mountScenePanel(left, right, ctx) {
   // Edge blending's old default (35%) glowed around the outline; settings still on it move to the new 15%
   if (v.blend === 0.35) v.blend = 0.15;
   const S = ctx.state;
-  const st = { maps: null, gameFound: null, loading: false, loaded: '', near: null, minimap: null, gradeBefore: null, lensBefore: null };
+  const st = { maps: null, gameFound: null, loading: false, loaded: '', near: null, minimap: null, minimapBusy: false, gradeBefore: null, lensBefore: null };
   const els = {};
   const sceneGame = (sc) => sc.game || 'league';
   const gameNow = () => (S.game === 'deadlock' ? 'deadlock' : 'league');
@@ -173,34 +174,61 @@ export function mountScenePanel(left, right, ctx) {
     els.placeBox.hidden = !(show || (id.startsWith('studio/') && st.loaded === id));
     cv.hidden = els.mapNote.hidden = !show;
     if (!show) return;
-    if (!st.minimap || st.minimap.id !== id) {
-      const pic = await e.renderMinimap(256);
-      if (!pic) return;
+    // drawn at the screen's own pixels; nothing to draw while the section is folded (the observer calls again)
+    const dpr = window.devicePixelRatio || 1, W = Math.round(cv.clientWidth * dpr);
+    if (!W) return;
+    let pic = st.minimap;
+    if (!pic || pic.id !== id || pic.size !== W) {
+      if (st.minimapBusy) return;
+      st.minimapBusy = true;
+      let px = null;
+      try { px = await e.renderMinimap(W); } catch (err) { console.error(err); } finally { st.minimapBusy = false; }
+      // another map or size meanwhile: draw that one
+      if (st.loaded !== id || (v.background || 'none') !== id || Math.round(cv.clientWidth * (window.devicePixelRatio || 1)) !== W) return drawMinimap();
+      if (!px) return;
       const c = document.createElement('canvas');
-      c.width = pic.width; c.height = pic.height;
-      c.getContext('2d').putImageData(new ImageData(new Uint8ClampedArray(pic.pixels.buffer, pic.pixels.byteOffset, pic.pixels.byteLength), pic.width, pic.height), 0, 0);
-      st.minimap = { id, canvas: c };
+      c.width = px.width; c.height = px.height;
+      c.getContext('2d').putImageData(new ImageData(new Uint8ClampedArray(px.pixels.buffer, px.pixels.byteOffset, px.pixels.byteLength), px.width, px.height), 0, 0);
+      pic = st.minimap = { id, size: W, canvas: c };
     }
-    const g = cv.getContext('2d'), W = cv.width, H = cv.height;
-    g.clearRect(0, 0, W, H);
-    g.drawImage(st.minimap.canvas, 0, 0, W, H);
+    if (cv.width !== W || cv.height !== W) { cv.width = W; cv.height = W; }
+    const g = cv.getContext('2d');
+    g.setTransform(1, 0, 0, 1, 0, 0);
+    g.clearRect(0, 0, W, W);
+    g.drawImage(pic.canvas, 0, 0, W, W);
     const p = e.minimapFromSpot(v.spotX, v.spotZ);
     if (!p) return;
-    const x = p[0] * W, y = p[1] * H;
-    // the direction the camera looks in, turned back into map space
-    const a = (v.side || 0) * DEG, c = Math.cos(-v.turn * DEG), s = Math.sin(-v.turn * DEG);
-    const dx = -Math.sin(a), dz = -Math.cos(a);
-    const ang = Math.atan2(-(-dx * s + dz * c), -(dx * c + dz * s));
-    g.beginPath(); g.moveTo(x, y); g.arc(x, y, W * 0.2, ang - 0.42, ang + 0.42); g.closePath();
-    g.fillStyle = 'rgba(255,255,255,0.28)'; g.fill();
-    g.beginPath(); g.arc(x, y, 5, 0, 2 * Math.PI);
-    g.fillStyle = '#fff'; g.fill(); g.lineWidth = 2; g.strokeStyle = '#8f6bff'; g.stroke();
+    drawMarker(g, p[0] * W / dpr, p[1] * W / dpr, dpr);
+  }
+
+  /** The character on the minimap: a dot with a point where they face, and the part of the map the camera sees behind
+   *  them. Every white part has a dark edge, so it reads on snow as well as on asphalt. Sizes in page pixels. */
+  function drawMarker(g, x, y, dpr) {
+    g.setTransform(dpr, 0, 0, dpr, x * dpr, y * dpr);
+    g.lineJoin = 'round';
+    // a direction of the scene, turned back into map space; on the minimap x runs right to left and z bottom to top
+    const c = Math.cos(v.turn * DEG), s = Math.sin(v.turn * DEG);
+    const onMap = (dx, dz) => Math.atan2(-(dx * s + dz * c), -(dx * c - dz * s));
+    const a = (v.side || 0) * DEG;
+    const looks = onMap(-Math.sin(a), -Math.cos(a)), faces = onMap(0, 1);
+    const edge = (w) => { g.lineWidth = w; g.strokeStyle = 'rgb(6 6 7 / .75)'; g.stroke(); };
+    g.beginPath(); g.moveTo(0, 0); g.arc(0, 0, 52, looks - 0.42, looks + 0.42); g.closePath();
+    edge(3);
+    g.fillStyle = 'rgb(255 255 255 / .3)'; g.fill();
+    g.lineWidth = 1; g.strokeStyle = 'rgb(255 255 255 / .9)'; g.stroke();
+    // the dot and its point as one shape
+    g.rotate(faces);
+    g.beginPath(); g.arc(0, 0, 6, 0.75, 2 * Math.PI - 0.75); g.lineTo(11.5, 0); g.closePath();
+    edge(4);
+    g.fillStyle = '#fff'; g.fill();
+    g.beginPath(); g.arc(0, 0, 3, 0, 2 * Math.PI);
+    g.fillStyle = ACCENT; g.fill();
   }
 
   function placeFromMinimap(ev) {
     const r = els.minimap.getBoundingClientRect();
     const spot = ctx.engine.spotFromMinimap((ev.clientX - r.left) / r.width, (ev.clientY - r.top) / r.height);
-    if (!spot) { ctx.toast('There is no ground there.'); return; }
+    if (!spot || ctx.engine.groundAt(spot[0], spot[1]) == null) { ctx.toast('There is no ground there.'); return; }
     Object.assign(v, { spotX: spot[0], spotZ: spot[1], placedOn: v.background, scene: '' });
     changed();
   }
@@ -236,9 +264,10 @@ export function mountScenePanel(left, right, ctx) {
   els.background = ui.el('div', { class: 'mapsel', title: 'Which map. None gives a transparent background' });
   m.append(els.background);
   els.placeBox = ui.el('div', { class: 'place', hidden: true });
-  els.minimap = ui.el('canvas', { class: 'minimap', width: 512, height: 512, title: 'Click where the character should stand' });
-  els.minimap.style.width = '100%';
+  els.minimap = ui.el('canvas', { class: 'minimap', title: 'Place on the map\nClick where the character should stand. The point shows where they face, the light area what the camera sees behind them' });
   els.minimap.addEventListener('click', placeFromMinimap);
+  // drawn again when it opens, or its size or the screen's scale changes
+  new ResizeObserver(() => { if (els.minimap.clientWidth) drawMinimap(); }).observe(els.minimap, { box: 'device-pixel-content-box' });
   els.mapNote = ui.el('div', { class: 'note', text: 'Click where the character should stand.' });
   els.placeBox.append(els.minimap, els.mapNote);
   ui.slider(els.placeBox, 'Turn the view', v, 'turn', { min: -180, max: 180, step: 1, unit: '°', onChange: () => { v.scene = ''; changed(); }, title: 'Turns the map around the character to choose what is behind them' });
