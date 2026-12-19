@@ -2,7 +2,10 @@
 //! (rustybuzz: kerning and ligatures as a browser's HarfBuzz does), measuring like canvas measureText and the
 //! words as a filled path.
 
+use rayon::prelude::*;
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use tiny_skia::{Path as SkPath, PathBuilder};
@@ -21,6 +24,55 @@ pub struct FontBook {
     loaded: Arc<Mutex<HashMap<String, Option<Arc<FontData>>>>>,
     /// (normalised name, the name as written, its name-table id, file) for every font file found.
     names: Arc<Mutex<Option<Vec<(String, String, u16, PathBuf)>>>>,
+    /// Where those names are kept between runs.
+    cache: Option<PathBuf>,
+}
+
+/// A font file's names as kept on disk: good as long as its size and time are the same.
+#[derive(Serialize, Deserialize)]
+struct Known {
+    path: PathBuf,
+    size: u64,
+    time: u64,
+    /// (name-table id, name); none for a file that is not a font.
+    names: Vec<(u16, String)>,
+}
+/// The kept file's layout: another number means it is made anew.
+const KNOWN: u32 = 1;
+
+/// The names in a font file, reading its name table only (a folder of fonts is gigabytes). Empty when it is no font.
+fn names_in(path: &Path) -> std::io::Result<Vec<(u16, String)>> {
+    let mut f = std::fs::File::open(path)?;
+    let mut read = |at: u64, n: usize| -> std::io::Result<Vec<u8>> {
+        let mut b = vec![0; n];
+        f.seek(SeekFrom::Start(at))?;
+        f.read_exact(&mut b)?;
+        Ok(b)
+    };
+    let be = |b: &[u8]| b.iter().fold(0u64, |v, x| v << 8 | *x as u64);
+    let mut base = 0;
+    let mut head = read(0, 12)?;
+    if &head[..4] == b"ttcf" {
+        base = be(&read(12, 4)?);
+        head = read(base, 12)?;
+    }
+    if ![&[0, 1, 0, 0], b"OTTO", b"true"].contains(&<&[u8; 4]>::try_from(&head[..4]).unwrap()) {
+        return Ok(Vec::new());
+    }
+    let tables = read(base + 12, be(&head[4..6]) as usize * 16)?;
+    let table = |tag: &[u8]| tables.chunks_exact(16).find(|t| &t[..4] == tag).map(|t| (be(&t[8..12]), be(&t[12..16]) as usize));
+    // what a font cannot do without
+    let (Some((at, n)), true) = (table(b"name"), [b"head", b"hhea", b"maxp"].iter().all(|t| table(*t).is_some())) else { return Ok(Vec::new()) };
+    let name = read(at, n.min(1 << 24))?;
+    let mut out: Vec<(u16, String)> = Vec::new();
+    for n in ttf_parser::name::Table::parse(&name).into_iter().flat_map(|t| t.names) {
+        if matches!(n.name_id, 1 | 4 | 6 | 16 | 21) {
+            if let Some(s) = n.to_string().filter(|s| !out.iter().any(|(i, o)| *i == n.name_id && o == s)) {
+                out.push((n.name_id, s));
+            }
+        }
+    }
+    Ok(out)
 }
 
 fn norm(s: &str) -> String {
@@ -40,7 +92,58 @@ impl FontBook {
         FontBook::with_dirs(dirs)
     }
     pub fn with_dirs(dirs: Vec<PathBuf>) -> FontBook {
-        FontBook { dirs, loaded: Default::default(), names: Default::default() }
+        FontBook { dirs, loaded: Default::default(), names: Default::default(), cache: None }
+    }
+    /// Keeps the names of the installed fonts in this file between runs.
+    pub fn kept_in(mut self, file: PathBuf) -> FontBook {
+        self.cache = Some(file);
+        self
+    }
+
+    /// The names of every font file there is: from the kept list where the file is as it was, else read from it.
+    fn read_names(&self) -> Vec<(String, String, u16, PathBuf)> {
+        let mut files = Vec::new();
+        for d in &self.dirs {
+            for e in std::fs::read_dir(d).into_iter().flatten().flatten() {
+                let path = e.path();
+                let ext = path.extension().map(|x| x.to_string_lossy().to_lowercase()).unwrap_or_default();
+                if ext != "ttf" && ext != "otf" {
+                    continue;
+                }
+                let m = e.metadata().ok();
+                let time = m.as_ref().and_then(|m| m.modified().ok()).and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |t| t.as_nanos() as u64);
+                files.push(Known { path, size: m.map_or(0, |m| m.len()), time, names: Vec::new() });
+            }
+        }
+        let kept = self.cache.as_ref().and_then(|p| std::fs::read(p).ok()).and_then(|b| serde_json::from_slice::<(u32, Vec<Known>)>(&b).ok());
+        let kept: HashMap<PathBuf, Known> = kept.filter(|(v, _)| *v == KNOWN).map(|(_, l)| l).unwrap_or_default().into_iter().map(|k| (k.path.clone(), k)).collect();
+        let had = kept.len();
+        let read: usize = files
+            .par_iter_mut()
+            .map(|f| match kept.get(&f.path).filter(|k| k.size == f.size && k.time == f.time) {
+                Some(k) => {
+                    f.names = k.names.clone();
+                    0
+                }
+                None => {
+                    match names_in(&f.path) {
+                        Ok(n) => f.names = n,
+                        // in use or going away: looked at again next time
+                        Err(_) => f.time = 0,
+                    }
+                    1
+                }
+            })
+            .sum();
+        if let Some(p) = self.cache.as_ref().filter(|_| read > 0 || had != files.len()) {
+            let tmp = p.with_extension("tmp");
+            let _ = p.parent().map(std::fs::create_dir_all);
+            let saved = serde_json::to_vec(&(KNOWN, &files)).map_err(std::io::Error::from).and_then(|b| std::fs::write(&tmp, b)).and_then(|_| std::fs::rename(&tmp, p));
+            if saved.is_err() {
+                let _ = std::fs::remove_file(&tmp);
+            }
+        }
+        files.into_iter().flat_map(|f| f.names.into_iter().map(move |(id, s)| (norm(&s), s, id, f.path.clone()))).collect()
     }
 
     /// The installed file for a PostScript name (thumbtemplate.js fontFile): the name and the file stem reduced to
@@ -77,31 +180,9 @@ impl FontBook {
     pub fn system_font(&self, name: &str) -> Option<PathBuf> {
         let want = norm(name);
         let mut names = self.names.lock().unwrap();
-        if names.is_none() {
-            let mut list = Vec::new();
-            for d in &self.dirs {
-                let Ok(rd) = std::fs::read_dir(d) else { continue };
-                for e in rd.flatten() {
-                    let p = e.path();
-                    let ext = p.extension().map(|x| x.to_string_lossy().to_lowercase()).unwrap_or_default();
-                    if ext != "ttf" && ext != "otf" {
-                        continue;
-                    }
-                    let Ok(data) = std::fs::read(&p) else { continue };
-                    let Ok(face) = ttf_parser::Face::parse(&data, 0) else { continue };
-                    for n in face.names() {
-                        if matches!(n.name_id, 1 | 4 | 6 | 16 | 21) {
-                            if let Some(s) = n.to_string() {
-                                list.push((norm(&s), s, n.name_id, p.clone()));
-                            }
-                        }
-                    }
-                }
-            }
-            *names = Some(list);
-        }
+        let names = names.get_or_insert_with(|| self.read_names());
         // a full name first, then the family (regular style)
-        names.as_ref().unwrap().iter().find(|(n, ..)| *n == want).map(|(.., p)| p.clone())
+        names.iter().find(|(n, ..)| *n == want).map(|(.., p)| p.clone())
     }
 
     /// Every installed font by its full name ("Arial Bold Italic"), sorted, for the editor's font list.

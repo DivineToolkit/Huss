@@ -2,6 +2,9 @@
 //! modes, masks, clipped layers and adjustments, pass-through groups, adjustments over everything below. Each
 //! layer (with what is clipped to it) is drawn once into a kept "unit" until its own settings change; moving a
 //! layer only moves its kept picture.
+//!
+//! The picture is kept too, with the list of what was drawn (`Op`): the next render only draws the part where something
+//! is different, all its layers one over the other, rows side by side.
 
 use crate::adjust::{adjust_image, apply_lut, lut_for};
 use crate::color::{hex_to_rgb, Shift};
@@ -12,6 +15,7 @@ use crate::model::{Kind, Layer, Model};
 use crate::raster::*;
 use crate::text::{draw_text, fitted, text_box, Box2, Mat};
 use std::collections::HashMap;
+use std::sync::Arc;
 use tiny_skia::{Paint, Rect};
 
 /// A picture put in place of a layer's own: the character render (frame-sized, drawn as the layer's picture) or a
@@ -33,7 +37,7 @@ pub struct Resources {
     /// Layer id -> picture in its place.
     pub replace: HashMap<String, Replacement>,
     /// An editor-made mask for one layer (the background's dark shape): (layer id, full-frame mask, key).
-    pub made_mask: Option<(String, Canvas, String)>,
+    pub made_mask: Option<(String, Plane, String)>,
     /// The champion icon for an added icon (and its version).
     pub icon: Option<(Canvas, u64)>,
 }
@@ -52,7 +56,7 @@ impl Resources {
         put_image_data(&mut c, &d);
         c
     }
-    fn made_for(&self, id: &str) -> Option<&(String, Canvas, String)> {
+    fn made_for(&self, id: &str) -> Option<&(String, Plane, String)> {
         self.made_mask.as_ref().filter(|m| m.0 == id)
     }
     fn key_of(&self, id: &str) -> String {
@@ -72,6 +76,8 @@ pub struct Unit {
     content: Option<Canvas>,
     sig: String,
     mask_sig: String,
+    /// Another number whenever the picture is drawn again.
+    pub stamp: u64,
 }
 
 /// Where a picture layer sits: its rectangle (a replaced one fills the frame), scaled about its middle.
@@ -172,12 +178,12 @@ pub fn picture_fx(c: Canvas, e: &LayerEdit) -> Canvas {
     }
     let mut out = canvas(c.width(), c.height());
     if let Some(sh) = sh {
-        let s = tinted(&blurred(&c, sh.size.unwrap_or(30.0).max(0.5) / 2.3, 0.0, sh.drop.unwrap_or(12.0)), [0.0; 3], 1.0);
+        let s = soft(&c, sh.size.unwrap_or(30.0).max(0.5) / 2.3, (0.0, sh.drop.unwrap_or(12.0)), None, [0.0; 3], 1.0);
         draw(&mut out, &s, 0, 0, BlendMode::SourceOver, sh.amount.unwrap_or(0.0).min(1.0) as f32);
     }
     if let Some(gl) = gl {
         let col = hex_to_rgb(gl.color.as_deref().filter(|s| !s.is_empty()).unwrap_or("#ffffff"));
-        let glow = tinted(&blurred(&c, gl.size.unwrap_or(40.0).max(0.5) / 2.3, 0.0, 0.0), col, 1.0);
+        let glow = soft(&c, gl.size.unwrap_or(40.0).max(0.5) / 2.3, (0.0, 0.0), None, col, 1.0);
         // more than 100 % is drawn twice
         let mut k = gl.amount.unwrap_or(0.0);
         while k > 0.0 {
@@ -187,11 +193,11 @@ pub fn picture_fx(c: Canvas, e: &LayerEdit) -> Canvas {
     }
     if let Some(ol) = ol {
         let r = ol.size.unwrap_or(0.0);
-        let mut ring = crate::text::stamps(&c, r, 24, 0.0, 1.0);
-        let inner = crate::text::stamps(&c, r, 12, 0.13, 0.5);
-        draw(&mut ring, &inner, 0, 0, BlendMode::SourceOver, 1.0);
+        let shape = Plane::of(&c);
+        let mut ring = crate::text::stamps(&shape, r, 24, 0.0, 1.0);
+        ring.over(&crate::text::stamps(&shape, r, 12, 0.13, 0.5));
         let col = hex_to_rgb(ol.color.as_deref().filter(|s| !s.is_empty()).unwrap_or("#ffffff"));
-        draw(&mut out, &tinted(&ring, col, 1.0), 0, 0, BlendMode::SourceOver, 1.0);
+        draw(&mut out, &ring.tinted(col, 1.0, None), 0, 0, BlendMode::SourceOver, 1.0);
     }
     draw(&mut out, &c, 0, 0, BlendMode::SourceOver, 1.0);
     out
@@ -199,9 +205,7 @@ pub fn picture_fx(c: Canvas, e: &LayerEdit) -> Canvas {
 
 /// One adjustment on a canvas through getImageData / putImageData (thumbcomp.js adjust).
 fn adjust(c: &mut Canvas, l: &Layer, e: &LayerEdit) {
-    let mut d = get_image_data(c);
-    adjust_image(&mut d, l, e);
-    put_image_data(c, &d);
+    edit_image_data(c, |d| adjust_image(d, l, e));
 }
 
 /// What is drawn: a template layer or something the editor added.
@@ -225,18 +229,87 @@ pub struct Compositor {
     pub w: u32,
     pub h: u32,
     units: HashMap<String, Unit>,
-    lut_key: String,
-    lut: Vec<u8>,
+    stamps: u64,
+    /// Colour tables of the adjustments over everything below, by their settings.
+    luts: HashMap<String, Arc<Vec<u8>>>,
+    /// The picture as last drawn, and what it was drawn from (empty: not drawn yet).
+    frame: Canvas,
+    ops: Vec<Op>,
+}
+
+/// One thing drawn on the picture.
+struct Op {
+    what: What,
+    /// Changes whenever it would come out differently.
+    key: String,
+    /// The pixels it can change.
+    area: Area,
+}
+enum What {
+    /// A kept picture at a place.
+    Unit { id: String, x: f64, y: f64, blend: BlendMode, alpha: f32 },
+    /// Adjustments over everything below.
+    Lut(Arc<Vec<u8>>),
+    /// A group on its own canvas.
+    Group { ops: Vec<Op>, blend: BlendMode, alpha: f32 },
+}
+
+/// Where two lists of drawings can come out differently.
+fn changed(old: &[Op], new: &[Op]) -> Area {
+    let both = |a: &[Op], b: &[Op]| a.iter().chain(b).fold(Area::default(), |r, o| r.with(&o.area));
+    if old.len() == new.len() {
+        return old.iter().zip(new).filter(|(a, b)| a.key != b.key).fold(Area::default(), |r, (a, b)| r.with(&a.area).with(&b.area));
+    }
+    // something shown, hidden, added or removed: what is the same at both ends stays
+    let head = old.iter().zip(new).take_while(|(a, b)| a.key == b.key).count();
+    let tail = old[head..].iter().rev().zip(new[head..].iter().rev()).take_while(|(a, b)| a.key == b.key).count();
+    both(&old[head..old.len() - tail], &new[head..new.len() - tail])
+}
+
+/// Draws `ops` one over the other on some rows (`y0`: the first one), inside `clip`.
+fn compose(d: &mut [u8], w: usize, y0: usize, clip: &Area, ops: &[Op], units: &HashMap<String, Unit>) {
+    let cols = clip.x0 as usize * 4..clip.x1 as usize * 4;
+    for op in ops {
+        match &op.what {
+            What::Unit { id, x, y, blend, alpha } => {
+                if let Some(p) = units.get(id).and_then(|u| Placed::at(&u.canvas, *x, *y, *blend, *alpha)) {
+                    p.onto(d, w, y0, clip);
+                }
+            }
+            What::Lut(lut) => {
+                for r in d.chunks_exact_mut(w * 4) {
+                    let r = &mut r[cols.clone()];
+                    unpremultiply(r);
+                    apply_lut(r, lut);
+                    premultiply(r);
+                }
+            }
+            What::Group { ops, blend, alpha } => {
+                let mut g = canvas(w as u32, (d.len() / (w * 4)) as u32);
+                compose(g.data_mut(), w, y0, clip, ops, units);
+                if let Some(p) = Placed::whole(&g, 0, y0 as i32, *blend, *alpha) {
+                    p.onto(d, w, y0, clip);
+                }
+            }
+        }
+    }
 }
 
 fn sig_of(v: &impl serde::Serialize) -> String {
     serde_json::to_string(v).unwrap_or_default()
 }
 
+/// A kept picture moved by (dx, dy), if any of it is on the picture.
+fn unit_op(u: &Unit, id: &str, (dx, dy): (f64, f64), blend: BlendMode, alpha: f32, all: &Area) -> Option<Op> {
+    let (x, y) = (u.ox + dx, u.oy + dy);
+    let area = Placed::at(&u.canvas, x, y, blend, alpha)?.area.and(all);
+    (!area.is_empty()).then(|| Op { key: format!("{id} {} {x} {y} {blend:?} {alpha}", u.stamp), what: What::Unit { id: id.into(), x, y, blend, alpha }, area })
+}
+
 impl Compositor {
     pub fn new(model: Model) -> Compositor {
         let (w, h) = (model.width, model.height);
-        Compositor { model, w, h, units: HashMap::new(), lut_key: String::new(), lut: Vec::new() }
+        Compositor { model, w, h, units: HashMap::new(), stamps: 0, luts: HashMap::new(), frame: canvas(w, h), ops: Vec::new() }
     }
     /// Forget a layer's kept picture (its source changed), or all of them.
     pub fn invalidate(&mut self, id: Option<&str>) {
@@ -246,6 +319,14 @@ impl Compositor {
             }
             None => self.units.clear(),
         }
+    }
+    /// Draw the whole picture next time.
+    pub fn forget_frame(&mut self) {
+        self.ops.clear();
+    }
+    /// The picture as last drawn.
+    pub fn frame(&self) -> &Canvas {
+        &self.frame
     }
     pub fn unit_of(&self, id: &str) -> Option<&Unit> {
         self.units.get(id)
@@ -282,16 +363,15 @@ impl Compositor {
         if hit == Some((true, true)) {
             return &self.units[&id];
         }
+        self.stamps += 1;
+        let stamp = self.stamps;
         // the colour work is kept apart from the made mask: moving the character only puts a new mask on
         if hit.is_some_and(|h| h.0) {
-            let remasked = match (&self.units[&id].content, made) {
-                (Some(content), Some(m)) => Some(with_mask(content, &m.1)),
-                _ => None,
-            };
-            if let Some(c) = remasked {
-                let u = self.units.get_mut(&id).unwrap();
-                u.canvas = c;
+            let u = self.units.get_mut(&id).unwrap();
+            if let (Some(content), Some(m)) = (&u.content, made) {
+                with_mask(content, &m.1, &mut u.canvas);
                 u.mask_sig = mask_sig;
+                u.stamp = stamp;
                 return &self.units[&id];
             }
         }
@@ -305,14 +385,14 @@ impl Compositor {
                         let et = fitted(t, &e0, &f);
                         let sh = if t.effects.is_some() || e0.fx.is_some() { *shift } else { Shift::none() };
                         let d = draw_text(t, &et, &f, &sh);
-                        Unit { canvas: d.canvas, ox: d.x, oy: d.y, bounds: Some(d.bounds), fixed, content: None, sig: String::new(), mask_sig: String::new() }
+                        Unit { canvas: d.canvas, ox: d.x, oy: d.y, bounds: Some(d.bounds), fixed, content: None, sig: String::new(), mask_sig: String::new(), stamp }
                     }
-                    None => Unit { canvas: canvas(1, 1), ox: 0.0, oy: 0.0, bounds: None, fixed, content: None, sig: String::new(), mask_sig: String::new() },
+                    None => Unit { canvas: canvas(1, 1), ox: 0.0, oy: 0.0, bounds: None, fixed, content: None, sig: String::new(), mask_sig: String::new(), stamp },
                 }
             }
             Item::Extra(x) => {
                 let d = x.draw(&e0, shift, res);
-                Unit { canvas: d.canvas, ox: d.x, oy: d.y, bounds: Some(d.bounds), fixed, content: None, sig: String::new(), mask_sig: String::new() }
+                Unit { canvas: d.canvas, ox: d.x, oy: d.y, bounds: Some(d.bounds), fixed, content: None, sig: String::new(), mask_sig: String::new(), stamp }
             }
             Item::Layer(l) => {
                 // drawn over the picture's whole scaled area (plus room for its glow and outline), not just the frame
@@ -334,7 +414,7 @@ impl Compositor {
                     }
                 }
                 let c = picture_canvas(l, res, &e0, w, h, region);
-                Unit { canvas: c, ox: region.0 as f64, oy: region.1 as f64, bounds: r.map(|r| Box2 { x: r.x, y: r.y, w: r.w, h: r.h }), fixed, content: None, sig: String::new(), mask_sig: String::new() }
+                Unit { canvas: c, ox: region.0 as f64, oy: region.1 as f64, bounds: r.map(|r| Box2 { x: r.x, y: r.y, w: r.w, h: r.h }), fixed, content: None, sig: String::new(), mask_sig: String::new(), stamp }
             }
         };
         for c in clipped {
@@ -370,7 +450,8 @@ impl Compositor {
         }
         if let Some(m) = made {
             // the unmasked picture is kept for a later mask-only change
-            let masked = with_mask(&u.canvas, &m.1);
+            let mut masked = canvas(u.canvas.width(), u.canvas.height());
+            with_mask(&u.canvas, &m.1, &mut masked);
             u.content = Some(std::mem::replace(&mut u.canvas, masked));
         }
         u.sig = sig;
@@ -380,26 +461,38 @@ impl Compositor {
         &self.units[&id]
     }
 
-    /// The whole picture (thumbcomp.js render): template layers, then the added things on top.
-    pub fn render(&mut self, edits: &Edits, res: &Resources, accent: Option<[f64; 3]>, design: [f64; 3], extras: &[Extra]) -> Canvas {
+    /// The whole picture (thumbcomp.js render): template layers, then the added things on top. The part that is not as
+    /// it was before (see `frame`).
+    pub fn render(&mut self, edits: &Edits, res: &Resources, accent: Option<[f64; 3]>, design: [f64; 3], extras: &[Extra]) -> Area {
         let shift = Shift::new(design, accent);
         let key = accent.map(|a| format!("{},{},{}", crate::color::js_num(a[0]), crate::color::js_num(a[1]), crate::color::js_num(a[2]))).unwrap_or_default();
-        let mut ctx = canvas(self.w, self.h);
-        let layers = self.model.layers.clone();
-        self.draw_list(&mut ctx, &layers, edits, res, &shift, &key);
+        let all = Area::of(&self.frame);
+        let mut ops = Vec::new();
+        let layers = std::mem::take(&mut self.model.layers);
+        self.list(&mut ops, &layers, edits, res, &shift, &key);
+        self.model.layers = layers;
         for x in extras {
             let e = edits.get(&x.def.id);
             if e.hidden.unwrap_or(false) {
                 continue;
             }
             let u = self.unit(Item::Extra(x), &[], edits, res, &shift, &key);
-            let op = e.opacity.unwrap_or(1.0) as f32;
-            draw_at(&mut ctx, &u.canvas, u.ox + e.x.unwrap_or(0.0), u.oy as f64 + e.y.unwrap_or(0.0), BlendMode::SourceOver, op);
+            ops.extend(unit_op(u, &x.def.id, (e.x.unwrap_or(0.0), e.y.unwrap_or(0.0)), BlendMode::SourceOver, e.opacity.unwrap_or(1.0) as f32, &all));
         }
-        ctx
+        let part = if self.ops.is_empty() { all } else { changed(&self.ops, &ops).and(&all) };
+        self.ops = ops;
+        let (ops, units, w) = (&self.ops, &self.units, self.w as usize);
+        rows_of(&mut self.frame, part, |y, d| {
+            for r in d.chunks_exact_mut(w * 4) {
+                r[part.x0 as usize * 4..part.x1 as usize * 4].fill(0);
+            }
+            compose(d, w, y, &part, ops, units);
+        });
+        part
     }
 
-    fn draw_list(&mut self, ctx: &mut Canvas, list: &[Layer], edits: &Edits, res: &Resources, shift: &Shift, key: &str) {
+    fn list(&mut self, ops: &mut Vec<Op>, list: &[Layer], edits: &Edits, res: &Resources, shift: &Shift, key: &str) {
+        let all = Area::of(&self.frame);
         let mut i = 0;
         while i < list.len() {
             let l = &list[i];
@@ -416,12 +509,14 @@ impl Compositor {
             let opacity = e.opacity.unwrap_or(l.opacity);
             if let Kind::Group { children } = &l.kind {
                 if opacity >= 0.999 && l.blend == "pass through" {
-                    self.draw_list(ctx, children, edits, res, shift, key);
+                    self.list(ops, children, edits, res, shift, key);
                     continue;
                 }
-                let mut g = canvas(self.w, self.h);
-                self.draw_list(&mut g, children, edits, res, shift, key);
-                draw(ctx, &g, 0, 0, blend_of(Some(&l.blend)), opacity as f32);
+                let mut inner = Vec::new();
+                self.list(&mut inner, children, edits, res, shift, key);
+                let (blend, alpha) = (blend_of(Some(&l.blend)), opacity as f32);
+                let key = format!("{blend:?} {alpha} [{}]", inner.iter().map(|o| o.key.as_str()).collect::<Vec<_>>().join(","));
+                ops.push(Op { what: What::Group { ops: inner, blend, alpha }, key, area: all });
                 continue;
             }
             if l.is_adjustment() {
@@ -440,22 +535,20 @@ impl Compositor {
                     j += 1;
                 }
                 i = j;
-                let lkey = sig_of(&run.iter().map(|(a, e)| (&a.id, e)).collect::<Vec<_>>());
-                if lkey != self.lut_key {
-                    self.lut = lut_for(&run);
-                    self.lut_key = lkey;
+                let key = sig_of(&run.iter().map(|(a, e)| (&a.id, e)).collect::<Vec<_>>());
+                if self.luts.len() > 16 {
+                    self.luts.clear();
                 }
-                let mut d = get_image_data(ctx);
-                apply_lut(&mut d, &self.lut);
-                put_image_data(ctx, &d);
+                let lut = self.luts.entry(key.clone()).or_insert_with(|| Arc::new(lut_for(&run))).clone();
+                ops.push(Op { what: What::Lut(lut), key, area: all });
                 continue;
             }
             if matches!(l.kind, Kind::AdjustUnsupported { .. }) {
                 continue;
             }
             let u = self.unit(Item::Layer(l), &clipped, edits, res, shift, key);
-            let (dx, dy) = if u.fixed { (0.0, 0.0) } else { (e.x.unwrap_or(0.0), e.y.unwrap_or(0.0)) };
-            draw_at(ctx, &u.canvas, u.ox + dx, u.oy + dy, blend_of(Some(&l.blend)), opacity as f32);
+            let by = if u.fixed { (0.0, 0.0) } else { (e.x.unwrap_or(0.0), e.y.unwrap_or(0.0)) };
+            ops.extend(unit_op(u, &l.id, by, blend_of(Some(&l.blend)), opacity as f32, &all));
         }
     }
 

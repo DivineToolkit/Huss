@@ -315,7 +315,7 @@ fn fill_with_shadow(c: &mut Canvas, path: &tiny_skia::Path, m: Mat, col: Rgb, a:
 }
 /// Draws `shape` with a canvas shadow: its alpha in black at `alpha`, blurred (sigma = shadowBlur / 2), offset.
 fn with_shadow(c: &mut Canvas, shape: &Canvas, (alpha, blur_px, ox, oy): (f64, f64, f64, f64)) {
-    let s = tinted(&blurred(shape, blur_px / 2.0, ox, oy), [0.0; 3], alpha);
+    let s = soft(shape, blur_px / 2.0, (ox, oy), None, [0.0; 3], alpha);
     draw(c, &s, 0, 0, BlendMode::SourceOver, 1.0);
     draw(c, shape, 0, 0, BlendMode::SourceOver, 1.0);
 }
@@ -361,55 +361,51 @@ fn ellipse_arc(rx: f64, ry: f64, rot: f64, a0: f64, a1: f64) -> tiny_skia::Path 
 }
 
 /* ---------- the finishing grade ---------- */
-/// The whole picture graded: contrast, saturation, brightness (CSS filters, in that order), warmth (soft-light
-/// colour) and darker corners (multiply radial gradient) (thumbextras.js finish). None/neutral = unchanged.
-pub fn finish(src: &Canvas, f: Option<&Finish>) -> Option<Canvas> {
-    let f = f?;
-    if f.contrast == Some(1.0) && f.saturation == Some(1.0) && f.brightness == Some(1.0) && f.vignette.unwrap_or(0.0) == 0.0 && f.warmth.unwrap_or(0.0) == 0.0 {
-        return None;
-    }
+/// A grade that changes something.
+pub fn grades(f: &Finish) -> bool {
+    !(f.contrast == Some(1.0) && f.saturation == Some(1.0) && f.brightness == Some(1.0) && f.vignette.unwrap_or(0.0) == 0.0 && f.warmth.unwrap_or(0.0) == 0.0)
+}
+
+/// Some rows (`y0`: the first one) of a `w` x `h` picture graded, inside `clip`: contrast, saturation, brightness (CSS
+/// filters, in that order), warmth (soft-light colour) and darker corners (multiply radial gradient) (thumbextras.js
+/// finish).
+pub fn finish_rows(d: &mut [u8], (w, h): (usize, usize), y0: usize, clip: &Area, f: &Finish) {
     let (ct, sa, br) = (f.contrast.unwrap_or(1.0), f.saturation.unwrap_or(1.0), f.brightness.unwrap_or(1.0));
-    let mut d = get_image_data(src);
     let sat = [
         [0.213 + 0.787 * sa, 0.715 - 0.715 * sa, 0.072 - 0.072 * sa],
         [0.213 - 0.213 * sa, 0.715 + 0.285 * sa, 0.072 - 0.072 * sa],
         [0.213 - 0.213 * sa, 0.715 - 0.715 * sa, 0.072 + 0.928 * sa],
     ];
-    for p in d.chunks_exact_mut(4) {
-        let mut c = [p[0] as f64 / 255.0, p[1] as f64 / 255.0, p[2] as f64 / 255.0];
-        for v in &mut c {
-            *v = ((*v - 0.5) * ct + 0.5).clamp(0.0, 1.0);
+    let contrast: Vec<f64> = (0..256).map(|v| ((v as f64 / 255.0 - 0.5) * ct + 0.5).clamp(0.0, 1.0)).collect();
+    for r in d.chunks_exact_mut(w * 4) {
+        let r = &mut r[clip.x0 as usize * 4..clip.x1 as usize * 4];
+        unpremultiply(r);
+        for p in r.chunks_exact_mut(4) {
+            let c = [contrast[p[0] as usize], contrast[p[1] as usize], contrast[p[2] as usize]];
+            for k in 0..3 {
+                let s = sat[k][0] * c[0] + sat[k][1] * c[1] + sat[k][2] * c[2];
+                p[k] = ((s.clamp(0.0, 1.0) * br).clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+            }
         }
-        let s = [
-            sat[0][0] * c[0] + sat[0][1] * c[1] + sat[0][2] * c[2],
-            sat[1][0] * c[0] + sat[1][1] * c[1] + sat[1][2] * c[2],
-            sat[2][0] * c[0] + sat[2][1] * c[1] + sat[2][2] * c[2],
-        ];
-        for k in 0..3 {
-            p[k] = ((s[k].clamp(0.0, 1.0) * br).clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
-        }
+        premultiply(r);
     }
-    let mut c = canvas(src.width(), src.height());
-    put_image_data(&mut c, &d);
     let warmth = f.warmth.unwrap_or(0.0);
-    if warmth != 0.0 {
-        if warmth > 0.0 {
-            fill_all(&mut c, [255.0, 150.0, 60.0], warmth * 0.5, BlendMode::SoftLight);
-        } else {
-            fill_all(&mut c, [60.0, 140.0, 255.0], -warmth * 0.5, BlendMode::SoftLight);
-        }
+    if warmth > 0.0 {
+        fill_rows(d, w, *clip, [255.0, 150.0, 60.0], warmth * 0.5, BlendMode::SoftLight);
+    } else if warmth < 0.0 {
+        fill_rows(d, w, *clip, [60.0, 140.0, 255.0], -warmth * 0.5, BlendMode::SoftLight);
     }
     let vig = f.vignette.unwrap_or(0.0);
     if vig != 0.0 {
-        let (w, h) = (c.width() as f32, c.height() as f32);
-        let center = Point::from_xy(w / 2.0, h / 2.0);
+        let n = d.len() / (w * 4);
+        let (fw, fh) = (w as f32, h as f32);
+        let center = Point::from_xy(fw / 2.0, fh / 2.0);
         let stops = vec![tiny_skia::GradientStop::new(0.0, color([0.0; 3], 0.0)), tiny_skia::GradientStop::new(1.0, color([0.0; 3], vig * 0.85))];
-        if let Some(sh) = RadialGradient::new(center, h * 0.35, center, w * 0.62, stops, SpreadMode::Pad, Transform::identity()) {
-            let mut p = Paint::default();
-            p.shader = sh;
-            p.blend_mode = BlendMode::Multiply;
-            c.fill_rect(Rect::from_xywh(0.0, 0.0, w, h).unwrap(), &p, Transform::identity(), None);
+        if let Some(sh) = RadialGradient::new(center, fh * 0.35, center, fw * 0.62, stops, SpreadMode::Pad, Transform::identity()) {
+            let p = Paint { shader: sh, blend_mode: BlendMode::Multiply, anti_alias: false, ..Default::default() };
+            if let Some(r) = Rect::from_ltrb(clip.x0 as f32, y0 as f32, clip.x1 as f32, (y0 + n) as f32) {
+                at_rows(d, w, y0, *clip, |c| c.fill_rect(r, &p, Transform::identity(), None));
+            }
         }
     }
-    Some(c)
 }

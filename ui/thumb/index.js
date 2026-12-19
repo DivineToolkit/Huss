@@ -1,5 +1,5 @@
 // The app's mount point for the thumbnail editor (ui/app/panels.js loads this in Thumbnail mode):
-//   openThumbnailEditor(host, ctx, { left, right }) -> { leave(), exportPng(), saveToFootages(), undo(dir), redo(), rerender(), editor }
+//   openThumbnailEditor(host, ctx, { left, right }) -> { leave(), exportPng(), saveToFootages(), undo(dir), redo(), canUndo(dir), rerender(), editor }
 // host: where the 3D view was; left / right: the app's Layers panes. ctx: ui/app/core.js.
 // The editor itself is editor.js (usable on its own, see test.html).
 import { openThumbnailEditor as open } from './editor.js';
@@ -20,7 +20,7 @@ export async function openThumbnailEditor(host, ctx, panes = {}) {
     engine: ctx.engine, invoke: ctx.invoke, game: S.game, root: S.root || '', champion, skin,
     championKey: ae?.champId || undefined, accent: ae?.accent || null, samples,
     toast: (text, kind, action) => ctx.toast(text, kind, action),
-    renderMapScene: ctx.renderMapScene, panes,
+    renderMapScene: ctx.renderMapScene, panes, onHistory: () => ctx.syncUndo?.(),
   });
   return {
     editor: ed,
@@ -32,6 +32,7 @@ export async function openThumbnailEditor(host, ctx, panes = {}) {
     savePngAs: () => ed.exportPng(),
     undo: (dir = -1) => ed.undo(dir),
     redo: () => ed.redo(),
+    canUndo: (dir = -1) => ed.canUndo(dir),
     rerender: () => ed.rerender(),
   };
 }
