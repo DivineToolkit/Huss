@@ -7,6 +7,7 @@
 
 pub mod baked;
 pub mod surface;
+pub mod topview;
 pub mod pickups;
 pub mod ground;
 mod gpu;
@@ -20,7 +21,7 @@ use self::gpu::{GpuScene, PipeKey, Prog, Shared, VIEW_STRIDE, ViewU, WorldU};
 use self::ground::{Ground, GroundMesh, GroundSub, MapView};
 use self::light::{EnvLight, Fill, PROBE_FACES, PROBE_N, Probe};
 use self::moods::{Mood, Studio, lean, linear};
-use crate::camera::{look_at, orthographic, perspective};
+use crate::camera::{look_at, perspective};
 use glam::{Mat4, Vec3};
 use huss_core::baked::Baked;
 use huss_core::model::Alpha;
@@ -118,6 +119,9 @@ pub struct Env {
     live_lights: Vec<huss_core::baked::PointLight>,
     world: WorldU,
     world_dirty: bool,
+    /// The minimap's programs (topview.rs), and how often a background came or went (a minimap of an earlier one is dropped).
+    top: Option<topview::TopShared>,
+    loads: u64,
     /// The last light probe and what it was taken for (video.js probeKey).
     pub probe_key: String,
     pub probe_cache: Option<(Probe, Vec3)>,
@@ -153,6 +157,8 @@ impl Env {
             live_lights: Vec::new(),
             world: WorldU::default(),
             world_dirty: true,
+            top: None,
+            loads: 0,
             probe_key: String::new(),
             probe_cache: None,
         };
@@ -188,6 +194,7 @@ impl Env {
     }
 
     pub fn unload(&mut self) {
+        self.loads += 1;
         self.scene = None;
         self.baked = None;
         self.bind0 = None;
@@ -244,7 +251,7 @@ impl Env {
             meshes: Self::ground_from(s),
             typical_y: s.typical_y,
             view: Some(MapView { cx: s.view[0], cz: s.view[1], span: s.view[2] }),
-            bounds: None,
+            ..Default::default()
         };
         self.ground.bounds = Ground::bounds_of(&self.ground.meshes);
         self.kind = Kind::League(s.id.clone());
@@ -351,6 +358,7 @@ impl Env {
             typical_y: 0.0,
             view: Some(MapView { cx: 0.0, cz: 0.0, span: r }),
             bounds: Some([-r, r, -r, r]),
+            top: None,
         };
         self.studio = Some(st);
         self.kind = Kind::Studio(st.key.to_string());
@@ -551,7 +559,7 @@ impl Env {
 
     /// Draws the background for a camera into `color` (+ `depth`), cleared first (cine.js renderEnv's draw).
     /// `slot` picks one of the view uniform slots (several draws can share one submit). `neutral`: no mood tint (Deadlock fog stays, as in 1.2.7),
-    /// fog or haze and no sky (the minimap); `sun_disc`: false for the light probe.
+    /// fog or haze and no sky (unused since the minimap has its own programs, topview.rs); `sun_disc`: false for the light probe.
     #[allow(clippy::too_many_arguments)]
     pub fn draw(
         &mut self,
@@ -785,14 +793,6 @@ impl Env {
 
     pub fn probe_proj() -> Mat4 {
         perspective(90.0 * DEG, 1.0, 5.0, 200000.0)
-    }
-
-    /// The minimap camera: straight down over the top view, x right-to-left and z bottom-to-top.
-    pub fn minimap_camera(&self) -> Option<(Mat4, Mat4)> {
-        let m = self.ground.view?;
-        let eye = Vec3::new(m.cx, 50000.0, m.cz);
-        let view = look_at(eye, Vec3::new(m.cx, 0.0, m.cz), Vec3::Z);
-        Some((view, orthographic(-m.span, m.span, -m.span, m.span, 1.0, 200000.0)))
     }
 
     // ------------------------------------------------------------ the character's light
