@@ -51,8 +51,9 @@ function close() {
   c.pop.remove();
 }
 
+/** Under the colour's row (over it without room there), ending where the row ends, like the dropdown lists. */
 function place(anchor, pop) {
-  const a = anchor.getBoundingClientRect(), w = pop.offsetWidth, h = pop.offsetHeight;
+  const a = (anchor.closest('.ctl.box') || anchor).getBoundingClientRect(), w = pop.offsetWidth, h = pop.offsetHeight;
   pop.style.left = clamp(a.right - w, EDGE, innerWidth - w - EDGE) + 'px';
   const below = innerHeight - a.bottom - GAP - EDGE;
   const up = below < h && a.top - GAP - EDGE > below;
