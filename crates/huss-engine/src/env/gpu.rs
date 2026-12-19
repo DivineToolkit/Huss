@@ -141,6 +141,8 @@ pub struct GpuMaterial {
     pub alpha: Alpha,
     pub double_sided: bool,
     pub shading: Shading,
+    /// A floor to stand on (the minimap frames and tones the floors).
+    pub ground: bool,
 }
 
 /// A run of meshes sharing vertex and index buffers.
@@ -569,7 +571,7 @@ impl GpuScene {
                     }
                     SurfMat { bind: device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("env surface"), layout, entries: &entries }), surface: sf.clone() }
                 });
-                GpuMaterial { bind, surf, alpha: m.alpha, double_sided: m.double_sided, shading: m.shading }
+                GpuMaterial { bind, surf, alpha: m.alpha, double_sided: m.double_sided, shading: m.shading, ground: m.ground }
             })
             .collect();
 

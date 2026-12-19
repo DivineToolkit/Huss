@@ -167,13 +167,14 @@ impl Engine {
         self.cine.borrow().backdrop.ground.minimap_from_spot(x, z).map(|(u, v)| vec![u, v])
     }
 
-    /// The map seen from above (size x size), resolves with `{ width, height, pixels }` (RGBA8, top row first) or
+    /// The map seen from above (size x size; without fog, mood or light, framed on the part you play on). The two
+    /// minimap <-> spot calls follow its framing once it resolves. Resolves with `{ width, height, pixels }` (RGBA8, top row first) or
     /// null when no map is up.
     #[wasm_bindgen(js_name = renderMinimap)]
     pub fn render_minimap(&self, size: u32) -> js_sys::Promise {
         let cine = self.cine.clone();
         wasm_bindgen_futures::future_to_promise(async move {
-            Ok(match crate::env::jobs::minimap(&cine, size).await {
+            Ok(match crate::env::topview::minimap(&cine, size).await {
                 Some(px) => picture(px, size, size),
                 None => JsValue::NULL,
             })

@@ -40,6 +40,8 @@ pub struct Ground {
     pub view: Option<MapView>,
     /// minX, maxX, minZ, maxZ
     pub bounds: Option<[f32; 4]>,
+    /// What the minimap shows, once it is drawn (topview.rs); `view` until then.
+    pub top: Option<MapView>,
 }
 
 /// Is a material name a surface to stand on (env.js / game.rs)?
@@ -184,12 +186,12 @@ impl Ground {
 
     /// Minimap position (0..1 from the top-left) -> map spot.
     pub fn spot_from_minimap(&self, u: f32, v: f32) -> Option<(f32, f32)> {
-        let m = self.view?;
+        let m = self.top.or(self.view)?;
         Some((m.cx + m.span - u * 2.0 * m.span, m.cz + m.span - v * 2.0 * m.span))
     }
 
     pub fn minimap_from_spot(&self, x: f32, z: f32) -> Option<(f32, f32)> {
-        let m = self.view?;
+        let m = self.top.or(self.view)?;
         Some(((m.cx + m.span - x) / (2.0 * m.span), (m.cz + m.span - z) / (2.0 * m.span)))
     }
 }
@@ -205,6 +207,25 @@ mod tests {
             min: [-10.0, y, -10.0],
             max: [10.0, y, 10.0],
             subs: vec![GroundSub { start: 0, end: 6, walkable }],
+        }
+    }
+
+    #[test]
+    fn minimap_round_trip() {
+        let mut g = Ground { view: Some(MapView { cx: -7277.3, cz: 7549.2, span: 8644.3 }), ..Default::default() };
+        for top in [None, Some(MapView { cx: 1290.1, cz: 366.8, span: 5600.4 })] {
+            g.top = top;
+            let m = top.or(g.view).unwrap();
+            // the corners: x runs right to left, z bottom to top
+            assert_eq!(g.spot_from_minimap(0.0, 0.0), Some((m.cx + m.span, m.cz + m.span)));
+            for i in 0..=20 {
+                for k in 0..=20 {
+                    let (u, v) = (i as f32 / 20.0, k as f32 / 20.0);
+                    let (x, z) = g.spot_from_minimap(u, v).unwrap();
+                    let (u2, v2) = g.minimap_from_spot(x, z).unwrap();
+                    assert!((u - u2).abs() < 1e-5 && (v - v2).abs() < 1e-5, "{u} {v} -> {x} {z} -> {u2} {v2}");
+                }
+            }
         }
     }
 
