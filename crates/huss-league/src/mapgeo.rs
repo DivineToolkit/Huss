@@ -8,7 +8,21 @@ const NORMAL: u32 = 2;
 const COLOR: u32 = 4;
 const UV0: u32 = 7;
 const UV7: u32 = 14;
-const FORMAT_SIZE: [usize; 13] = [4, 8, 12, 16, 4, 4, 4, 8, 8, 8, 4, 8, 8];
+/// Bytes per element format. 7 and 8 are two and four half floats (the newer maps pack UVs and normals that way).
+const FORMAT_SIZE: [usize; 13] = [4, 8, 12, 16, 4, 4, 4, 4, 8, 8, 4, 8, 8];
+const HALF2: u32 = 7;
+const HALF4: u32 = 8;
+
+fn half_at(data: &[u8], p: usize) -> f32 {
+    let h = u16::from_le_bytes([data[p], data[p + 1]]) as u32;
+    let sign = if h & 0x8000 != 0 { -1.0 } else { 1.0 };
+    let (e, m) = ((h >> 10) & 31, (h & 1023) as f32);
+    sign * match e {
+        0 => m * 2f32.powi(-24),
+        31 => 0.0,
+        _ => (1.0 + m / 1024.0) * 2f32.powi(e as i32 - 15),
+    }
+}
 
 fn sized_string(r: &mut Reader) -> Result<String> {
     let n = r.u32()? as usize;
@@ -62,6 +76,7 @@ pub struct MapGeo {
 
 struct Element {
     name: u32,
+    format: u32,
     offset: usize,
 }
 
@@ -102,7 +117,7 @@ pub fn parse(data: &[u8], filter: &dyn Fn(&Mesh) -> bool) -> Result<MapGeo> {
         for k in 0..15 {
             let (name, format) = (r.u32()?, r.u32()?);
             if k < n {
-                elements.push(Element { name, offset: stride });
+                elements.push(Element { name, format, offset: stride });
                 stride += FORMAT_SIZE.get(format as usize).copied().unwrap_or(4);
             }
         }
@@ -196,10 +211,15 @@ pub fn parse(data: &[u8], filter: &dyn Fn(&Mesh) -> bool) -> Result<MapGeo> {
                     };
                     match el.name {
                         POSITION | NORMAL => {
-                            need(12)?;
+                            let half = el.format == HALF4;
+                            need(if half { 8 } else { 12 })?;
                             let v: Vec<[f32; 3]> = (0..n).map(|i| {
                                 let p = base + i * st;
-                                [f32_at(data, p), f32_at(data, p + 4), f32_at(data, p + 8)]
+                                if half {
+                                    [half_at(data, p), half_at(data, p + 2), half_at(data, p + 4)]
+                                } else {
+                                    [f32_at(data, p), f32_at(data, p + 4), f32_at(data, p + 8)]
+                                }
                             }).collect();
                             if el.name == POSITION {
                                 mesh.positions = Some(v);
@@ -208,10 +228,15 @@ pub fn parse(data: &[u8], filter: &dyn Fn(&Mesh) -> bool) -> Result<MapGeo> {
                             }
                         }
                         UV0 | UV7 => {
-                            need(8)?;
+                            let half = el.format == HALF2;
+                            need(if half { 4 } else { 8 })?;
                             let v: Vec<[f32; 2]> = (0..n).map(|i| {
                                 let p = base + i * st;
-                                [f32_at(data, p), f32_at(data, p + 4)]
+                                if half {
+                                    [half_at(data, p), half_at(data, p + 2)]
+                                } else {
+                                    [f32_at(data, p), f32_at(data, p + 4)]
+                                }
                             }).collect();
                             if el.name == UV0 {
                                 mesh.uvs = Some(v);
@@ -323,6 +348,12 @@ mod tests {
             f(&mut b, 0.0);
         }
         b
+    }
+
+    #[test]
+    fn half_floats() {
+        let h = |v: u16| half_at(&v.to_le_bytes(), 0);
+        assert_eq!([h(0x3c00), h(0xc000), h(0x3800), h(0x0000), h(0x3555)], [1.0, -2.0, 0.5, 0.0, 0.33325195]);
     }
 
     #[test]
