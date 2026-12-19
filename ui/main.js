@@ -11,6 +11,7 @@ import init, { Engine } from './pkg/huss_engine.js';
 import { ctx, $, listen } from './app/core.js';
 import { initSettings, settings, getKey } from './app/settings.js';
 import * as ui from './app/ui.js';
+import { icon } from './app/icons.js';
 import { startLoop, layout } from './app/viewport.js';
 import './app/timeline.js';
 import { initWidgets } from './app/widgets.js';
@@ -22,7 +23,11 @@ import { setupWhatsNew } from './app/whatsnew.js';
 const S = ctx.state;
 ctx.Engine = Engine;
 
+/** The window shows once it is complete (body.boot hides it): no half-built panels, no prompt that cannot open yet. */
+const ready = () => document.body.classList.remove('boot');
+
 async function boot() {
+  initWidgets();
   try {
     await init();
     const canvas = $('view');
@@ -32,12 +37,13 @@ async function boot() {
     $('st-gpu').textContent = `GPU: ${i.adapter || '(name hidden)'}${i.float32Blendable ? '' : ' · half-float'}${i.bc ? '' : ' · no BC'}`;
   } catch (e) {
     $('st-gpu').textContent = 'Renderer failed';
-    $('empty').replaceChildren(ui.el('h1', { text: '3D graphics are unavailable' }), ui.el('p', { text: `Huss needs WebGPU. Update your graphics driver, then start it again. (${e.message || e})` }));
+    document.body.classList.add('failed');
+    $('empty').replaceChildren(ui.el('h1', { text: '3D graphics are unavailable' }), ui.el('p', { text: `Huss needs WebGPU. Update your graphics driver, then start it again.` }), ui.el('p', { class: 'why', text: String(e.message || e) }));
+    ready();
     return;
   }
   await initSettings(JSON.parse(Engine.settingsTables()), ctx.invoke);
   ctx.engine.setSettings(JSON.stringify(settings));
-  initWidgets();
   buildPanel();
   buildModeSwitch();
   document.body.dataset.mode = 'picture';
@@ -48,7 +54,7 @@ async function boot() {
   ctx.recordHistory();
   ctx.syncTimeline();
 
-  if (!ctx.tauri) { ctx.toast('Not running inside Huss (no Tauri bridge).', 'error'); return; }
+  if (!ctx.tauri) { ready(); ctx.toast('Not running inside Huss (no Tauri bridge).', 'error'); return; }
   const version = await ctx.invoke('version').catch(() => '');
   $('st-version').textContent = 'Huss ' + version;
   setupWhatsNew(version).catch((e) => console.warn('whats new', e));
@@ -72,12 +78,13 @@ async function boot() {
   if (recovered) {
     window.history.replaceState(null, '', location.pathname);
     const b = $('recovered');
-    b.hidden = false; b.classList.add('error');
-    b.textContent = `Huss stopped unexpectedly (${recovered}) and was restarted. Export the video again: it carries on where it stopped.`;
-    b.append(ui.el('button', { type: 'button', text: 'Close', onclick: () => { b.hidden = true; } }));
+    b.hidden = false;
+    b.replaceChildren(icon('alert', 16), ui.el('span', { text: 'Huss stopped unexpectedly and was restarted. If a video was being exported, export it again: it carries on where it stopped.' }),
+      ui.el('button', { type: 'button', class: 'icon', 'data-icon': 'x', 'aria-label': 'Close', onclick: () => { b.hidden = true; } }));
     if (!auto && last) openSkin(last);
   }
   if (auto) openSkin(auto);
+  ready();
 }
 
 /* ------------------------------------------------------------ status bar: After Effects, template, ffmpeg */
@@ -117,15 +124,16 @@ window.addEventListener('keydown', (e) => {
   const t = e.target;
   const typing = (t instanceof HTMLInputElement && t.type !== 'range' && t.type !== 'checkbox') || t instanceof HTMLSelectElement || t instanceof HTMLTextAreaElement;
   const ctrl = e.ctrlKey || e.metaKey;
+  if (document.querySelector('.wn-veil:not([hidden])')) return; // a dialog is open: it has the keyboard
   if (ctrl && e.code === 'KeyO') { e.preventDefault(); pickSkin('file'); return; }
   if (ctrl && e.code === 'KeyE') { e.preventDefault(); ctx.exportPicture(); return; }
   if (S.mode === 'thumbnail' && ctrl && (e.code === 'KeyS' || e.code === 'KeyF')) { e.preventDefault(); return; }
   if (ctrl && e.code === 'KeyF') { e.preventDefault(); showTool('pose'); $('pose-search')?.focus(); return; }
   if (typing) return;
+  // a control reached with the Tab key keeps its own keys: Space presses it, the arrows move a slider
+  if (t !== document.body && t.matches?.(':focus-visible') && (e.code === 'Space' || (t.type === 'range' && e.code.startsWith('Arrow')))) return;
   const redo = ctrl && (e.code === 'KeyY' || (e.code === 'KeyZ' && e.shiftKey)), undo = ctrl && e.code === 'KeyZ' && !e.shiftKey;
-  if (S.mode === 'thumbnail' && (undo || redo)) { e.preventDefault(); ctx.thumb?.undo?.(redo ? 1 : -1); return; }
-  if (redo) { e.preventDefault(); ctx.restoreHistory(1); return; }
-  if (undo) { e.preventDefault(); ctx.restoreHistory(-1); return; }
+  if (undo || redo) { e.preventDefault(); ctx.undo(redo ? 1 : -1); return; }
   if (ctrl || e.altKey) return;
   if (S.mode === 'thumbnail') {
     const tool = TOOLS.thumbnail.find((x) => 'Key' + x.key === e.code);
@@ -146,7 +154,7 @@ window.addEventListener('keydown', (e) => {
 });
 
 // the drop card shows while a file is dragged over the window (the path itself arrives as huss://dropped)
-window.addEventListener('dragover', (e) => { e.preventDefault(); $('drop').hidden = false; });
+window.addEventListener('dragover', (e) => { e.preventDefault(); if (e.dataTransfer?.types.includes('Files')) $('drop').hidden = false; });
 window.addEventListener('dragleave', (e) => { if (!e.relatedTarget) $('drop').hidden = true; });
 window.addEventListener('drop', (e) => { e.preventDefault(); $('drop').hidden = true; });
 

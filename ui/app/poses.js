@@ -15,7 +15,7 @@ let grid, search, head, empty;
 /** Builds the Pose list pane (left). */
 export function buildPoseList(host) {
   search = ui.el('input', { id: 'pose-search', type: 'text', placeholder: 'Search poses', spellcheck: 'false' });
-  search.addEventListener('input', () => filterPoseTiles);
+  search.addEventListener('input', () => filterPoseTiles());
   search.addEventListener('keydown', (e) => { if (e.key === 'Escape') { search.value = ''; filterPoseTiles(); search.blur(); } e.stopPropagation(); });
   const find = ui.el('div', { class: 'find' }, [searchBox(search)]);
   host.append(find);
@@ -69,7 +69,7 @@ export function filterPoseTiles() {
   S.poseShown = shown;
   updateHead();
   empty.hidden = shown > 0;
-  empty.textContent = !S.loaded ? 'Open a skin to see its poses.' : S.clips.length ? 'No pose matches.' : 'This model has no animations, so it stays in its rest pose.';
+  empty.textContent = !S.loaded ? 'Open a skin to see its poses.' : S.clips.length ? `No ${S.mode === 'video' ? 'animation' : 'pose'} matches this search.` : 'This model has no animations, so it stays in its rest pose.';
 }
 ctx.filterPoseTiles = filterPoseTiles;
 

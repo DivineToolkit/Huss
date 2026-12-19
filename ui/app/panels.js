@@ -16,14 +16,14 @@ export const TOOLS = {
     { value: 'pose', label: 'Pose', key: 'P' },
     { value: 'camera', label: 'Camera', key: 'C' },
     { value: 'light', label: 'Lighting', key: 'L' },
-    { value: 'look', label: 'Color', key: 'K' },
+    { value: 'look', label: 'Colour', key: 'K' },
     { value: 'finish', label: 'Effects', key: 'F' },
   ],
   video: [
     { value: 'pose', label: 'Animation', key: 'P' },
     { value: 'scene', label: 'Map', key: 'N' },
     { value: 'shot', label: 'Camera path', key: 'C' },
-    { value: 'look', label: 'Color', key: 'K' },
+    { value: 'look', label: 'Colour', key: 'K' },
     { value: 'finish', label: 'Effects', key: 'F' },
   ],
   thumbnail: [{ value: 'thumb', label: 'Layers', key: 'L' }],
@@ -233,15 +233,13 @@ function askTemplates() {
     const pick = ui.el('button', { type: 'button', class: 'primary', text: 'Choose folder…' });
     const cancel = ui.el('button', { type: 'button', text: 'Not now' });
     const sheet = ui.el('div', { class: 'wn-sheet', role: 'dialog', 'aria-label': 'After Effects templates folder' }, [
-      ui.el('div', { class: 'wn-head' }, [ui.el('small', { text: 'Video' }), ui.el('b', { text: 'Set the After Effects source folder' })]),
+      ui.el('div', { class: 'wn-head' }, [ui.el('b', { text: 'Choose your templates folder' })]),
       msg, err,
       ui.el('div', { class: 'wn-foot' }, [cancel, pick]),
     ]);
-    askVeil = ui.el('div', { class: 'wn-veil', hidden: true }, [sheet]);
-    document.body.append(askVeil);
-    const hide = () => { askVeil.hidden = true; };
+    askVeil = ui.dialog(sheet, pick);
+    const hide = askVeil.hide;
     cancel.addEventListener('click', hide);
-    askVeil.addEventListener('pointerdown', (e) => { if (e.target === askVeil) hide(); });
     pick.addEventListener('click', async () => {
       err.hidden = true;
       try {
@@ -254,7 +252,7 @@ function askTemplates() {
     askVeil.err = err;
   }
   askVeil.err.hidden = true;
-  askVeil.hidden = false;
+  askVeil.open();
 }
 ctx.askTemplates = askTemplates;
 
@@ -398,13 +396,13 @@ export function buildPanel() {
   ui.slider(m, 'Edge 2 angle', s.highlights, 'angleB', { min: 0, max: 360, step: 1, unit: '°', ...on });
 
   /* ===== Color (looks) ===== */
-  ui.header(L.look, 'Color', { count: Object.keys(TABLES.looks).length });
+  ui.header(L.look, 'Colour', { count: Object.keys(TABLES.looks).length });
   ui.tiles(L.look, Object.keys(TABLES.looks).map((name) => ({ name, media: previewCanvas('look', name, 176, 176) })), {
     onPick: (name) => { applyLook(s, name); ctx.changed(); },
     isActive: (name) => isLook(s, name),
     cls: 'square',
   });
-  const lookHead = ui.header(R.look, 'Color', { action: ui.el('button', { type: 'button', text: 'Reset', title: 'Reset the colour', onclick: () => { merge(s.grade, clone(DEFAULTS.grade)); ctx.changed(); } }) });
+  const lookHead = ui.header(R.look, 'Colour', { action: ui.el('button', { type: 'button', text: 'Reset', title: 'Reset the colour', onclick: () => { merge(s.grade, clone(DEFAULTS.grade)); ctx.changed(); } }) });
   ui.onRefresh(() => lookHead.setTitle(Object.keys(TABLES.looks).find((n) => isLook(s, n)) || 'Custom look'));
   ui.showWhen(ui.note(R.look, 'In videos this colours the scene too.'), () => S.mode === 'video');
   g = ui.group(R.look, 'Colour');
@@ -481,6 +479,8 @@ export function buildPanel() {
     { label: 'Export all poses…', onClick: () => ctx.exportBatch(), ref: (b) => { b.id = 'btn-batch'; }, title: 'Export all poses\nRenders every pose shown in the list, at its best frame, into a folder you pick' },
     { label: 'Make thumbnail', onClick: () => setMode('thumbnail'), title: 'Put this pose and camera into the thumbnail template' },
   ]);
+  // one export at a time: the buttons wait, the progress is on the picture
+  ctx.on('exporting', (on) => { for (const b of bar.querySelectorAll('button, input, select')) b.disabled = on; });
 }
 // size / quality / trim are not part of the look: no undo step, no preview refresh
 function pushQuiet() { ctx.engine?.setSettings(JSON.stringify(settings)); }
