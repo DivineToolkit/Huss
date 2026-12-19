@@ -323,7 +323,7 @@ export function buildPanel() {
   ui.slider(model, 'Smooth bends', s.model, 'smooth', { min: 0, max: 1, step: 0.01, ...ui.pct, onChange: () => { ctx.changed(); ctx.engine?.repose(); }, title: 'Repairs creases at hips, chest and armpits when joints bend' });
   ui.toggle(model, 'Double sided', s.model, 'doubleSided', on);
   const sway = { on: false };
-  const swayRow = ui.toggle(model, 'Cloth sway (Deadlock, video)', sway, 'on', { onChange: (v) => { ctx.engine?.setClothSway(v); }, title: 'Coat and hair move gently during videos' });
+  const swayRow = ui.toggle(model, 'Cloth sway', sway, 'on', { onChange: (v) => { ctx.engine?.setClothSway(v); }, title: 'Coat and hair move gently in videos' });
   ui.onRefresh(() => { sway.on = S.loaded && !!ctx.engine?.clothSway(); });
   ui.showWhen(swayRow, () => S.game === 'deadlock');
   model.append(ui.el('div', { id: 'parts-list', class: 'parts' }));
