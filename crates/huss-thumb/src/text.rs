@@ -160,10 +160,10 @@ pub fn draw_text(t: &TextLayer, e: &LayerEdit, font: &FontData, shift: &Shift) -
     // below the letters: drop shadows, then outer glows
     for ds in fx.drop_shadow.iter().flatten() {
         let (dx, dy) = offset_of(ds.angle.unwrap_or(0.0), ds.distance * sc);
-        put(&mut out, &tinted(&blurred(&shape, sigma_of(ds.size * sc), dx, dy), shift.apply(black(ds.color)), 1.0), ds.blend.as_deref(), ds.opacity);
+        put(&mut out, &soft(&shape, sigma_of(ds.size * sc), (dx, dy), None, shift.apply(black(ds.color)), 1.0), ds.blend.as_deref(), ds.opacity);
     }
     for og in fx.outer_glow.iter().flatten() {
-        put(&mut out, &tinted(&ranged(blurred(&shape, sigma_of(og.size * sc), 0.0, 0.0), og.range), shift.apply(black(og.color)), 1.0), og.blend.as_deref(), og.opacity);
+        put(&mut out, &soft(&shape, sigma_of(og.size * sc), (0.0, 0.0), Some(og.range.unwrap_or(0.5)), shift.apply(black(og.color)), 1.0), og.blend.as_deref(), og.opacity);
     }
     // the letters: their fill, then colour and gradient overlays, all inside the shape
     let fill = match &e.color {
@@ -207,36 +207,34 @@ pub fn draw_text(t: &TextLayer, e: &LayerEdit, font: &FontData, shift: &Shift) -
     // inside the edges: inner glows (from the edge) and inner shadows
     let inv = if fx.inner_glow.is_some() || fx.inner_shadow.is_some() { Some(inverted(&shape)) } else { None };
     for ig in fx.inner_glow.iter().flatten() {
-        let mut g = tinted(&ranged(blurred(inv.as_ref().unwrap(), sigma_of(ig.size * sc), 0.0, 0.0), ig.range), shift.apply(black(ig.color)), 1.0);
+        let mut g = soft(inv.as_ref().unwrap(), sigma_of(ig.size * sc), (0.0, 0.0), Some(ig.range.unwrap_or(0.5)), shift.apply(black(ig.color)), 1.0);
         draw(&mut g, &shape, 0, 0, BlendMode::DestinationIn, 1.0);
         put(&mut body, &g, ig.blend.as_deref(), ig.opacity);
     }
     for is in fx.inner_shadow.iter().flatten() {
         let (dx, dy) = offset_of(is.angle.unwrap_or(0.0), is.distance * sc);
-        let mut g = tinted(&blurred(inv.as_ref().unwrap(), sigma_of(is.size * sc), dx, dy), shift.apply(black(is.color)), 1.0);
+        let mut g = soft(inv.as_ref().unwrap(), sigma_of(is.size * sc), (dx, dy), None, shift.apply(black(is.color)), 1.0);
         draw(&mut g, &shape, 0, 0, BlendMode::DestinationIn, 1.0);
         put(&mut body, &g, is.blend.as_deref(), is.opacity);
     }
     draw(&mut out, &body, 0, 0, BlendMode::SourceOver, 1.0);
     for st in fx.stroke.iter().flatten() {
         let r = st.size * sc;
-        let mut ring = stamps(&shape, r, 24, 0.0, 1.0);
+        let mut ring = stamps(&Plane::of(&shape), r, 24, 0.0, 1.0);
         if st.position.as_deref() != Some("outside") {
-            draw(&mut ring, &shape, 0, 0, BlendMode::DestinationOut, 1.0);
+            let mut c = ring.black();
+            draw(&mut c, &shape, 0, 0, BlendMode::DestinationOut, 1.0);
+            ring = Plane::of(&c);
         }
-        put(&mut out, &tinted(&ring, shift.apply(black(st.color)), 1.0), st.blend.as_deref(), st.opacity);
+        put(&mut out, &ring.tinted(shift.apply(black(st.color)), 1.0, None), st.blend.as_deref(), st.opacity);
     }
     Drawn { canvas: out, x: region.0 as f64, y: region.1 as f64, bounds: bx }
 }
 
 /// The shape drawn `n` times around a circle of radius r (the 24-stamp stroke).
-pub fn stamps(shape: &Canvas, r: f64, n: usize, phase: f64, k: f64) -> Canvas {
-    let mut ring = canvas(shape.width(), shape.height());
-    for i in 0..n {
-        let t = (i as f64 / n as f64) * std::f64::consts::PI * 2.0 + phase;
-        draw_at(&mut ring, shape, t.cos() * r * k, t.sin() * r * k, BlendMode::SourceOver, 1.0);
-    }
-    ring
+pub fn stamps(shape: &Plane, r: f64, n: usize, phase: f64, k: f64) -> Plane {
+    let at = |i: usize| (i as f64 / n as f64) * std::f64::consts::PI * 2.0 + phase;
+    shape.stamped(&(0..n).map(|i| (at(i).cos() * r * k, at(i).sin() * r * k)).collect::<Vec<_>>())
 }
 
 /// fillRect with a linear gradient (pad at both ends), opaque stops (0..255).
@@ -259,8 +257,11 @@ pub fn fill_gradient_a(c: &mut Canvas, p0: (f64, f64), p1: (f64, f64), stops: &[
     p.shader = shader;
     p.blend_mode = op;
     p.anti_alias = false;
-    let r = Rect::from_xywh(0.0, 0.0, c.width() as f32, c.height() as f32).unwrap();
-    c.fill_rect(r, &p, Transform::identity(), None);
+    let (w, all) = (c.width() as usize, Area::of(c));
+    rows_of(c, all, |y, d| {
+        let r = Rect::from_xywh(0.0, y as f32, w as f32, (d.len() / (w * 4)) as f32).unwrap();
+        at_rows(d, w, y, all, |c| c.fill_rect(r, &p, Transform::identity(), None));
+    });
 }
 
 /// A CSS rgba() colour (channels rounded to bytes as CSS does, alpha kept as a fraction).
