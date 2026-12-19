@@ -94,20 +94,29 @@ export function mountScenePanel(left, right, ctx) {
     e.setScene(bytes);
   }
 
-  /** video.js showBackground: the map up, placed, lit; the character's light from the scene. */
-  async function showBackground() {
+  /** video.js showBackground: the map up, placed, lit; the character's light from the scene. One run at a time; what
+   *  changes meanwhile is shown by a run after it. Resolves once the map that was asked for is up. */
+  let running = null, again = false;
+  function showBackground() {
+    if (running) { again = true; return running; }
+    running = (async () => {
+      do { again = false; await updateBackground(); } while (again);
+    })().finally(() => { running = null; });
+    return running;
+  }
+
+  async function updateBackground() {
     const e = ctx.engine;
     if (!e) return;
     const id = v.background || 'none';
-    const on = S.mode === 'video' && id !== 'none';
-    if (on && st.loaded !== id) {
-      if (st.loading) return;
+    if (S.mode === 'video' && id !== 'none' && st.loaded !== id) {
       st.loading = true;
       ctx.busy('Reading the map');
       try {
         await loadBackground(id);
         st.loaded = id;
-        if (v.placedOn !== id) {
+        const still = (v.background || 'none') === id; // another scene picked meanwhile keeps its own spot
+        if (still && v.placedOn !== id) {
           const start = START_SPOTS[id.split('/')[0]] || (isMap(id) ? (([x, z]) => ({ x, z, turn: 0 }))(e.findSpot()) : { x: 0, z: 0, turn: 0 });
           Object.assign(v, { spotX: start.x, spotZ: start.z, turn: start.turn, placedOn: id });
         }
@@ -115,16 +124,17 @@ export function mountScenePanel(left, right, ctx) {
       } catch (err) {
         console.error(err);
         ctx.toast('That background could not be loaded: ' + (err.message || err), 'error');
-        v.background = 'none';
+        if ((v.background || 'none') === id) v.background = 'none';
         st.loaded = '';
         e.clearScene();
       } finally {
         st.loading = false;
         ctx.busy(null);
       }
-      if ((v.background || 'none') !== id) return showBackground();
+      if ((v.background || 'none') !== id) { again = true; return; } // another one was picked while this one loaded
     }
-    await e.setBackground(JSON.stringify({ ...v, on: on && st.loaded === id }));
+    // the mode now, not when the load began: Video may have been left meanwhile
+    await e.setBackground(JSON.stringify({ ...v, on: S.mode === 'video' && id !== 'none' && st.loaded === id }));
     drawMinimap();
     ui.refreshAll();
   }
@@ -207,7 +217,18 @@ export function mountScenePanel(left, right, ctx) {
 
   /* ----- the panels ----- */
 
-  els.sceneHead = left.querySelector('h2') ? { el: left.querySelector('h2') } : ui.header(left, 'Map');
+  els.sceneHead = ui.header(left, 'Map', { count: '' });
+  const sceneTitle = ui.header(right, 'Map');
+  ui.onRefresh(() => {
+    const on = (v.background || 'none') !== 'none';
+    sceneTitle.setTitle(!on ? 'No map' : SCENES.find((sc) => v.scene === sc.id && v.background === sc.map)?.name || 'Custom scene');
+  });
+  const mapNote = ui.note(right, '');
+  ui.onRefresh(() => {
+    const none = (v.background || 'none') === 'none', mov = v.format === 'mov';
+    mapNote.textContent = !none ? 'MOV is transparent: the map is left out.' : mov ? 'The video will be transparent.' : 'MP4 without a map has a black background.';
+    mapNote.hidden = !none && !mov;
+  });
   const grid = ui.el('div', { class: 'tiles scenes' });
   for (const sc of SCENES) {
     sc.tile = ui.el('button', { class: 'tile', type: 'button', title: sc.name + ' · ' + sc.mood }, [
@@ -227,9 +248,16 @@ export function mountScenePanel(left, right, ctx) {
   ui.buttons(moodBox, moods.map((name) => ({ label: name, isOn: () => v.mood === name, onClick: () => { v.mood = name; v.scene = ''; ui.refreshAll(); changed(); } })));
   ui.showWhen(moodBox, () => (v.background || 'none') !== 'none');
 
-  // how far out of focus the map is: up front whenever a map is on, not tucked into Build your own scene
+  // how far out of focus the map is and how much of it is loaded: up front whenever a map is on
   const lens = ui.group(right, 'Background');
   ui.slider(lens, 'Background blur', v, 'bgBlur', { min: 0, max: 2.5, step: 0.01, ...ui.pct, onChange: () => changed(), title: 'Background blur\nHow far out of focus the map behind the character is. 0 keeps it sharp' });
+  ui.select(lens, 'Map detail', v, 'mapDetail', [['light', 'Light'], ['balanced', 'Balanced'], ['full', 'Full']], {
+    onChange: () => {
+      ctx.changed();
+      // a Deadlock map is read again with the new texture and lightmap sizes
+      if (st.loaded.startsWith('deadlock/') && !st.loading) { ctx.engine.clearScene(); st.loaded = ''; apply(); }
+    },
+  }).title = 'Map detail\nLight uses the least memory, for when the game or After Effects runs too. Balanced keeps sharp colours. Full loads every texture at its own size';
   ui.showWhen(lens, () => (v.background || 'none') !== 'none');
 
   const m = ui.more(right, 'Build your own scene');
@@ -246,14 +274,6 @@ export function mountScenePanel(left, right, ctx) {
   ui.toggle(els.placeBox, 'Light the character from the scene', v, 'sceneLight', { onChange: () => { changed(); ui.refreshAll(); } }).title = 'Off uses the lights under Light instead';
   ui.slider(els.placeBox, 'Edge blending', v, 'blend', { min: 0, max: 1.5, step: 0.01, ...ui.pct, onChange: () => changed(), title: 'Lets the light of the surroundings spill a little over the outline' });
   m.append(els.placeBox);
-  ui.select(right, 'Map detail', v, 'mapDetail', [['light', 'Light'], ['balanced', 'Balanced'], ['full', 'Full']], {
-    onChange: () => {
-      ctx.changed();
-      // a Deadlock map is read again with the new texture and lightmap sizes
-      if (st.loaded.startsWith('deadlock/') && !st.loading) { ctx.engine.clearScene(); st.loaded = ''; apply(); }
-    },
-  }).title = 'Light: least memory, for when the game or After Effects runs too. Balanced: sharp colours, lighter detail maps. Full: every texture at its own size (uses the most memory)';
-
   function fillBackgrounds() {
     const have = new Set((st.maps || []).map((x) => x.id)), game = gameNow();
     for (const sc of SCENES) sc.tile.hidden = sceneGame(sc) !== game || (game === 'league' && st.maps !== null && !have.has(sc.map));
@@ -305,8 +325,9 @@ export function mountScenePanel(left, right, ctx) {
     if (was !== 'video') await ctx.engine.setBackground(JSON.stringify({ ...v, on: false }));
     return pic;
   };
-  ctx.scene = { SCENES, applyScene, showBackground: apply, gameSpot };
+  ctx.scene = { SCENES, applyScene, showBackground, gameSpot, get loading() { return st.loading; } };
 
+  fillBackgrounds(); // first, so a map of the other game is never loaded
   findGame();
   apply();
 }
