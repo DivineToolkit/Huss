@@ -162,7 +162,10 @@ body.empty:has(#busy:not([hidden])) #empty { display: none; }
 /* timeline */
 #timeline { border-top: 1px solid var(--line); padding: 6px 10px 8px; background: var(--bg-1); }
 .tl-row { display: flex; gap: 6px; align-items: center; margin-bottom: 6px; }
-#clip-name { font-weight: 600; margin-left: 6px; }
+#clip-name { min-width: 0; margin-left: 6px; overflow: hidden; text-overflow: ellipsis; font-weight: 600; }
+.tl-row > span { white-space: nowrap; }
+.tl-row > span:not(#clip-name, .grow) { flex: none; }
+@media (max-width: 1240px) { #clip-meta { display: none; } }
 #track { position: relative; height: 40px; background: var(--bg); border: 1px solid var(--line); border-radius: 5px; cursor: pointer; overflow: hidden; }
 #track.off { opacity: .5; pointer-events: none; }
 #strip { position: absolute; inset: 0; display: flex; }
@@ -463,7 +466,9 @@ input.switch:focus-visible { outline: 2px solid var(--accent); outline-offset: 2
 /* ------------------------------------------------------------ chrome: left panel, timeline, floating bar, status bar */
 /* left panel: the same 12 inset as the right (the scrollbar gutter is the right inset) */
 #tools { padding: 8px var(--inset) 0; }
-#left .body { padding: 0 0 12px var(--inset); }
+#left .body { margin-top: 12px; padding: 0 0 12px var(--inset); } /* what scrolls stops 12 under the tools */
+#left .pane > :first-child, #left .pane > .count:first-child, #left .pane > h2:first-child { margin-top: 0; }
+#left .pane > .sub-h:first-child { padding-top: 0; }
 #left .find { margin: 12px 0 0; }
 #left .find .search-box, #left .find .select-trigger, .find .select-trigger { height: var(--row); min-height: var(--row); }
 #left .count, #left .pane > h2 { height: var(--row); margin: 12px 0 6px; padding: 0; display: flex; justify-content: space-between; align-items: center; }
