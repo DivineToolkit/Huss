@@ -108,7 +108,7 @@ export async function loadModel(id, { restored = false, otherSkin = false } = {}
     });
     for (const k of Object.keys(S.adjust)) S.adjust[k] = 0;
     document.body.classList.remove('empty');
-    for (const id of ['left-body', 'right-body', 'export-bar', 'timeline']) $(id).inert = false;
+    for (const id of ['left-body', 'right-body', 'export-bar', 'export-bar-video', 'timeline']) $(id).inert = false;
     ctx.layout();
     buildPartsList();
     buildFormRow();

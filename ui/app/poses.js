@@ -35,6 +35,7 @@ function updateHead() {
   const shown = S.poseShown ?? S.clips.length;
   head.lastChild.textContent = !S.clips.length ? '' : shown < S.clips.length ? `${shown} of ${S.clips.length}` : String(S.clips.length);
   search.placeholder = 'Search ' + kind;
+  if (!S.loaded) empty.textContent = `Open a skin to see its ${kind}.`;
 }
 
 /** New clips on the model: one tile each. */
@@ -69,7 +70,7 @@ export function filterPoseTiles() {
   S.poseShown = shown;
   updateHead();
   empty.hidden = shown > 0;
-  empty.textContent = !S.loaded ? 'Open a skin to see its poses.' : S.clips.length ? `No ${S.mode === 'video' ? 'animation' : 'pose'} matches this search.` : 'This model has no animations, so it stays in its rest pose.';
+  empty.textContent = S.clips.length ? `No ${S.mode === 'video' ? 'animation' : 'pose'} matches this search.` : 'This model has no animations, so it stays in its rest pose.';
 }
 ctx.filterPoseTiles = filterPoseTiles;
 

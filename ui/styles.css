@@ -152,6 +152,7 @@ details > summary { cursor: pointer; }
 body:not(.empty) #empty { display: none; }
 body.empty #frame, body.empty #hint { display: none; }
 body.empty #timeline { opacity: .5; }
+body.failed :is(#floatbar, #timeline, .exportbar) { display: none; }
 /* while the first skin opens, its progress stands where the prompt was */
 body.empty:has(#busy:not([hidden])) #empty { display: none; }
 #hint { position: absolute; top: 8px; left: 50%; transform: translateX(-50%); background: var(--bg-2); border: 1px solid var(--line); padding: 4px 10px; border-radius: 5px; }
