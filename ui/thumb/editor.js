@@ -349,7 +349,9 @@ export async function openThumbnailEditor(host, opts = {}) {
     const b = selBox();
     if (!b) return null;
     const k = overlay.getBoundingClientRect().width / FRAME_W, tol = 9 / k;
-    const corners = [[b.x, b.y, 0], [b.x + b.w, b.y, 1], [b.x + b.w, b.y + b.h, 2], [b.x, b.y + b.h, 3]];
+    // the handles are drawn on the part inside the picture
+    const x0 = Math.max(0, b.x), y0 = Math.max(0, b.y), x1 = Math.min(FRAME_W, b.x + b.w), y1 = Math.min(FRAME_H, b.y + b.h);
+    const corners = [[x0, y0, 0], [x1, y0, 1], [x1, y1, 2], [x0, y1, 3]];
     return corners.find(([cx, cy]) => Math.abs(x - cx) <= tol && Math.abs(y - cy) <= tol) || null;
   }
   let drag = null;
@@ -426,17 +428,17 @@ export async function openThumbnailEditor(host, opts = {}) {
     }
     const b = selBox();
     if (!b) return;
-    const x = Math.round(b.x * k) + 0.5, y = Math.round(b.y * k) + 0.5, w = Math.round(b.w * k), h = Math.round(b.h * k);
-    octx.strokeStyle = 'rgba(106,166,255,.95)';
-    octx.lineWidth = Math.max(1, dpr);
-    octx.setLineDash([6 * dpr, 4 * dpr]);
+    // the picked layer: a blue outline and four handles (as the Showcase draws them), inside the picture
+    const x0 = Math.max(0, b.x), y0 = Math.max(0, b.y), x1 = Math.min(FRAME_W, b.x + b.w), y1 = Math.min(FRAME_H, b.y + b.h);
+    if (x1 <= x0 || y1 <= y0) return;
+    const x = Math.round(x0 * k) + 0.5, y = Math.round(y0 * k) + 0.5, w = Math.round((x1 - x0) * k) - 1, h = Math.round((y1 - y0) * k) - 1;
+    octx.strokeStyle = '#0485f7';
+    octx.lineWidth = 1.5 * dpr;
     octx.strokeRect(x, y, w, h);
-    octx.setLineDash([]);
     const s = 8 * dpr;
     for (const [cx, cy] of [[x, y], [x + w, y], [x + w, y + h], [x, y + h]]) {
-      octx.fillStyle = '#fff';
+      octx.fillStyle = '#fcfcfc';
       octx.fillRect(cx - s / 2, cy - s / 2, s, s);
-      octx.strokeStyle = 'rgba(40,90,200,.95)';
       octx.strokeRect(cx - s / 2, cy - s / 2, s, s);
     }
   }
@@ -759,6 +761,7 @@ export async function openThumbnailEditor(host, opts = {}) {
       const g = group(props, 'Brightness');
       slider(g, 'Midtones', () => num(e.gamma, M.gamma ?? 1), (v) => { e.gamma = v; }, { min: 0.1, max: 3, step: 0.01, title: 'Midtones\nLower makes the light glow darker and tighter' });
     }
+    if (isRender(id)) poseGroup();
     const g = group(props, 'Layer');
     slider(g, 'Opacity', () => num(e.opacity, M?.opacity ?? 1), (v) => { e.opacity = v; }, { min: 0, max: 1, step: 0.01, fmt: 'pct' });
     if (PLACED(L.kind)) {
@@ -878,12 +881,14 @@ export async function openThumbnailEditor(host, opts = {}) {
     ui.note(p, 'Drag anywhere on the picture to move it.');
   }
   // the character: render it again, and its shadow, glow and outline
-  function characterProps(e) {
+  function poseGroup() {
     const p = group(props, 'Pose');
     ui.buttons(p, [
       opts.ctx ? { label: 'Pose in 3D', primary: true, icon: 'pose', onClick: () => poseIn3D(), title: 'Pose in 3D\nShows the character in the 3D view, right here. Pick a pose, turn and zoom the camera, then use the view' } : null,
       { label: 'Render again', icon: 'refresh', onClick: () => rerender(), title: 'Render again\nUses the pose, camera and look set up in the 3D view' },
     ].filter(Boolean));
+  }
+  function characterProps(e) {
     const sh = () => (e.shadow ||= {}), gl = () => (e.glow ||= {}), ol = () => (e.outline ||= {});
     const s = group(props, 'Shadow');
     slider(s, 'Amount', () => num(e.shadow?.amount, 0), (v) => { sh().amount = v; }, { min: 0, max: 1, step: 0.01, fmt: 'pct' });

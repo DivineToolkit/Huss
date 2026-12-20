@@ -586,10 +586,11 @@ export async function openShowcase(host, ctx, panes = {}, opts = {}) {
     input.value = was || '';
     const k = screenK(), fw = frame.clientWidth, fh = frame.clientHeight;
     const w = Math.min(fw - 16, Math.max(220, Math.min(b.w, W) * k));
-    const cx = (Math.max(0, b.x) + Math.min(b.w, W) / 2) * k, cy = (b.y + b.h / 2) * k;
+    // under the words (over them when there is no room), so what is typed shows on the picture as it goes
+    const cx = (Math.max(0, b.x) + Math.min(b.w, W) / 2) * k, below = (b.y + b.h) * k + 8, above = b.y * k - 40;
     input.style.width = Math.round(w) + 'px';
     input.style.left = Math.round(Math.min(fw - w - 8, Math.max(8, cx - w / 2))) + 'px';
-    input.style.top = Math.round(Math.min(fh - 40, Math.max(8, cy - 16))) + 'px';
+    input.style.top = Math.round(below + 32 <= fh - 8 ? below : above >= 8 ? above : Math.max(8, fh - 40)) + 'px';
     input.addEventListener('input', () => { obj.text = input.value; redraw(); });
     input.addEventListener('keydown', (e) => {
       e.stopPropagation();
