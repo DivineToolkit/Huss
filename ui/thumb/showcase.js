@@ -445,7 +445,7 @@ export async function openShowcase(host, ctx, panes = {}, opts = {}) {
     return [dx, dy];
   }
 
-  let drag = null, hover = null;
+  let drag = null, hover = null, hoverFromList = false;
   on(overlay, 'pointerdown', (e) => {
     if (e.button !== 0 || posing()) return;
     endInline(true);
@@ -470,7 +470,7 @@ export async function openShowcase(host, ctx, panes = {}, opts = {}) {
       if (posing()) return;
       const h = handleAt(x, y), id = h >= 0 ? selected : pick(x, y);
       overlay.className = 'ht-overlay ' + (h >= 0 ? (h % 2 ? 'scale2' : 'scale') : id ? 'move' : '');
-      if (id !== hover) { hover = id; paintOverlay(); }
+      if (id !== hover || hoverFromList) { hover = id; hoverFromList = false; paintOverlay(); }
       return;
     }
     if (drag.kind === 'scale') {
@@ -517,7 +517,7 @@ export async function openShowcase(host, ctx, panes = {}, opts = {}) {
     octx.scale(k, k);
     const path = (q) => { octx.beginPath(); q.forEach(([x, y], i) => (i ? octx.lineTo(x, y) : octx.moveTo(x, y))); octx.closePath(); };
     // what the pointer is over
-    if (hover && hover !== selected && hover !== 'word' && !drag) {
+    if (hover && hover !== selected && (hover !== 'word' || hoverFromList) && !drag) {
       const q = outline(hover);
       if (q) { path(q); octx.lineWidth = dpr * px; octx.strokeStyle = 'rgba(255,255,255,.55)'; octx.stroke(); }
     }
@@ -616,31 +616,43 @@ export async function openShowcase(host, ctx, panes = {}, opts = {}) {
 
   /* ---------- the layer list and each layer's settings ---------- */
   const rows = new Map();
+  // the list as the Template's: the whole picture's settings first, then the layers by kind, front to back
+  const SECTIONS = [[null, ['look']], ['Text', ['title', 'sub']], ['Character', ['close', 'small']], ['Background', ['word']]];
   function fillList() {
     rows.clear();
-    list.replaceChildren(ui.el('div', { class: 'ht-sect' }, LAYERS.map((L) => {
-      const pv = ui.el('span', { class: 'ht-pv' }, [svg(L.icon)]);
-      const row = ui.el('div', { class: 'ht-row' + (L.id === 'look' ? ' global' : ''), role: 'button', tabindex: '0', title: L.label, 'data-id': L.id }, [pv, ui.el('span', { class: 'ht-nm', text: L.label })]);
-      const r = { row, pv };
-      if (L.id !== 'look') {
-        const o = () => posOf(L.id);
-        const eye = ui.el('button', { type: 'button', class: 'ht-ib sm', title: 'Hide (H)' }, [svg('eye')]);
-        r.sync = () => { const s = o(); eye.replaceChildren(svg(s.show ? 'eye' : 'eye-off')); eye.title = s.show ? 'Hide (H)' : 'Show (H)'; eye.setAttribute('aria-label', eye.title); row.classList.toggle('off', !s.show); };
-        eye.addEventListener('click', (e) => { e.stopPropagation(); o().show = !o().show; r.sync(); changed(); });
-        r.sync();
-        row.append(eye);
-      }
-      row.addEventListener('click', () => select(L.id));
-      row.addEventListener('dblclick', () => { if (TEXT.has(L.id)) editInline(L.id); else if (L.id === 'close' || L.id === 'small') poseIn3D(L.id); });
-      row.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); select(L.id); } });
-      row.addEventListener('pointerenter', () => { if (L.id !== 'look' && hover !== L.id) { hover = L.id; paintOverlay(); } });
-      row.addEventListener('pointerleave', () => { if (hover === L.id) { hover = null; paintOverlay(); } });
-      rows.set(L.id, r);
-      return row;
-    })));
+    list.replaceChildren(...SECTIONS.map(([cap, ids]) => ui.el('div', { class: 'ht-sect' }, [
+      cap ? ui.el('div', { class: 'ht-cap' }, [cap, ui.el('span', { class: 'ht-n', text: String(ids.length) })]) : null,
+      ...ids.map(rowOf),
+    ])));
     paintPreviews();
     markBusy();
     for (const [id, r] of rows) r.row.classList.toggle('on', selected === id);
+  }
+  function rowOf(id) {
+    const L = LAYERS.find((l) => l.id === id);
+    const pv = ui.el('span', { class: 'ht-pv' }, [svg(L.icon)]);
+    const row = ui.el('div', { class: 'ht-row' + (id === 'look' ? ' global' : ''), role: 'button', tabindex: '0', title: L.label, 'data-id': id }, [pv, ui.el('span', { class: 'ht-nm', text: L.label })]);
+    const r = { row, pv };
+    if (id === 'close' || id === 'small') {
+      const p = ui.el('button', { type: 'button', class: 'ht-ib sm', title: 'Pose in 3D', 'aria-label': 'Pose in 3D' }, [svg('pose')]);
+      p.addEventListener('click', (e) => { e.stopPropagation(); poseIn3D(id); });
+      row.append(p);
+    }
+    if (id !== 'look') {
+      const o = () => posOf(id);
+      const eye = ui.el('button', { type: 'button', class: 'ht-ib sm', title: 'Hide (H)' }, [svg('eye')]);
+      r.sync = () => { const s = o(); eye.replaceChildren(svg(s.show ? 'eye' : 'eye-off')); eye.title = s.show ? 'Hide (H)' : 'Show (H)'; eye.setAttribute('aria-label', eye.title); row.classList.toggle('off', !s.show); };
+      eye.addEventListener('click', (e) => { e.stopPropagation(); o().show = !o().show; r.sync(); changed(); });
+      r.sync();
+      row.append(eye);
+    }
+    row.addEventListener('click', () => select(id));
+    row.addEventListener('dblclick', () => { if (TEXT.has(id)) editInline(id); else if (id === 'close' || id === 'small') poseIn3D(id); });
+    row.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); select(id); } });
+    row.addEventListener('pointerenter', () => { if (id !== 'look') { hover = id; hoverFromList = true; paintOverlay(); } });
+    row.addEventListener('pointerleave', () => { if (hover === id) { hover = null; hoverFromList = false; paintOverlay(); } });
+    rows.set(id, r);
+    return row;
   }
   /** Each row's small picture: the shot's face and shoulders, each text in its own font and colours. */
   const PV = [100, 56];

@@ -16,6 +16,7 @@ import * as ui from '../app/ui.js';
 
 const FRAMINGS = [['Full body', 'Full'], ['Waist up', 'Waist'], ['Bust', 'Bust'], ['Close-up', 'Face']];
 let current = null;
+let onPose = null, listening = false; // the pose changed (another animation, another frame): the Frame slider follows
 
 /** What the 3D view shows now, as a view a shot can keep. */
 export function captureView(ctx) {
@@ -67,7 +68,18 @@ export function openPose3D(ctx, opts = {}) {
       label, title: kind, isOn: () => S.framing === kind,
       onClick: () => { ctx.frameShot(kind); live.forEach((f) => f()); },
     })), { seg: true });
+    // where in the animation the pose is taken (the timeline is not shown in Thumbnail mode)
+    const dur = () => S.clips?.[S.clipIndex]?.duration || 0;
+    const at = { v: 0 };
+    const frameRow = ui.slider(top, 'Frame', at, 'v', {
+      min: 0, max: 1, step: 0.001, format: (v) => (v * dur()).toFixed(2) + ' s',
+      onChange: (v) => ctx.setTime(v * dur()), title: 'Where in the animation the pose is taken',
+    });
+    const follow = () => { at.v = dur() ? S.time / dur() : 0; frameRow.hidden = !dur(); };
+    live.add(follow);
+    onPose = () => live.forEach((f) => f());
   });
+  if (!listening) { listening = true; ctx.on('pose', () => onPose?.()); }
   live.forEach((f) => f());
   L.pose?.prepend(top);
 
@@ -131,7 +143,7 @@ export function openPose3D(ctx, opts = {}) {
       S.framing = before.framing; S.angle = before.angle;
     } else if (opts.look) engine.setSettings(before.settings);
     document.body.classList.remove('thumb-posing');
-    top.remove(); hint.remove(); live.clear();
+    top.remove(); hint.remove(); live.clear(); onPose = null;
     bar.replaceChildren(...kept);
     const thumb = S.mode === 'thumbnail';
     $('thumb-host').hidden = !thumb;

@@ -400,6 +400,14 @@ export async function openThumbnailEditor(host, opts = {}) {
     overlay.className = 'ht-overlay ' + (h ? (h[2] % 2 ? 'scale2' : 'scale') : T.selected ? 'move' : '');
   });
   const stop = () => { if (drag) { drag = null; step(); refreshPanel(); } };
+  // a double-click on the character: pose it in 3D
+  on(overlay, 'dblclick', async (ev) => {
+    if (!T.tpl || posing()) return;
+    const [x, y] = docPoint(ev);
+    let id = null;
+    try { id = await invoke('thumb_pick', { game, edits: T.edits, x, y }); } catch { /* nothing there */ }
+    if (isRender(id)) poseIn3D();
+  });
   on(overlay, 'pointerup', stop);
   on(overlay, 'pointercancel', stop);
   on(overlay, 'wheel', (ev) => {
@@ -547,7 +555,8 @@ export async function openThumbnailEditor(host, opts = {}) {
     if (!L.section) pv.append(svg(PLACED(L.kind) ? 'image' : 'sliders'));
     else if (L.id === '__dark') pv.append(svg('shape'));
     const nm = el('span', { class: 'ht-nm', text: labelOf(L) });
-    const row = el('div', { class: 'ht-row', role: 'button', tabindex: '0', title: labelOf(L) }, [pv, nm, eye]);
+    const pose = isRender(L.id) && opts.ctx ? iconBtn('pose', 'Pose in 3D', (ev) => { ev.stopPropagation(); poseIn3D(); }, 'sm') : null;
+    const row = el('div', { class: 'ht-row', role: 'button', tabindex: '0', title: labelOf(L) }, [pv, nm, pose, eye]);
     row.addEventListener('click', () => select(L.id));
     row.addEventListener('keydown', (ev) => { if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); select(L.id); } });
     rows.set(L.id, { row, nm, eye, pv, L });
