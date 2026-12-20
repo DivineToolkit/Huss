@@ -235,42 +235,77 @@ export async function loadRecent() {
   return last;
 }
 
+const GAME = { league: 'League', deadlock: 'Deadlock' };
+/** A recent skin's picture: the champion's or hero's own from the installed game when Huss knows who it is for,
+ *  else a file or folder icon. `img` comes back as soon as it is known. */
+function recentFace(r, size) {
+  const ext = (r.split(/[\\/]/).filter(Boolean).at(-1).match(/\.(modpkg|fantome|zip|vpk|client|wad)$/i)?.[1] || 'folder').toLowerCase();
+  const fallback = icon(ext === 'folder' ? 'folder' : 'file', size);
+  const who = recentWho[r.toLowerCase()];
+  if (who) portrait(who.game, who.champ).then((src) => {
+    if (!src || !fallback.isConnected) return;
+    fallback.parentElement?.classList.add('has-who');
+    fallback.replaceWith(ui.el('img', { class: 'who', src, alt: '' }));
+  });
+  return fallback;
+}
+
+/** The open prompt with no skin: a drop zone (drop anywhere on the window works), the two open buttons and the
+ *  skins opened last. Built once over index.html's plain version; the ids stay. */
+function buildEmpty() {
+  const host = $('empty');
+  if (!host || host.querySelector('.drop-zone')) return;
+  const file = $('btn-open-file'), folder = $('btn-open-folder');
+  if (!file || !folder) return;
+  file.textContent = 'Open skin file…'; file.title = 'Open a skin file (Ctrl O)';
+  folder.textContent = 'Open folder…'; folder.title = 'Open an unpacked skin folder';
+  const types = ui.el('div', { class: 'ez-types', 'aria-label': 'Files Huss opens' }, ['.fantome', '.modpkg', '.wad.client', '.vpk', '.zip', 'folder'].map((t) => ui.el('span', { text: t })));
+  const zone = ui.el('div', { class: 'drop-zone' }, [
+    ui.el('div', { class: 'ez-icon' }, [icon('folder-open', 22)]),
+    ui.el('h1', { text: 'Open a skin' }),
+    ui.el('p', { text: 'Drop a League or Deadlock skin anywhere on the window, or choose one.' }),
+    types,
+    ui.el('div', { class: 'row' }, [file, folder]),
+  ]);
+  host.replaceChildren(zone, $('recent') || ui.el('div', { id: 'recent' }));
+}
+buildEmpty();
+
 function buildRecent() {
   const host = $('recent');
+  if (!host) return;
   host.replaceChildren();
   if (!recent.length) return;
   host.append(ui.el('h3', { text: 'Recent' }));
-  for (const r of recent.slice(0, 4)) {
+  for (const r of recent.slice(0, 5)) {
     const parts = r.split(/[\\/]/).filter(Boolean);
-    const ext = (parts.at(-1).match(/\.(modpkg|fantome|zip|vpk|client|wad)$/i)?.[1] || 'folder').toLowerCase();
     const where = parts.slice(-3, -1).join(' / ');
-    const fallback = icon(ext === 'folder' ? 'folder' : 'file', 16);
-    const row = ui.el('button', { type: 'button', title: r, onclick: () => openSkin(r) }, [fallback, ui.el('b', { text: skinTitle(r) }), ui.el('span', { text: where })]);
-    host.append(row);
-    // the champion's or hero's own picture from the installed game, when Huss knows who the skin is for
     const who = recentWho[r.toLowerCase()];
-    if (who) portrait(who.game, who.champ).then((src) => {
-      if (!src || !row.isConnected) return;
-      fallback.replaceWith(ui.el('img', { class: 'who', src, alt: '' }));
-      row.classList.add('has-who');
-    });
+    const row = ui.el('button', { type: 'button', title: r, onclick: () => openSkin(r) }, [
+      recentFace(r, 16),
+      ui.el('b', { text: skinTitle(r) }),
+      ui.el('span', { text: where }),
+      who && GAME[who.game] ? ui.el('small', { class: 'ez-game', text: GAME[who.game] }) : null,
+    ]);
+    host.append(row);
   }
 }
 
 
 function buildSkinMenu() {
   const menu = $('skin-menu');
-  const row = (text, side, run, title) => {
-    const b = ui.el('button', { type: 'button', role: 'menuitem', title: title || null }, [ui.el('span', { text }), side ? ui.el('small', { text: side }) : null]);
+  const row = (text, side, run, { title, face, ic } = {}) => {
+    const b = ui.el('button', { type: 'button', role: 'menuitem', title: title || null }, [face || (ic ? icon(ic, 16) : null), ui.el('span', { text }), side ? ui.el('small', { text: side }) : null]);
     b.addEventListener('click', (e) => { e.stopPropagation(); showSkinMenu(false); run(); });
     return b;
   };
-  menu.replaceChildren(row('Open skin file…', 'Ctrl O', () => pickSkin('file')), row('Open unpacked folder…', '', () => pickSkin('folder')));
-  if (recent.length) {
+  menu.replaceChildren(row('Open skin file…', 'Ctrl O', () => pickSkin('file'), { ic: 'folder-open' }), row('Open unpacked folder…', '', () => pickSkin('folder'), { ic: 'folder' }));
+  const others = recent.filter((r) => !S.root || r.toLowerCase() !== S.root.toLowerCase());
+  if (others.length) {
     menu.append(ui.el('hr'), ui.el('div', { class: 'mh', text: 'Recent' }));
-    for (const r of recent) menu.append(row(skinTitle(r), '', () => openSkin(r), r));
+    for (const r of others) menu.append(row(skinTitle(r), GAME[recentWho[r.toLowerCase()]?.game] || '', () => openSkin(r), { title: r, face: recentFace(r, 16) }));
   }
-  if (ctx.whatsNew) menu.append(ui.el('hr'), row("What's new", ctx.appVersion ? 'Huss ' + ctx.appVersion.replace(/-.*$/, '') : '', () => ctx.whatsNew.open()));
+  if (ctx.whatsNew) menu.append(ui.el('hr'), row("What's new", ctx.appVersion ? 'Huss ' + ctx.appVersion.replace(/-.*$/, '') : '', () => ctx.whatsNew.open(), { ic: 'sparkle' }));
 }
 function showSkinMenu(on, focus = false) {
   if (on) buildSkinMenu();

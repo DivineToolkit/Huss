@@ -4,6 +4,7 @@
 import { ctx, $ } from './core.js';
 import { getKey, setKey } from './settings.js';
 import * as ui from './ui.js';
+import { icon } from './icons.js';
 
 const SEEN = 'lastSeenVersion';
 
@@ -30,21 +31,26 @@ export async function setupWhatsNew(version) {
 
   const list = ui.el('ul', { class: 'wn-items' }, (rel.items || []).map((t) => ui.el('li', { text: t })));
   const done = ui.el('button', { type: 'button', class: 'primary', text: 'Got it' });
-  const earlier = ui.el('button', { type: 'button', text: 'Earlier versions', title: 'Opens the releases page in your browser' });
-  earlier.addEventListener('click', () => { const url = 'https://github.com/oldeeey/Huss/releases'; Promise.resolve(ctx.tauri?.opener?.openUrl(url)).catch(() => window.open(url, '_blank')); });
+  const earlier = ui.el('button', { type: 'button', 'data-icon': 'arrow', text: 'Earlier versions', title: 'Opens the releases page in your browser' });
+  earlier.addEventListener('click', () => { const url = 'https://github.com/DivineToolkit/Huss/releases'; Promise.resolve(ctx.tauri?.opener?.openUrl(url)).catch(() => window.open(url, '_blank')); });
+  const cross = ui.el('button', { type: 'button', class: 'icon', 'aria-label': 'Close', title: 'Close (Esc)' }, [icon('x', 16)]);
   const sheet = ui.el('div', { class: 'wn-sheet', role: 'dialog', 'aria-label': "What's new" }, [
     ui.el('div', { class: 'wn-head' }, [
-      ui.el('b', { text: "What's new in Huss " + base(rel.version) }),
-      longDate(rel.date) ? ui.el('small', { text: longDate(rel.date) }) : null,
+      ui.el('div', { class: 'wn-title' }, [
+        ui.el('b', { text: "What's new in Huss " + base(rel.version) }),
+        longDate(rel.date) ? ui.el('small', { text: longDate(rel.date) }) : null,
+      ]),
+      cross,
     ]),
     list,
     ui.el('div', { class: 'wn-foot' }, [
-      earlier, done,
+      earlier, ui.el('span', { class: 'grow' }), done,
     ]),
   ]);
   const { open: show, hide } = ui.dialog(sheet, done);
   const open = () => { show(); list.scrollTop = 0; setKey(SEEN, version); };
   done.addEventListener('click', hide);
+  cross.addEventListener('click', hide);
 
   // the version shows on the skin card; What's new is in the skin menu
   ctx.appVersion = version;

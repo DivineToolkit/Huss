@@ -235,23 +235,168 @@ export function tiles(host, items, { onPick, isActive, cls = 'wide' }) {
   return grid;
 }
 
-/** A dialog over the window: `sheet` in the middle; Esc or a press beside it closes it, Tab stays inside, and the
- *  keyboard goes to `first` and back to where it was. */
-export function dialog(sheet, first) {
-  sheet.setAttribute('aria-modal', 'true');
-  const veil = el('div', { class: 'wn-veil', hidden: true }, [sheet]);
-  document.body.append(veil);
-  let was = null;
-  const open = () => { if (!veil.hidden) return; was = document.activeElement; veil.hidden = false; first.focus({ focusVisible: false }); };
-  const hide = () => { if (veil.hidden) return; veil.hidden = true; was?.focus?.({ focusVisible: false }); };
-  veil.addEventListener('pointerdown', (e) => { if (e.target === veil) hide(); });
+/* ------------------------------------------------------------ dialogs
+   Every dialog in Huss is one frame: a veil over the window, a sheet in the middle with a header (title and a
+   close cross), a body that scrolls on its own when tall, and a footer with Cancel and one main action at the
+   right. Esc closes the top one, Tab stays inside it, the keyboard comes back to where it was. The classes are
+   video.js openSheet's (.vveil / .vsheet / .vhead / .vbody / .vfoot), so both draw the same. */
+
+const FOCUSABLE = 'button:not(:disabled), input:not(:disabled):not([type=hidden]), select:not(:disabled):not(.native-select), textarea:not(:disabled), a[href], [tabindex]:not([tabindex="-1"])';
+const CLOSE_MS = 120;
+const reduced = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+/** The dialog on top, if any (ours or video.js's). */
+function topModal() {
+  const all = [...document.querySelectorAll('[aria-modal="true"]')].filter((m) => m.offsetParent || m.getClientRects().length);
+  return all.at(-1) || null;
+}
+
+// Tab never leaves the top dialog, whoever opened it (once, for the whole page)
+let trapped = false;
+function trapTab() {
+  if (trapped) return;
+  trapped = true;
   document.addEventListener('keydown', (e) => {
-    if (veil.hidden) return;
-    if (e.key === 'Escape') { e.stopPropagation(); hide(); return; }
-    if (e.key !== 'Tab') return;
-    const all = [...sheet.querySelectorAll('button:not(:disabled), input:not(:disabled)')].filter((b) => b.offsetParent);
-    const i = all.indexOf(document.activeElement), to = e.shiftKey ? (i <= 0 ? all.length - 1 : -1) : (i < 0 || i === all.length - 1 ? 0 : -1);
-    if (to >= 0) { e.preventDefault(); all[to]?.focus(); }
+    if (e.key !== 'Tab' || document.querySelector('.pop')) return;
+    const m = topModal();
+    if (!m) return;
+    const all = [...m.querySelectorAll(FOCUSABLE)].filter((b) => b.offsetParent && !b.closest('[inert]'));
+    if (!all.length) { e.preventDefault(); return; }
+    const i = all.indexOf(document.activeElement);
+    const to = e.shiftKey ? (i <= 0 ? all.length - 1 : -1) : (i < 0 || i === all.length - 1 ? 0 : -1);
+    if (to >= 0 || !m.contains(document.activeElement)) { e.preventDefault(); all[Math.max(0, to)]?.focus(); }
+  }, true);
+}
+
+/** Lets a veil fade out before it goes; `done` runs once it is gone. */
+function fadeOut(veil, done) {
+  if (reduced() || veil.hidden) { done(); return; }
+  veil.classList.add('closing');
+  setTimeout(() => { veil.classList.remove('closing'); done(); }, CLOSE_MS);
+}
+
+/**
+ * A dialog in the app's one frame. Returns { veil, sheet, head, body, foot, close, show, setTitle }.
+ *   size     'small' (420), 'medium' (560, the default) or 'wide' (880)
+ *   text     a grey line under the title
+ *   dismiss  false: a press beside the sheet does not close it (for anything with work in it); Esc still does
+ *   cancel   false: Esc and the cross do nothing (while something runs that cannot stop)
+ *   onClose  runs once it closed, however that happened
+ *   onEnter  Enter anywhere in it (except on a button, a list or a text area) runs this, like pressing the main action
+ * Buttons: put them in `foot`; ui.footer(d, ...) lays out Cancel and the main action for you.
+ */
+export function sheet(title, { text, size = 'medium', cls = '', dismiss = true, onClose, onEnter } = {}) {
+  trapTab();
+  const was = document.activeElement;
+  const titleEl = el('h2', { text: title });
+  const cross = el('button', { type: 'button', class: 'icon vclose', 'aria-label': 'Close', title: 'Close (Esc)' }, [icon('x', 16)]);
+  const head = el('div', { class: 'vhead' }, [titleEl, cross]);
+  const body = el('div', { class: 'vbody' }), foot = el('div', { class: 'vfoot' });
+  const s = el('div', { class: `vsheet ${size} ${cls}`.trim(), role: 'dialog', 'aria-modal': 'true', 'aria-label': title, tabindex: '-1' },
+    [head, text ? el('p', { class: 'vtext', text }) : null, body, foot]);
+  const veil = el('div', { class: 'vveil' }, [s]);
+  let closed = false, locked = false;
+  const onKey = (e) => {
+    if (topModal() !== s) return;
+    if (document.querySelector('.pop')) return; // an open list or colour picker takes its own keys
+    e.stopPropagation(); // no app shortcuts behind a dialog
+    if (e.key === 'Escape') { e.preventDefault(); if (!locked) close(); return; }
+    if (e.key === 'Enter' && onEnter && !e.shiftKey && !e.ctrlKey) {
+      const t = e.target;
+      if (t.closest?.('button, .select-trigger, textarea, a')) return;
+      e.preventDefault();
+      onEnter();
+    }
+  };
+  function close() {
+    if (closed) return;
+    closed = true;
+    document.removeEventListener('keydown', onKey);
+    fadeOut(veil, () => {
+      veil.remove();
+      if (!topModal()) document.getElementById('main')?.removeAttribute('inert');
+      if (was?.isConnected) was.focus?.({ preventScroll: true, focusVisible: false });
+      onClose?.();
+    });
+  }
+  cross.addEventListener('click', close);
+  if (dismiss) {
+    // only a press that starts and ends on the veil (a drag out of a field must not close it)
+    let downOnVeil = false;
+    veil.addEventListener('pointerdown', (e) => { downOnVeil = e.target === veil; });
+    veil.addEventListener('click', (e) => { if (downOnVeil && e.target === veil && !locked) close(); downOnVeil = false; });
+  }
+  const show = () => {
+    document.body.append(veil);
+    document.getElementById('main')?.setAttribute('inert', '');
+    document.addEventListener('keydown', onKey); // bubbling: the fields inside get their keys first
+    // the main action takes the keyboard, unless it destroys something: then Cancel does
+    const main = foot.querySelector('button.primary:not(:disabled)');
+    const first = s.querySelector('[autofocus]') || (main?.classList.contains('danger') ? main.previousElementSibling : main);
+    (first || s).focus({ preventScroll: true, focusVisible: false });
+  };
+  return {
+    veil, sheet: s, head, body, foot, close, show,
+    setTitle: (t) => { titleEl.textContent = t; s.setAttribute('aria-label', t); },
+    /** While on, nothing closes it (Esc, the cross, a press beside it): for work that cannot stop. */
+    lock: (on) => { locked = !!on; cross.disabled = locked; },
+  };
+}
+
+/** The footer most dialogs want: an optional note at the left, then Cancel and the main action at the right.
+ *  Returns { ok, cancel } (the buttons). */
+export function footer(d, { ok = 'OK', cancel = 'Cancel', danger = false, icon: okIcon, onOk, note } = {}) {
+  const cancelBtn = cancel ? el('button', { type: 'button', text: cancel, onclick: () => d.close() }) : null;
+  const okBtn = el('button', { type: 'button', class: danger ? 'primary danger' : 'primary', 'data-icon': okIcon || null, text: ok, onclick: () => onOk?.() });
+  d.foot.append(...[note ? el('span', { class: 'vfoot-note', text: note }) : null, el('span', { class: 'grow' }), cancelBtn, okBtn].filter(Boolean));
+  return { ok: okBtn, cancel: cancelBtn };
+}
+
+/** Asks a yes or no question in the app's dialog; resolves true for the main action. Enter confirms, Esc cancels. */
+export function confirm({ title, text, ok = 'OK', cancel = 'Cancel', danger = false, icon: okIcon, detail } = {}) {
+  return new Promise((resolve) => {
+    let answer = false;
+    const d = sheet(title, { size: 'small', text, onClose: () => resolve(answer), onEnter: () => { answer = true; d.close(); } });
+    if (detail) d.body.append(detail instanceof Node ? detail : el('div', { class: 'vnote' }, [icon('info', 16), el('span', { text: detail })]));
+    else d.body.classList.add('empty');
+    footer(d, { ok, cancel, danger, icon: okIcon, onOk: () => { answer = true; d.close(); } });
+    d.show();
+  });
+}
+
+/** A dialog over the window (the older API, What's new): `sheetEl` in the middle, kept in the page between opens;
+ *  Esc or a press beside it closes it, Tab stays inside, and the keyboard goes to `first` and back. */
+export function dialog(sheetEl, first) {
+  trapTab();
+  sheetEl.setAttribute('aria-modal', 'true');
+  const veil = el('div', { class: 'wn-veil vveil', hidden: true }, [sheetEl]);
+  document.body.append(veil);
+  let was = null, going = false;
+  const open = () => {
+    if (!veil.hidden && !going) return;
+    going = false;
+    was = document.activeElement; veil.hidden = false;
+    document.getElementById('main')?.setAttribute('inert', '');
+    first.focus({ focusVisible: false });
+  };
+  const hide = () => {
+    if (veil.hidden || going) return;
+    going = true;
+    fadeOut(veil, () => {
+      if (!going) return;
+      going = false;
+      veil.hidden = true;
+      if (!topModal()) document.getElementById('main')?.removeAttribute('inert');
+      was?.focus?.({ focusVisible: false });
+    });
+  };
+  let downOnVeil = false;
+  veil.addEventListener('pointerdown', (e) => { downOnVeil = e.target === veil; });
+  veil.addEventListener('click', (e) => { if (downOnVeil && e.target === veil) hide(); downOnVeil = false; });
+  document.addEventListener('keydown', (e) => {
+    if (veil.hidden || going || topModal() !== sheetEl) return;
+    if (document.querySelector('.pop')) return;
+    if (e.key === 'Escape') { e.stopPropagation(); hide(); }
   }, true);
   return { veil, open, hide };
 }
@@ -322,7 +467,7 @@ export function toast(text, kind = '', action = null, ms = 5000) {
       try { await action.run(); } catch (e) { toast(String(e?.message || e), 'error'); }
     } }));
   }
-  if (kind !== 'update') t.append(el('button', { type: 'button', class: 'toast-btn', text: 'Dismiss', onclick: () => dropToast(t) }));
+  if (kind !== 'update') t.append(el('button', { type: 'button', class: 'toast-x', 'aria-label': 'Dismiss', onclick: () => dropToast(t) }, [icon('x', 16)]));
   // timers wait while the stack is open
   let left = ms ? (kind === 'error' ? ms * 2 : ms) : 0, started = 0;
   t.pause = () => { if (!left || t.leaving) return; clearTimeout(t.timer); left = Math.max(800, left - (Date.now() - started)); };
