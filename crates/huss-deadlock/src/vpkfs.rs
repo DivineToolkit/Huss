@@ -196,6 +196,11 @@ fn game_folders(citadel: &Path) -> Vec<PathBuf> {
 
 impl Game {
     /// The installed game's packages, opened once per process.
+    /// Whether the game's own packages hold a file.
+    pub fn contains(&self, file: &str) -> bool {
+        self.packages.iter().any(|p| p.contains(file))
+    }
+
     /// A file from the game's own packages (not a skin's), or None.
     pub fn read(&self, file: &str) -> Option<Vec<u8>> {
         self.packages.iter().find_map(|p| p.read(file).ok().flatten())

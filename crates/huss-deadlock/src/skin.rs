@@ -119,6 +119,34 @@ fn s(p: &Path) -> String {
     p.to_string_lossy().into_owned()
 }
 
+/// The heroes whose folder a recolour writes into (`models/heroes…/<folder>/…`), each with its model in the game.
+fn recolour_heroes(files: &[String], game: &Path) -> Vec<(String, String)> {
+    let re = Regex::new(r"(?i)^models/(heroes(?:_[a-z]+)?)/([^/]+)/").unwrap();
+    let mut folders: Vec<(String, String)> = Vec::new();
+    for p in files {
+        if let Some(m) = re.captures(p) {
+            let f = (m[1].to_lowercase(), m[2].to_lowercase());
+            if !folders.contains(&f) {
+                folders.push(f);
+            }
+        }
+    }
+    let Ok(g) = crate::vpkfs::Game::get(game) else { return Vec::new() };
+    let mut out: Vec<(String, String)> = Vec::new();
+    for (kind, folder) in folders {
+        // hornet_v3 holds hornet.vmdl_c
+        let name = folder.split('_').next().unwrap_or(&folder).to_string();
+        for n in [folder.clone(), name] {
+            let vmdl = format!("models/{kind}/{folder}/{n}.vmdl_c");
+            if g.contains(&vmdl) && !out.iter().any(|(h, _)| *h == n) {
+                out.push((n, vmdl));
+                break;
+            }
+        }
+    }
+    out
+}
+
 /// Prepares a skin: each hero's .glb (and its PNG textures) written into the cache. `on_step` gets progress lines.
 pub fn prepare(file: &Path, on_step: &dyn Fn(&str)) -> Result<Prepared, String> {
     let game = game::find_game().ok_or("Deadlock was not found. It has to be installed (through Steam) for its skeletons and animations.")?;
@@ -147,13 +175,19 @@ pub fn prepare(file: &Path, on_step: &dyn Fn(&str)) -> Result<Prepared, String> 
     // (Vindicta is models/heroes_staging/hornet_v3/hornet.vmdl_c)
     let re = Regex::new(r"(?i)^models/heroes(?:_[a-z]+)?/([^/]+)/([^/]+)\.vmdl_c$").unwrap();
     let mut found: Vec<(String, String)> = Vec::new();
-    for p in vpk::list(&vpk).map_err(|e| e.to_string())? {
-        if let Some(m) = re.captures(&p) {
+    let files = vpk::list(&vpk).map_err(|e| e.to_string())?;
+    for p in &files {
+        if let Some(m) = re.captures(p) {
             let (d, n) = (m[1].to_lowercase(), m[2].to_lowercase());
             if (d == n || d.starts_with(&format!("{n}_"))) && !found.iter().any(|(h, _)| *h == n) {
                 found.push((n, p.clone()));
             }
         }
+    }
+    if found.is_empty() {
+        // a recolour: only the hero's materials and textures (and effects) are in the .vpk, so the game's own
+        // model is shown with them (the loader reads the skin's files first, then the game's)
+        found = recolour_heroes(&files, game);
     }
     if found.is_empty() {
         return Err("That .vpk does not replace a hero model (models/heroes…/<hero>/<hero>.vmdl_c).".into());
