@@ -136,16 +136,16 @@ pub async fn write_png(request: tauri::ipc::Request<'_>, session: tauri::State<'
     write_unique_png(ex.as_deref(), &dir, &name, &procs::body_bytes(&request)).map(|p| p.to_string_lossy().into_owned())
 }
 
-/// Save dialog for a video; only the place is chosen (the encoder writes it). ext "mov" or anything else = mp4.
+/// Save dialog for a video; only the place is chosen (the encoder writes it). ext "mov", "gif" or anything else = mp4.
 #[tauri::command]
 pub async fn pick_save(name: Option<String>, ext: Option<String>, app: AppHandle, session: tauri::State<'_, Session>) -> Result<Option<String>, String> {
-    let ext = if ext.as_deref() == Some("mov") { "mov" } else { "mp4" };
+    let ext = match ext.as_deref() { Some("mov") => "mov", Some("gif") => "gif", _ => "mp4" };
     let name = name.filter(|n| !n.is_empty()).unwrap_or_else(|| format!("video.{ext}"));
     let dir = session.last_save_dir.lock().unwrap().clone().unwrap_or_else(|| videos(&app));
     let d = dialog(&app, "Save video")
         .set_directory(&dir)
         .set_file_name(basename(&name))
-        .add_filter(if ext == "mov" { "QuickTime video" } else { "MP4 video" }, &[ext]);
+        .add_filter(match ext { "mov" => "QuickTime video", "gif" => "GIF animation", _ => "MP4 video" }, &[ext]);
     let Some(file) = blocking(move || d.blocking_save_file()).await?.and_then(|p| p.into_path().ok()) else {
         return Ok(None);
     };

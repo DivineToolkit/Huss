@@ -18,6 +18,7 @@ import { initWidgets } from './app/widgets.js';
 import { buildPanel, buildModeSwitch, showTool, setMode, TOOLS } from './app/panels.js';
 import { openSkin, loadRecent, pickSkin } from './app/skin.js';
 import './app/exporter.js';
+import './app/turntable.js';
 import { setupWhatsNew } from './app/whatsnew.js';
 
 const S = ctx.state;

@@ -193,6 +193,9 @@ export async function setMode(mode) {
     ctx.video?.enter?.();
   }
   if (mode === 'thumbnail') {
+    // the map picker for the thumbnail's background needs the maps, which live in Video's Map panel
+    const sc = await addon('./scene.js');
+    if (sc?.mountScenePanel && !L.scene.dataset.mounted) { L.scene.dataset.mounted = '1'; sc.mountScenePanel(L.scene, R.scene, ctx); }
     // W4: ui/thumb/index.js exports openThumbnailEditor(host, ctx, { left, right }) → { leave(), exportPng() }
     const m = await addon('./thumb/index.js');
     if (m?.openThumbnailEditor) ctx.thumb = await m.openThumbnailEditor($('thumb-host'), ctx, { left: L.thumb, right: R.thumb, bar: $('export-bar-thumb') });
@@ -453,8 +456,9 @@ export function buildPanel() {
     { label: 'Export picture', primary: true, icon: 'image-down', onClick: () => ctx.exportPicture(), ref: (b) => { b.id = 'btn-export'; }, title: 'Renders the picture as a PNG (Ctrl E)' },
   ]);
   ui.buttons(bar, [
-    { label: 'Export all poses…', onClick: () => ctx.exportBatch(), ref: (b) => { b.id = 'btn-batch'; }, title: 'Export all poses\nRenders every pose shown in the list, at its best frame, into a folder you pick' },
-    { label: 'Make thumbnail', onClick: () => setMode('thumbnail'), title: 'Put this pose and camera into the thumbnail template' },
+    { label: 'All poses…', onClick: () => ctx.exportBatch(), ref: (b) => { b.id = 'btn-batch'; }, title: 'Export all poses\nRenders every pose shown in the list, at its best frame, into a folder you pick' },
+    { label: 'Turntable…', onClick: () => ctx.openTurntable(), ref: (b) => { b.id = 'btn-turntable'; }, title: 'Turntable\nA looping video of the camera going once around the character (MP4, MOV or GIF)' },
+    { label: 'Thumbnail', onClick: () => setMode('thumbnail'), title: 'Make thumbnail\nPut this pose and camera into the thumbnail template' },
   ]);
   // one export at a time: the buttons wait, the progress is on the picture
   ctx.on('exporting', (on) => { for (const b of bar.querySelectorAll('button, input, select')) b.disabled = on; });

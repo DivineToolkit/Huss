@@ -22,8 +22,11 @@ pub const SEG: u64 = 120;
 const IDLE_MS: u64 = 120_000;
 
 pub struct Format {
+    /// extension of the pieces written while rendering
     pub ext: &'static str,
     pub args: &'static [&'static str],
+    /// extension of the finished file (the pieces' own unless they are converted at the end, as for a GIF)
+    pub out: &'static str,
 }
 
 pub fn format(name: &str) -> Option<Format> {
@@ -31,21 +34,25 @@ pub fn format(name: &str) -> Option<Format> {
         // H.264, visually lossless, plays everywhere
         "mp4" => Format {
             ext: ".mp4",
+            out: ".mp4",
             args: &[
                 "-vf", "premultiply=inplace=1,vflip,scale=out_color_matrix=bt709:out_range=tv,format=yuv420p", "-c:v", "libx264", "-preset", "slow", "-crf", "14",
                 "-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709", "-movflags", "+faststart",
             ],
         },
         // ProRes 4444 keeps the transparency for editing apps
-        "mov" => Format { ext: ".mov", args: &["-vf", "vflip", "-c:v", "prores_ks", "-profile:v", "4444", "-pix_fmt", "yuva444p10le", "-vendor", "apl0", "-qscale:v", "9"] },
+        "mov" => Format { ext: ".mov", out: ".mov", args: &["-vf", "vflip", "-c:v", "prores_ks", "-profile:v", "4444", "-pix_fmt", "yuva444p10le", "-vendor", "apl0", "-qscale:v", "9"] },
         // ProRes 422 for After Effects: every frame stands alone, so scrubbing and previews stay light
         "edit" => Format {
             ext: ".mov",
+            out: ".mov",
             args: &[
                 "-vf", "premultiply=inplace=1,vflip,scale=out_color_matrix=bt709:out_range=tv,format=yuv422p10le", "-c:v", "prores_ks", "-profile:v", "2", "-vendor", "apl0",
                 "-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709",
             ],
         },
+        // looping GIF: rendered as ProRes 4444 pieces (keeps the transparency), turned into a GIF at the end
+        "gif" => Format { ext: ".mov", out: ".gif", args: &["-vf", "vflip", "-c:v", "prores_ks", "-profile:v", "4444", "-pix_fmt", "yuva444p10le", "-vendor", "apl0", "-qscale:v", "6"] },
         _ => return None,
     })
 }
@@ -99,6 +106,7 @@ struct Job {
     dir: PathBuf,
     key: String,
     ext: &'static str,
+    gif: bool,
     ff: String,
     args: &'static [&'static str],
     width: u32,
@@ -337,6 +345,7 @@ impl Encoder {
             dir: dir.clone(),
             key: full,
             ext: f.ext,
+            gif: f.out == ".gif",
             ff,
             args: f.args,
             width: w,
@@ -416,7 +425,15 @@ impl Encoder {
         let lines: Vec<String> = (0..job.seg).map(|i| format!("file '{}'", job.seg_file(i).to_string_lossy().replace('\\', "/").replace('\'', "'\\''"))).collect();
         std::fs::write(&list, lines.join("\n")).map_err(|e| e.to_string())?;
         let mut cmd = Command::new(&job.ff);
-        cmd.args(["-hide_banner", "-loglevel", "error", "-y", "-f", "concat", "-safe", "0", "-i"]).arg(&list).args(["-c", "copy"]);
+        cmd.args(["-hide_banner", "-loglevel", "error", "-y", "-f", "concat", "-safe", "0", "-i"]).arg(&list);
+        if job.gif {
+            // one palette for the whole loop; see-through pixels stay see-through
+            let fps = job.fps.min(30.0);
+            let graph = format!("fps={fps},split[a][b];[a]palettegen=reserve_transparent=1:stats_mode=full[p];[b][p]paletteuse=dither=sierra2_4a:alpha_threshold=128");
+            cmd.args(["-filter_complex", &graph, "-loop", "0"]);
+        } else {
+            cmd.args(["-c", "copy"]);
+        }
         if job.ext == ".mp4" {
             cmd.args(["-movflags", "+faststart"]);
         }
@@ -482,7 +499,7 @@ pub async fn video_start(
     enc: tauri::State<'_, EncoderState>,
 ) -> Result<Started, String> {
     let fmt = format.unwrap_or_else(|| "mp4".into());
-    let ext = self::format(&fmt).ok_or("Unknown video format.")?.ext;
+    let ext = self::format(&fmt).ok_or("Unknown video format.")?.out;
     let enc = enc.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
         let (file, key) = match out.filter(|o| !o.is_empty()) {
@@ -512,7 +529,7 @@ pub fn export_stem(name: &str) -> String {
     let base = Path::new(name).file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
     let mut s = crate::export::dashes(&base);
     let low = s.to_lowercase();
-    if low.ends_with(".mp4") || low.ends_with(".mov") {
+    if low.ends_with(".mp4") || low.ends_with(".mov") || low.ends_with(".gif") {
         s.truncate(s.len() - 4);
     }
     if s.is_empty() {
@@ -585,7 +602,7 @@ mod tests {
         assert_eq!(enc.start(15.0, 16.0, 30.0, "mp4", &f, "").unwrap_err(), "Video size must be even and at most 8192 px.");
         assert_eq!(enc.start(17.0, 16.0, 30.0, "mp4", &f, "").unwrap_err(), "Video size must be even and at most 8192 px.");
         assert_eq!(enc.start(16.0, 16.0, 0.5, "mp4", &f, "").unwrap_err(), "Unsupported frame rate.");
-        assert!(enc.start(16.0, 16.0, 30.0, "gif", &f, "").unwrap_err().starts_with("Unknown video format"));
+        assert!(enc.start(16.0, 16.0, 30.0, "webm", &f, "").unwrap_err().starts_with("Unknown video format"));
         let s = enc.start(16.0, 16.0, 30.0, "mp4", &f, "").unwrap();
         assert_eq!(enc.add_frame(&s.id, &[0; 10]).unwrap_err(), "A frame of the wrong size was sent.");
         assert_eq!(enc.end(&s.id, false).unwrap_err(), "No frames were rendered.");

@@ -53,6 +53,8 @@ export function mountScenePanel(left, right, ctx) {
   const sceneGame = (sc) => sc.game || 'league';
   const gameNow = () => (S.game === 'deadlock' ? 'deadlock' : 'league');
   const isMap = (id) => id && id !== 'none' && !id.startsWith('studio/');
+  // the map is up in Video, and while the thumbnail's map picker borrows it
+  const live = () => S.mode === 'video' || st.borrowed;
 
   // progress of map loading
   // (after the textures reach 100% the map is still being built: say so instead of sitting on "100%")
@@ -112,7 +114,7 @@ export function mountScenePanel(left, right, ctx) {
     const e = ctx.engine;
     if (!e) return;
     const id = v.background || 'none';
-    if (S.mode === 'video' && id !== 'none' && st.loaded !== id) {
+    if (live() && id !== 'none' && st.loaded !== id) {
       st.loading = true;
       ctx.busy('Reading the map');
       try {
@@ -137,7 +139,7 @@ export function mountScenePanel(left, right, ctx) {
       if ((v.background || 'none') !== id) { again = true; return; } // another one was picked while this one loaded
     }
     // the mode now, not when the load began: Video may have been left meanwhile
-    await e.setBackground(JSON.stringify({ ...v, on: S.mode === 'video' && id !== 'none' && st.loaded === id }));
+    await e.setBackground(JSON.stringify({ ...v, on: live() && id !== 'none' && st.loaded === id }));
     drawMinimap();
     ui.refreshAll();
   }
@@ -367,11 +369,19 @@ export function mountScenePanel(left, right, ctx) {
     if (was !== 'video') await ctx.engine.setBackground(JSON.stringify({ ...v, on: false }));
     return pic;
   };
-  ctx.scene = { SCENES, applyScene, showBackground, gameSpot, get loading() { return st.loading; } };
+  ctx.scene = {
+    SCENES, applyScene, showBackground, gameSpot, currentScene, fillBackgrounds,
+    get loading() { return st.loading; }, get loaded() { return st.loaded; }, get maps() { return st.maps; },
+    /** The thumbnail's map picker: the map loads and shows outside Video while `on`. */
+    borrow(on) { st.borrowed = !!on; return showBackground(); },
+    isMap, changed,
+  };
+  let found = null;
 
   fillBackgrounds(); // first, so a map of the other game is never loaded
   // mounted on the way into Video: its scene's colour comes up now (the mode event went by before this)
   if (gradeFor(currentScene())) ctx.changed();
-  findGame();
+  found = findGame();
+  ctx.scene.ready = found;
   apply();
 }

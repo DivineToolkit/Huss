@@ -102,3 +102,6 @@
 .ht-toasts { position: absolute; left: 50%; bottom: 16px; z-index: 30; display: flex; flex-direction: column; align-items: center; gap: 6px; transform: translateX(-50%); pointer-events: none; }
 .ht-toast { display: flex; align-items: center; gap: 10px; max-width: 560px; padding: 8px 8px 8px 14px; border-radius: 10px; background: var(--bg-2, #1b1b1e); color: var(--text, #fcfcfc); font-size: 13px; pointer-events: auto; }
 .ht-toast.error { color: #ffd6d6; }
+
+/* the style switch (Template / Showcase) under the Layers title */
+.thumb-style { margin: 0 0 20px; }

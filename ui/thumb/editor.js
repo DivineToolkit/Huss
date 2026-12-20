@@ -17,7 +17,7 @@
 // invoke    window.__TAURI__.core.invoke (the default).
 // Optional: championKey (League internal name for the icon, default from champion), accent ("#rrggbb" the first
 // time, e.g. from Send to After Effects), samples (character render samples, default the engine's export samples),
-// toast(message, kind, action) to use the app's toasts, renderMapScene(w, h) -> {width, height, pixels} for the
+// toast(message, kind, action) to use the app's toasts, pickMap(w, h) -> Promise<{width, height, pixels} | null> for the
 // background button, onChange({edits, accent}), onHistory() (what can be undone changed: see canUndo), panes: { left, right } (the app's side panels: the layer list goes
 // into left, the settings into right, the picture into host; Ctrl Z is then left to the app, which calls undo(dir)).
 //
@@ -886,7 +886,7 @@ export async function openThumbnailEditor(host, opts = {}) {
     const g = group(props, title);
     ui.buttons(g, [
       { label: 'Use a picture…', onClick: () => pickBackground(), title: 'Use a picture\nA screenshot or any picture. It fills the frame' },
-      opts.renderMapScene ? { label: 'Render a map', onClick: () => renderScene(), title: 'Render a map\nThe scene set up in Video mode, without the character' } : null,
+      opts.pickMap ? { label: 'Use a map…', onClick: () => renderScene(), title: 'Use a map\nOne of the scenes, or any spot on the map you walk to' } : null,
     ].filter(Boolean));
     if (T.hasBg) ui.buttons(g, [{ label: "Back to the template's", onClick: () => setBackground(null) }]);
   }
@@ -916,10 +916,8 @@ export async function openThumbnailEditor(host, opts = {}) {
     input.click();
   }
   async function renderScene() {
-    busy('Rendering the map scene');
-    try { const img = await opts.renderMapScene(FRAME_W, FRAME_H); if (img) await setBackground(img); }
+    try { const img = await opts.pickMap(FRAME_W, FRAME_H); if (img) await setBackground(img); }
     catch (err) { toast(err?.message || String(err), 'error'); }
-    finally { busy(null); }
   }
   async function ensureIcon() {
     if (T.iconDone || game !== 'league') return;

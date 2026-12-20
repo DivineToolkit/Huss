@@ -720,7 +720,7 @@ export function mountVideo(ctx, { motion, shotLeft, shotRight, exportBar }) {
 
 let dialog = null;
 /** { sheet, body, foot, close }. Esc, the cross and a click outside close it; the window behind it rests meanwhile. */
-function openSheet(ctx, title, { text, cls = '', onClose } = {}) {
+export function openSheet(ctx, title, { text, cls = '', onClose } = {}) {
   const ui = ctx.ui, main = document.getElementById('main'), was = document.activeElement;
   dialog?.close();
   const body = ui.el('div', { class: 'vbody' }), foot = ui.el('div', { class: 'vfoot' });
@@ -751,7 +751,7 @@ function openSheet(ctx, title, { text, cls = '', onClose } = {}) {
 }
 
 /** A hint bar; level 'stop' reads as an error. */
-const hint = (ui, text, level = 'info') => ui.el('div', { class: 'vnote ' + level }, [icon('info', 16), ui.el('span', { text })]);
+export const hint = (ui, text, level = 'info') => ui.el('div', { class: 'vnote ' + level }, [icon('info', 16), ui.el('span', { text })]);
 
 /** Asks for the After Effects templates folder (Video needs it); `then` runs once it is known. */
 export function openTemplatesDialog(ctx, then) {
