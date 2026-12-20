@@ -1944,7 +1944,7 @@ checksum = "6dbf3de79e51f3d586ab4cb9d5c3e2c14aa28ed23d180cf89b4df0454a69cc87"
 
 [[package]]
 name = "huss"
-version = "2.0.2"
+version = "2.0.3"
 dependencies = [
  "huss-core",
  "huss-deadlock",
@@ -1970,7 +1970,7 @@ dependencies = [
 
 [[package]]
 name = "huss-core"
-version = "2.0.2"
+version = "2.0.3"
 dependencies = [
  "bytemuck",
  "glam",
@@ -1980,7 +1980,7 @@ dependencies = [
 
 [[package]]
 name = "huss-deadlock"
-version = "2.0.2"
+version = "2.0.3"
 dependencies = [
  "exr",
  "flate2",
@@ -2003,7 +2003,7 @@ dependencies = [
 
 [[package]]
 name = "huss-engine"
-version = "2.0.2"
+version = "2.0.3"
 dependencies = [
  "bytemuck",
  "console_error_panic_hook",
@@ -2023,7 +2023,7 @@ dependencies = [
 
 [[package]]
 name = "huss-league"
-version = "2.0.2"
+version = "2.0.3"
 dependencies = [
  "flate2",
  "glam",
@@ -2034,7 +2034,7 @@ dependencies = [
 
 [[package]]
 name = "huss-thumb"
-version = "2.0.2"
+version = "2.0.3"
 dependencies = [
  "flate2",
  "png",

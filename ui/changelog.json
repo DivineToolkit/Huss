@@ -1,5 +1,12 @@
 [
   {
+    "version": "2.0.3",
+    "date": "2026-12-20",
+    "items": [
+      "Deadlock recolour skins open now. These only change a hero's colours and textures, and Huss shows them on the game's own model."
+    ]
+  },
+  {
     "version": "2.0.2",
     "date": "2026-12-19",
     "items": [
