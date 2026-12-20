@@ -33,7 +33,7 @@
     "targets": ["nsis"],
     "publisher": "oldeeey",
     "copyright": "Copyright © 2026 oldeeey",
-    "homepage": "https://github.com/oldeeey/Huss",
+    "homepage": "https://github.com/DivineToolkit/Huss",
     "shortDescription": "Huss",
     "longDescription": "Pose and render League of Legends and Deadlock custom skins into pictures, videos and thumbnails.",
     "icon": ["icons/32x32.png", "icons/128x128.png", "icons/icon.ico"],
@@ -55,7 +55,7 @@
   "plugins": {
     "updater": {
       "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEQyOEMxRUFBQjUyQ0U5QzMKUldURDZTeTFxaDZNMG5jRXVNcHM0NjdhcUlUanVXRlpISDlucUJyK2VXSFc4OFlkb2E3VTk1UWQK",
-      "endpoints": ["https://github.com/oldeeey/Huss/releases/latest/download/latest.json"],
+      "endpoints": ["https://github.com/DivineToolkit/Huss/releases/latest/download/latest.json"],
       "requireSignedVersion": true,
       "windows": {
         "installMode": "passive"

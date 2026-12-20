@@ -28,7 +28,7 @@ const crypto = require('crypto');
 const { execSync } = require('child_process');
 
 const root = path.join(__dirname, '..');
-const OWNER = 'oldeeey', REPO = 'Huss';
+const OWNER = 'DivineToolkit', REPO = 'Huss';
 const conf = JSON.parse(fs.readFileSync(path.join(root, 'src-tauri', 'tauri.conf.json'), 'utf8'));
 const dry = process.argv.includes('--dry');
 const publish = process.argv.includes('--publish');

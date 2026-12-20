@@ -1,4 +1,4 @@
-//! Updates from GitHub Releases (oldeeey/Huss, signed latest.json).
+//! Updates from GitHub Releases (DivineToolkit/Huss, signed latest.json).
 //!
 //! The installed app looks for a newer release 5 s after it starts and every 4 hours, and downloads it quietly. The
 //! page shows "Restart to update" (update_install); if it is never clicked, the update is put in when the app

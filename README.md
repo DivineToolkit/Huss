@@ -4,7 +4,7 @@ Make pics, videos and YouTube thumbnails of your League and Deadlock skins.
 
 ## Download
 
-Get **Huss-Setup.exe** from [Releases](https://github.com/oldeeey/Huss/releases/latest) and open it.
+Get **Huss-Setup.exe** from [Releases](https://github.com/DivineToolkit/Huss/releases/latest) and open it.
 
 If Windows blocks it, click **More info** then **Run anyway**.
 
