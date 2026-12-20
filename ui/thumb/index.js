@@ -1,12 +1,56 @@
 // The app's mount point for the thumbnail editor (ui/app/panels.js loads this in Thumbnail mode):
 //   openThumbnailEditor(host, ctx, { left, right, bar }) -> { leave(), exportPng(), saveToFootages(), undo(dir), redo(), canUndo(dir), rerender(), editor }
 // host: where the 3D view was; left / right: the app's Layers panes. ctx: ui/app/core.js.
-// Two styles, picked at the top of the Layers pane: Template (editor.js, the PSD template drawn in Rust, usable on
-// its own, see test.html) and Showcase (showcase.js, drawn here, for any game).
+// The styles are picked from cards at the top of the Layers pane (STYLES below: add a style there). Template
+// (editor.js, the PSD template drawn in Rust, usable on its own, see test.html) and Showcase (showcase.js, drawn
+// here, for any game). Each card shows the style as you last left it (kept as a small picture), else a sketch.
 import { openThumbnailEditor as open } from './editor.js';
 import { openShowcase } from './showcase.js';
 import { skinTitle } from '../app/core.js';
 import * as ui from '../app/ui.js';
+
+/* ---------- the styles ---------- */
+// sketch(g, w, h): what the card shows before the style was ever opened
+const STYLES = [
+  { id: 'template', label: 'Template', title: 'Template\nYour thumbnail template, with its own layers, text and colours', sketch: sketchTemplate },
+  { id: 'showcase', label: 'Showcase', title: 'Showcase\nTwo shots of the character, a big word and a glowing title. Works for any game', sketch: sketchShowcase },
+];
+const PV_W = 256, PV_H = 144;
+
+function sketchTemplate(g, w, h) {
+  g.fillStyle = '#17171a'; g.fillRect(0, 0, w, h);
+  const gr = g.createRadialGradient(w * 0.7, h * 0.55, 0, w * 0.7, h * 0.55, w * 0.5);
+  gr.addColorStop(0, '#3a3a40'); gr.addColorStop(1, 'rgba(58,58,64,0)');
+  g.fillStyle = gr; g.fillRect(0, 0, w, h);
+  g.fillStyle = '#4a4a52';
+  g.beginPath(); g.ellipse(w * 0.7, h * 0.42, w * 0.07, w * 0.07, 0, 0, Math.PI * 2); g.fill();
+  g.beginPath(); g.ellipse(w * 0.7, h * 0.95, w * 0.16, h * 0.32, 0, 0, Math.PI * 2); g.fill();
+  g.fillStyle = '#fcfcfc'; g.fillRect(w * 0.08, h * 0.3, w * 0.36, h * 0.12);
+  g.fillStyle = '#9f9fa9'; g.fillRect(w * 0.08, h * 0.5, w * 0.24, h * 0.07);
+  g.fillStyle = '#71717a'; g.fillRect(w * 0.08, h * 0.63, w * 0.16, h * 0.06);
+}
+function sketchShowcase(g, w, h) {
+  g.fillStyle = '#0c0605'; g.fillRect(0, 0, w, h);
+  g.save(); g.beginPath(); g.rect(0, 0, w, h); g.clip();
+  g.fillStyle = '#3a1710';
+  g.font = `${Math.round(h * 0.78)}px Impact, "Arial Black", sans-serif`;
+  g.textBaseline = 'top'; g.rotate(-0.12); g.fillText('WORD', -w * 0.06, h * 0.02);
+  g.restore();
+  const gr = g.createRadialGradient(w * 0.9, h * 0.3, 0, w * 0.9, h * 0.3, w * 0.4);
+  gr.addColorStop(0, 'rgba(255,90,42,.45)'); gr.addColorStop(1, 'rgba(255,90,42,0)');
+  g.fillStyle = gr; g.fillRect(0, 0, w, h);
+  g.fillStyle = '#55545c';
+  g.beginPath(); g.ellipse(w * 0.27, h * 0.48, w * 0.12, w * 0.12, 0, 0, Math.PI * 2); g.fill();
+  g.beginPath(); g.ellipse(w * 0.27, h * 1.1, w * 0.24, h * 0.42, 0, 0, Math.PI * 2); g.fill();
+  g.fillStyle = '#fcfcfc';
+  g.font = `italic ${Math.round(h * 0.2)}px "Segoe Script", "Brush Script MT", cursive`;
+  g.textAlign = 'right'; g.textBaseline = 'alphabetic'; g.fillText('Title', w * 0.94, h * 0.56);
+  g.fillStyle = '#c9a6a2'; g.fillRect(w * 0.66, h * 0.66, w * 0.28, h * 0.05);
+  g.fillStyle = '#fff'; g.fillRect(0, 0, w, h * 0.04); g.fillRect(0, h * 0.96, w, h * 0.04);
+}
+
+/* ---------- the cards ---------- */
+const snaps = new Map(); // style -> data URL, for the session (also kept in the settings)
 
 export async function openThumbnailEditor(host, ctx, panes = {}) {
   const S = ctx.state;
@@ -22,27 +66,65 @@ export async function openThumbnailEditor(host, ctx, panes = {}) {
 
   let style = 'template';
   try { style = (await ctx.invoke('settings_get', { key: 'thumb.style' })) || 'template'; } catch { /* default */ }
+  if (!STYLES.some((s) => s.id === style)) style = 'template';
   if (ctx.showcasePending) style = 'showcase';
+  for (const s of STYLES) {
+    if (snaps.has(s.id)) continue;
+    try { const u = await ctx.invoke('settings_get', { key: 'thumb.snap.' + s.id }); if (typeof u === 'string' && u.startsWith('data:image/')) snaps.set(s.id, u); } catch { /* none yet */ }
+  }
 
-  // the style switch, under the Layers title
-  const pick = ui.el('div', { class: 'thumb-style seg full' });
-  const refresh = new Set();
+  // the style cards, over the Layers title
+  const cards = new Map();
   const head = panes.left?.querySelector(':scope > h2');
-  if (head) head.after(pick); else panes.left?.prepend(pick);
+  const pick = ui.el('div', { class: 'ts-cards', role: 'radiogroup', 'aria-label': 'Style' });
+  const styleHead = ui.el('h2', { class: 'ts-head' }, [ui.el('span', { text: 'Style' })]);
+  for (const st of STYLES) {
+    const img = ui.el('img', { alt: '', draggable: 'false' });
+    const card = ui.el('button', { type: 'button', class: 'ts-card', role: 'radio', title: st.title, 'aria-label': st.label },
+      [ui.el('span', { class: 'ts-pv' }, [img]), ui.el('span', { class: 'ts-name', text: st.label })]);
+    card.addEventListener('click', () => { if (st.id !== style) { ctx.invoke('settings_set', { key: 'thumb.style', value: st.id }).catch(() => {}); start(st.id); } });
+    cards.set(st.id, { card, img, st });
+  }
+  pick.append(...[...cards.values()].map((c) => c.card));
+  if (head) head.before(styleHead, pick); else panes.left?.prepend(styleHead, pick);
+  function paintCards() {
+    for (const [id, { card, img, st }] of cards) {
+      card.classList.toggle('on', id === style);
+      card.setAttribute('aria-checked', String(id === style));
+      let src = snaps.get(id);
+      if (!src) {
+        const c = ui.el('canvas', { width: PV_W, height: PV_H });
+        st.sketch(c.getContext('2d'), PV_W, PV_H);
+        src = c.toDataURL();
+        card.classList.add('sketch');
+      } else card.classList.remove('sketch');
+      if (img.getAttribute('src') !== src) img.src = src;
+    }
+  }
+  /** The style as it looks now, into its card (and kept for next time). */
+  function snap(which, ed) {
+    const c = ed?.snapshot?.(PV_W, PV_H);
+    if (!c) return;
+    const url = c.toDataURL('image/jpeg', 0.82);
+    snaps.set(which, url);
+    ctx.invoke('settings_set', { key: 'thumb.snap.' + which, value: url }).catch(() => {});
+    paintCards();
+  }
 
-  let cur = null, closed = false;
+  let cur = null, closed = false, snapTimer = 0;
+  const onDrawn = (which) => () => { clearTimeout(snapTimer); snapTimer = setTimeout(() => { if (cur && style === which) snap(which, cur); }, 1200); };
   async function start(which) {
-    cur?.close();
+    if (cur) { clearTimeout(snapTimer); snap(style, cur); cur.close(); }
     style = which;
-    ui.collect(refresh, () => ui.seg(pick, [{ value: 'template', label: 'Template' }, { value: 'showcase', label: 'Showcase' }], { get: () => style, set: (v) => { if (v !== style) { ctx.invoke('settings_set', { key: 'thumb.style', value: v }).catch(() => {}); start(v); } } }));
-    refresh.forEach((f) => f());
-    if (which === 'showcase') cur = await openShowcase(host, ctx, panes, { champion, skin });
+    paintCards();
+    if (which === 'showcase') cur = await openShowcase(host, ctx, panes, { champion, skin, onDrawn: onDrawn(which) });
     else {
       const ed = await open(host, {
         engine: ctx.engine, invoke: ctx.invoke, game: S.game, root: S.root || '', champion, skin,
-        championKey: ae?.champId || undefined, accent: ae?.accent || null, samples,
+        championKey: ae?.champId || undefined, accent: ae?.accent || null, samples, ctx,
         toast: (text, kind, action) => ctx.toast(text, kind, action),
         pickMap: ctx.scene ? (w, h) => import('../app/mapbg.js').then((m) => m.pickMapBackground(ctx, w, h)) : null, panes, onHistory: () => ctx.syncUndo?.(),
+        onDrawn: onDrawn(which),
       });
       cur = Object.assign(ed, { savePngAs: ed.exportPng });
     }
@@ -50,12 +132,13 @@ export async function openThumbnailEditor(host, ctx, panes = {}) {
     ctx.syncUndo?.();
     return cur;
   }
+  paintCards();
   await start(style);
 
   return {
     get editor() { return cur; },
     get ready() { return cur?.ready; },
-    leave: () => { closed = true; cur?.close(); pick.remove(); refresh.clear(); },
+    leave: () => { closed = true; clearTimeout(snapTimer); if (cur) snap(style, cur); cur?.close(); pick.remove(); styleHead.remove(); },
     // the app's Export button / Ctrl E: into the skin's Footages folder (a save dialog without the template), as 1.2.7
     exportPng: () => cur?.saveToFootages(),
     saveToFootages: () => cur?.saveToFootages(),

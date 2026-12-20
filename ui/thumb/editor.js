@@ -26,6 +26,7 @@
 
 import { icon } from '../app/icons.js';
 import * as ui from '../app/ui.js';
+import { openPose3D, posing } from './pose3d.js';
 
 const FRAME_W = 1920, FRAME_H = 1080;
 const PLACED = (kind) => !['group', 'hue', 'levels', 'curves', 'balance', 'adjust-unsupported', 'dark'].includes(kind);
@@ -98,7 +99,7 @@ export async function openThumbnailEditor(host, opts = {}) {
     // the app's panels: the layer list and its Add button left, the settings right, export under them, the
     // picture where the 3D view was
     root_ = el('div', { class: 'hthumb ht-app', tabindex: '-1' }, [el('section', { class: 'ht-stage' }, [fit]), toasts]);
-    const lh = opts.panes.left.querySelector(':scope > h2');
+    const lh = opts.panes.left.querySelector(':scope > h2:not(.ts-head)');
     (lh || opts.panes.left).append(addBtn);
     opts.panes.left.append(list);
     parts.push(addBtn, list);
@@ -250,6 +251,7 @@ export async function openThumbnailEditor(host, opts = {}) {
           if (shared) pctx.putImageData(shared.image, 0, 0, x, y, w, h);
           else pctx.putImageData(new ImageData(new Uint8ClampedArray(ans, 4 + n, w * h * 4), w, h), x, y);
           paintView();
+          if (renderedFor.get(game) === root) opts.onDrawn?.();
         } else paintOverlay();
         fillList();
       } while (again);
@@ -298,6 +300,7 @@ export async function openThumbnailEditor(host, opts = {}) {
   }
   function scheduleStep() { if (hist.restoring) return; clearTimeout(stepTimer); if (!drag) stepTimer = setTimeout(step, 350); }
   function undo(dir) {
+    if (posing()) return;
     step();
     const i = hist.at + dir;
     if (i < 0 || i >= hist.list.length) return;
@@ -449,7 +452,7 @@ export async function openThumbnailEditor(host, opts = {}) {
 
   /* ---------- keyboard: undo, nudge, remove, let go ---------- */
   on(document, 'keydown', (e) => {
-    if (T.closed || !root_.isConnected) return;
+    if (T.closed || !root_.isConnected || posing()) return;
     const t = e.target;
     const typing = (t instanceof HTMLInputElement && !['range', 'checkbox', 'color', 'button'].includes(t.type)) || t instanceof HTMLTextAreaElement || t instanceof HTMLSelectElement;
     if (typing) return;
@@ -459,6 +462,14 @@ export async function openThumbnailEditor(host, opts = {}) {
     if (ctrl || e.altKey) return;
     if (e.key === 'Escape' && T.selected) { select(null); return; }
     if ((e.key === 'Delete' || e.key === 'Backspace') && extraDef(T.selected)) { e.preventDefault(); removeExtra(T.selected); return; }
+    if (e.code === 'KeyH' && T.selected && T.selected !== '__dark' && info(T.selected)) {
+      e.preventDefault();
+      const cur = !!info(T.selected).hidden;
+      edit(T.selected).hidden = !cur;
+      info(T.selected).hidden = !cur;
+      fillList(); changed();
+      return;
+    }
     const d = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[e.key];
     if (d && T.selected && root_.contains(document.activeElement)) {
       e.preventDefault();
@@ -868,7 +879,11 @@ export async function openThumbnailEditor(host, opts = {}) {
   }
   // the character: render it again, and its shadow, glow and outline
   function characterProps(e) {
-    ui.buttons(group(props, null), [{ label: 'Render again from the 3D view', onClick: () => rerender(), title: 'Render again\nUses the pose, camera and look set up in the 3D view' }]);
+    const p = group(props, 'Pose');
+    ui.buttons(p, [
+      opts.ctx ? { label: 'Pose in 3D', primary: true, icon: 'pose', onClick: () => poseIn3D(), title: 'Pose in 3D\nShows the character in the 3D view, right here. Pick a pose, turn and zoom the camera, then use the view' } : null,
+      { label: 'Render again', icon: 'refresh', onClick: () => rerender(), title: 'Render again\nUses the pose, camera and look set up in the 3D view' },
+    ].filter(Boolean));
     const sh = () => (e.shadow ||= {}), gl = () => (e.glow ||= {}), ol = () => (e.outline ||= {});
     const s = group(props, 'Shadow');
     slider(s, 'Amount', () => num(e.shadow?.amount, 0), (v) => { sh().amount = v; }, { min: 0, max: 1, step: 0.01, fmt: 'pct' });
@@ -929,6 +944,13 @@ export async function openThumbnailEditor(host, opts = {}) {
       await setImage('icon', new Uint8Array(buf, 8, w * h * 4), w, h);
       T.iconDone = true;
     } catch { /* a dark disc instead */ }
+  }
+
+  /** The character in the live 3D view, right here: the 3D view keeps the new pose, the character is rendered again. */
+  let pose = null;
+  function poseIn3D() {
+    if (!engine || !opts.ctx || posing()) return;
+    pose = openPose3D(opts.ctx, { size: [FRAME_W, FRAME_H], title: 'Pose the character', keep: true, onUse: () => { pose = null; rerender(); }, onCancel: () => { pose = null; } });
   }
 
   /** Renders the character from the 3D view (1920x1080, as framed there) into the template's render layer. */
@@ -1015,9 +1037,17 @@ export async function openThumbnailEditor(host, opts = {}) {
     undo: (dir = -1) => undo(dir < 0 ? -1 : 1),
     redo: () => undo(1),
     canUndo,
+    snapshot(w, h) {
+      if (!T.tpl) return null;
+      const c = el('canvas', { width: w, height: h }), g = c.getContext('2d');
+      g.imageSmoothingQuality = 'high';
+      g.drawImage(pic, 0, 0, w, h);
+      return c;
+    },
     /** Leaves the editor: what was changed is kept, the host is emptied. */
     close() {
       if (T.closed) return;
+      pose?.close();
       save();
       T.closed = true;
       if (shared) { window.chrome.webview.releaseBuffer?.(shared.buf); shared = null; }

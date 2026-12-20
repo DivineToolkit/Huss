@@ -2,15 +2,19 @@
 // title), a giant striped word in the back, embers, and a script title with a soft warm glow. No template file:
 // everything is drawn here on a 1920 x 1080 canvas, so it works for any game.
 //
-//   openShowcase(host, ctx, { left, right, bar }) -> { ready, close(), exportPng(), saveToFootages(), undo(dir),
-//                                                      canUndo(dir), rerender() }
+//   openShowcase(host, ctx, { left, right, bar }, { champion, skin, onDrawn }) -> { ready, close(), exportPng(),
+//                                  saveToFootages(), undo(dir), canUndo(dir), rerender(), snapshot(w, h) }
 //
-// Each shot keeps its own pose and camera ("view"). "Pose in 3D" sends you to Picture mode; coming back with the
-// Thumbnail button puts what the 3D view shows into that shot. What you change is kept per skin
-// (settings key `showcase.<root lower>`); the renders are kept for the session.
+// Each shot keeps its own pose and camera ("view"). "Pose in 3D" (or a double-click on the shot) swaps the
+// picture for the live 3D view right here (pose3d.js); "Use this view" renders the shot again from it. On the
+// picture: click to pick, drag to move (it snaps to the centre and to the other layers, Alt to move freely), the
+// corner handles or the scroll wheel resize, arrows nudge (Shift: 10 px), H or Delete hides, Esc lets go, a
+// double-click on a text edits its words. What you change is kept per skin (settings key `showcase.<root lower>`);
+// the renders are kept for the session.
 
 import { icon } from '../app/icons.js';
 import * as ui from '../app/ui.js';
+import { openPose3D, posing } from './pose3d.js';
 
 const W = 1920, H = 1080, BAND_TOP = 44, BAND_BOTTOM = 40;
 const FONTS_URL = new URL('./fonts/', import.meta.url).href;
@@ -300,6 +304,26 @@ export async function openShowcase(host, ctx, panes = {}, opts = {}) {
     boxes.sub = { x: t.x - tw - 4 * k, y: base - m.actualBoundingBoxAscent - 6 * k, w: tw + 8 * k, h: m.actualBoundingBoxAscent + m.actualBoundingBoxDescent + 12 * k };
   }
 
+  /** Where a shot's character is (not its whole square): from the render's alpha, once per render. */
+  function contentBox(img) {
+    if (img._box) return img._box;
+    img._a ||= img.getContext('2d').getImageData(0, 0, img.width, img.height).data;
+    const a = img._a, w = img.width, h = img.height;
+    let x0 = w, y0 = h, x1 = -1, y1 = -1;
+    for (let y = 0; y < h; y += 2) {
+      for (let x = 0; x < w; x += 2) {
+        if (a[(y * w + x) * 4 + 3] > 40) { if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; }
+      }
+    }
+    img._box = x1 < 0 ? { x0: 0, y0: 0, x1: w, y1: h } : { x0, y0, x1: Math.min(w, x1 + 2), y1: Math.min(h, y1 + 2) };
+    return img._box;
+  }
+  function shotBox(id, s, yMin, yMax) {
+    const img = shots[id], b = contentBox(img), k = s.w / img.width;
+    const y0 = Math.max(s.y + b.y0 * k, yMin), y1 = Math.min(s.y + b.y1 * k, yMax);
+    return { x: s.x + b.x0 * k, y: y0, w: (b.x1 - b.x0) * k, h: Math.max(0, y1 - y0) };
+  }
+
   function compose(g = pctx) {
     drawBackground(g);
     const sm = D.shots.small, cl = D.shots.close;
@@ -307,7 +331,7 @@ export async function openShowcase(host, ctx, panes = {}, opts = {}) {
       // fades out just above the bottom band
       const end = Math.min(1, Math.max(0.05, (H - BAND_BOTTOM - 20 - sm.y) / sm.w));
       drawShot(g, shots.small, sm, { fade: [Math.max(0, end - 0.08), end] });
-      boxes.small = { x: sm.x, y: sm.y, w: sm.w, h: sm.w * end };
+      boxes.small = shotBox('small', sm, -Infinity, sm.y + sm.w * end);
     } else boxes.small = null;
     // warm haze behind the title
     g.save(); g.translate(1450, 900); g.scale(1, 260 / 550);
@@ -319,7 +343,7 @@ export async function openShowcase(host, ctx, panes = {}, opts = {}) {
       g.save(); g.beginPath(); g.rect(0, BAND_TOP, W, H - BAND_TOP); g.clip();
       drawShot(g, shots.close, cl);
       g.restore();
-      boxes.close = { x: cl.x, y: Math.max(cl.y, BAND_TOP), w: cl.w, h: cl.y + cl.w - Math.max(cl.y, BAND_TOP) };
+      boxes.close = shotBox('close', cl, BAND_TOP, Infinity);
     } else boxes.close = null;
     drawTitle(g);
     drawSub(g);
@@ -328,10 +352,10 @@ export async function openShowcase(host, ctx, panes = {}, opts = {}) {
   let raf = 0;
   function redraw() {
     if (raf || closed) return;
-    raf = requestAnimationFrame(() => { raf = 0; if (closed) return; compose(); paintView(); });
+    raf = requestAnimationFrame(() => { raf = 0; if (closed) return; compose(); paintView(); if (shots.close || shots.small) opts.onDrawn?.(); });
   }
 
-  /* ---------- picking, dragging and scrolling on the picture ---------- */
+  /* ---------- picking, dragging, resizing and scrolling on the picture ---------- */
   const LAYERS = [
     { id: 'title', label: 'Title', icon: 'type' },
     { id: 'sub', label: 'Subtitle', icon: 'type' },
@@ -340,6 +364,7 @@ export async function openShowcase(host, ctx, panes = {}, opts = {}) {
     { id: 'word', label: 'Big word', icon: 'shape' },
     { id: 'look', label: 'Colours and light', icon: 'sliders' },
   ];
+  const TEXT = new Set(['title', 'sub', 'word']);
   const alphaAt = (id, px, py) => {
     const img = shots[id], s = D.shots[id];
     if (!img) return false;
@@ -354,99 +379,321 @@ export async function openShowcase(host, ctx, panes = {}, opts = {}) {
     if (inBox(boxes.title, x, y)) return 'title';
     if (boxes.close && y >= BAND_TOP && alphaAt('close', x, y)) return 'close';
     if (boxes.small && inBox(boxes.small, x, y) && alphaAt('small', x, y)) return 'small';
-    if (y >= BAND_TOP && y <= H - BAND_BOTTOM) return 'word';
+    if (boxes.word && y >= BAND_TOP && y <= H - BAND_BOTTOM) return 'word';
     return null;
   }
   const docPoint = (e) => { const r = overlay.getBoundingClientRect(); return [((e.clientX - r.left) / r.width) * W, ((e.clientY - r.top) / r.height) * H]; };
+  const screenK = () => (overlay.getBoundingClientRect().width || W) / W; // screen px per picture px
   const posOf = (id) => (id === 'title' || id === 'sub' || id === 'word' ? D[id] : D.shots[id]);
-  let drag = null;
+
+  /** Makes a layer f times as big, with the picture point (ax, ay) staying where it is. */
+  function scaleLayer(id, f, ax, ay) {
+    if (id === 'title' || id === 'sub') {
+      const t = D[id], s = Math.min(4, Math.max(0.2, t.scale * f)); f = s / t.scale;
+      t.x = Math.round(ax + (t.x - ax) * f); t.y = Math.round(ay + (t.y - ay) * f); t.scale = Math.round(s * 1000) / 1000;
+    } else if (id === 'word') {
+      const w = D.word, s = Math.min(2400, Math.max(120, w.size * f)); f = s / w.size;
+      w.x = Math.round(ax + (w.x - ax) * f); w.y = Math.round(ay + (w.y - ay) * f); w.size = Math.round(s);
+    } else {
+      const s = D.shots[id], nw = Math.min(5000, Math.max(200, s.w * f)); f = nw / s.w;
+      s.x = Math.round(ax + (s.x - ax) * f); s.y = Math.round(ay + (s.y - ay) * f); s.w = Math.round(nw);
+    }
+  }
+  /** The outline of a layer as drawn: the box clamped to the picture, or the big word's turned box. */
+  function outline(id) {
+    const b = boxes[id];
+    if (!b || b.w <= 0 || b.h <= 0) return null;
+    if (id === 'word') {
+      const a = (b.angle * Math.PI) / 180, c = Math.cos(a), s = Math.sin(a);
+      const at = (u, v) => [b.x + u * c - v * s, b.y + u * s + v * c];
+      return [at(0, 0), at(b.w, 0), at(b.w, b.h), at(0, b.h)];
+    }
+    const x0 = Math.max(b.x, 0), y0 = Math.max(b.y, 0), x1 = Math.min(b.x + b.w, W), y1 = Math.min(b.y + b.h, H);
+    if (x1 <= x0 || y1 <= y0) return null;
+    return [[x0, y0], [x1, y0], [x1, y1], [x0, y1]];
+  }
+  function handleAt(x, y) {
+    if (!selected || selected === 'look' || !posOf(selected)?.show) return -1;
+    const q = outline(selected), tol = 9 / screenK();
+    if (!q) return -1;
+    return q.findIndex(([cx, cy]) => Math.abs(x - cx) <= tol && Math.abs(y - cy) <= tol);
+  }
+
+  // snapping: the moved layer's edges and middle to the picture's middle and edges and to the other layers
+  let guides = [];
+  function snap(id, b, dx, dy) {
+    guides = [];
+    if (id === 'word') return [dx, dy];
+    const tol = 7 / screenK();
+    const xs = [[0, 0], [W / 2, 1], [W, 0]], ys = [[BAND_TOP, 0], [H / 2, 1], [H - BAND_BOTTOM, 0]];
+    for (const o of ['title', 'sub', 'close', 'small']) {
+      const c = o !== id && posOf(o).show ? boxes[o] : null;
+      if (!c) continue;
+      xs.push([c.x, 0], [c.x + c.w, 0]);
+      if (o === 'title' || o === 'sub') xs.push([c.x + c.w / 2, 0]);
+      ys.push([c.y, 0], [c.y + c.h, 0]);
+    }
+    const best = (feats, targets) => {
+      let m = null;
+      for (const f of feats) for (const [t] of targets) { const d = t - f; if (Math.abs(d) <= tol && (!m || Math.abs(d) < Math.abs(m.d))) m = { d, t }; }
+      return m;
+    };
+    const nx = b.x + dx, ny = b.y + dy;
+    const sx = best([nx, nx + b.w / 2, nx + b.w], xs), sy = best([ny, ny + b.h / 2, ny + b.h], ys);
+    if (sx) { dx += sx.d; guides.push({ x: sx.t }); }
+    if (sy) { dy += sy.d; guides.push({ y: sy.t }); }
+    return [dx, dy];
+  }
+
+  let drag = null, hover = null;
   on(overlay, 'pointerdown', (e) => {
-    if (e.button !== 0) return;
+    if (e.button !== 0 || posing()) return;
+    endInline(true);
+    rootEl.focus({ preventScroll: true });
     const [x, y] = docPoint(e);
-    const id = pick(x, y);
-    select(id);
-    if (!id) return;
-    const p = posOf(id);
-    drag = { id, x, y, ox: p.x, oy: p.y, moved: false };
-    overlay.setPointerCapture(e.pointerId);
+    const h = handleAt(x, y);
+    if (h >= 0) {
+      const q = outline(selected), [ax, ay] = q[(h + 2) % 4];
+      drag = { kind: 'scale', id: selected, ax, ay, d0: Math.max(4, Math.hypot(x - ax, y - ay)), start: clone(posOf(selected)), moved: false };
+    } else {
+      const id = pick(x, y);
+      select(id);
+      if (!id) return;
+      const p = posOf(id), b = boxes[id];
+      drag = { kind: 'move', id, x, y, ox: p.x, oy: p.y, box: b ? { ...b } : null, moved: false };
+    }
+    try { overlay.setPointerCapture(e.pointerId); } catch { /* a synthetic event */ }
   });
   on(overlay, 'pointermove', (e) => {
     const [x, y] = docPoint(e);
-    if (!drag) { overlay.classList.toggle('move', !!pick(x, y)); return; }
-    const p = posOf(drag.id);
-    p.x = Math.round(drag.ox + x - drag.x); p.y = Math.round(drag.oy + y - drag.y);
+    if (!drag) {
+      if (posing()) return;
+      const h = handleAt(x, y), id = h >= 0 ? selected : pick(x, y);
+      overlay.className = 'ht-overlay ' + (h >= 0 ? (h % 2 ? 'scale2' : 'scale') : id ? 'move' : '');
+      if (id !== hover) { hover = id; paintOverlay(); }
+      return;
+    }
+    if (drag.kind === 'scale') {
+      Object.assign(posOf(drag.id), clone(drag.start));
+      scaleLayer(drag.id, Math.hypot(x - drag.ax, y - drag.ay) / drag.d0, drag.ax, drag.ay);
+    } else {
+      let dx = x - drag.x, dy = y - drag.y;
+      if (e.shiftKey) { if (Math.abs(dx) > Math.abs(dy)) dy = 0; else dx = 0; } // straight across or up and down
+      if (drag.box && !e.altKey) [dx, dy] = snap(drag.id, drag.box, dx, dy); else guides = [];
+      const p = posOf(drag.id);
+      p.x = Math.round(drag.ox + dx); p.y = Math.round(drag.oy + dy);
+    }
     drag.moved = true;
     redraw();
   });
-  on(overlay, 'pointerup', () => { if (drag?.moved) changed(); drag = null; });
+  const endDrag = () => { if (!drag) return; const moved = drag.moved; drag = null; guides = []; if (moved) { changed(); live.forEach((f) => f()); } paintOverlay(); };
+  on(overlay, 'pointerup', endDrag);
+  on(overlay, 'pointercancel', endDrag);
+  on(overlay, 'pointerleave', () => { if (!drag && hover) { hover = null; paintOverlay(); } });
   on(overlay, 'wheel', (e) => {
+    if (posing()) return;
     const [x, y] = docPoint(e);
     const id = selected && selected !== 'look' ? selected : pick(x, y);
     if (!id || id === 'look') return;
     e.preventDefault();
-    const k = e.deltaY < 0 ? 1.04 : 1 / 1.04;
-    if (id === 'title' || id === 'sub') {
-      const t = D[id], s = Math.min(4, Math.max(0.2, t.scale * k)), f = s / t.scale;
-      t.x = Math.round(x + (t.x - x) * f); t.y = Math.round(y + (t.y - y) * f); t.scale = s;
-    } else if (id === 'word') {
-      const w = D.word, s = Math.min(2400, Math.max(120, w.size * k)), f = s / w.size;
-      w.x = Math.round(x + (w.x - x) * f); w.y = Math.round(y + (w.y - y) * f); w.size = Math.round(s);
-    } else {
-      const s = D.shots[id], nw = Math.min(5000, Math.max(200, s.w * k)), f = nw / s.w;
-      s.x = Math.round(x + (s.x - x) * f); s.y = Math.round(y + (s.y - y) * f); s.w = Math.round(nw);
-    }
+    scaleLayer(id, e.deltaY < 0 ? 1.04 : 1 / 1.04, x, y);
     redraw(); changedSoon();
   }, { passive: false });
+  on(overlay, 'dblclick', (e) => {
+    if (posing()) return;
+    const [x, y] = docPoint(e);
+    const id = pick(x, y);
+    if (!id) return;
+    select(id);
+    if (TEXT.has(id)) editInline(id);
+    else poseIn3D(id);
+  });
 
   function paintOverlay() {
     octx.clearRect(0, 0, overlay.width, overlay.height);
-    const b = selected && selected !== 'look' ? boxes[selected] : null;
-    if (!b) return;
-    const k = overlay.width / W;
+    const k = overlay.width / W, px = 1 / k; // one device pixel, in picture units
+    const dpr = overlay.width / (overlay.getBoundingClientRect().width || overlay.width);
     octx.save();
     octx.scale(k, k);
-    if (selected === 'word') { octx.translate(b.x, b.y); octx.rotate(b.angle * Math.PI / 180); octx.translate(-b.x, -b.y); }
-    octx.lineWidth = 2 / k;
-    octx.setLineDash([8 / k, 6 / k]);
-    octx.strokeStyle = 'rgba(4,133,247,.95)';
-    const x0 = Math.max(b.x, 0), y0 = Math.max(b.y, 0), x1 = Math.min(b.x + b.w, W), y1 = Math.min(b.y + b.h, H);
-    if (selected === 'word') octx.strokeRect(b.x, b.y, b.w, b.h); else octx.strokeRect(x0 + 1, y0 + 1, x1 - x0 - 2, y1 - y0 - 2);
+    const path = (q) => { octx.beginPath(); q.forEach(([x, y], i) => (i ? octx.lineTo(x, y) : octx.moveTo(x, y))); octx.closePath(); };
+    // what the pointer is over
+    if (hover && hover !== selected && hover !== 'word' && !drag) {
+      const q = outline(hover);
+      if (q) { path(q); octx.lineWidth = dpr * px; octx.strokeStyle = 'rgba(255,255,255,.55)'; octx.stroke(); }
+    }
+    // the picked layer: its outline and four handles
+    const q = selected && selected !== 'look' && posOf(selected)?.show ? outline(selected) : null;
+    if (q) {
+      path(q);
+      octx.lineWidth = 1.5 * dpr * px; octx.strokeStyle = '#0485f7'; octx.stroke();
+      if (!drag || drag.kind === 'scale') {
+        const s = 8 * dpr * px;
+        for (const [cx, cy] of q) {
+          octx.fillStyle = '#fcfcfc'; octx.fillRect(cx - s / 2, cy - s / 2, s, s);
+          octx.lineWidth = 1.5 * dpr * px; octx.strokeStyle = '#0485f7'; octx.strokeRect(cx - s / 2, cy - s / 2, s, s);
+        }
+      }
+    }
+    // snapping guides
+    if (guides.length) {
+      octx.lineWidth = dpr * px; octx.strokeStyle = 'rgba(4,133,247,.9)'; octx.setLineDash([6 * dpr * px, 4 * dpr * px]);
+      octx.beginPath();
+      for (const g of guides) { if (g.x != null) { octx.moveTo(g.x, 0); octx.lineTo(g.x, H); } else { octx.moveTo(0, g.y); octx.lineTo(W, g.y); } }
+      octx.stroke();
+    }
     octx.restore();
+  }
+
+  /* ---------- the keyboard on the picture: nudge, hide, let go, edit the words ---------- */
+  on(document, 'keydown', (e) => {
+    if (closed || !rootEl.isConnected || posing() || inline) return;
+    if (document.querySelector('.wn-veil:not([hidden])') || fontPop || document.querySelector('.pop')) return;
+    const t = e.target;
+    const typing = (t instanceof HTMLInputElement && !['checkbox', 'button'].includes(t.type)) || t instanceof HTMLTextAreaElement || t instanceof HTMLSelectElement;
+    if (typing || e.ctrlKey || e.metaKey || e.altKey) return;
+    const id = selected && selected !== 'look' ? selected : null;
+    if (e.key === 'Escape' && selected) { e.preventDefault(); select(null); return; }
+    if (!id) return;
+    const d = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[e.key];
+    if (d) {
+      e.preventDefault();
+      const p = posOf(id), n = e.shiftKey ? 10 : 1;
+      p.x += d[0] * n; p.y += d[1] * n;
+      redraw(); changedSoon();
+    } else if (e.code === 'KeyH' || e.key === 'Delete' || e.key === 'Backspace') {
+      e.preventDefault();
+      setShown(id, e.code === 'KeyH' ? !posOf(id).show : false);
+    } else if (e.key === 'Enter' && TEXT.has(id) && !(t instanceof HTMLButtonElement) && !t.closest?.('.ht-row')) {
+      e.preventDefault();
+      editInline(id);
+    }
+  });
+  function setShown(id, show) {
+    posOf(id).show = show;
+    rows.get(id)?.sync?.();
+    changed();
+    if (!show) ctx.toast(`${LAYERS.find((l) => l.id === id).label} hidden. Press H to show it again.`);
+  }
+
+  /* ---------- the words, typed right on the picture ---------- */
+  let inline = null;
+  function editInline(id) {
+    endInline(true);
+    const b = boxes[id];
+    if (!b) return;
+    const obj = D[id], was = obj.text;
+    const input = ui.el('input', { type: 'text', class: 'ht-inline', spellcheck: 'false', 'aria-label': LAYERS.find((l) => l.id === id).label });
+    input.value = was || '';
+    const k = screenK(), fw = frame.clientWidth, fh = frame.clientHeight;
+    const w = Math.min(fw - 16, Math.max(220, Math.min(b.w, W) * k));
+    const cx = (Math.max(0, b.x) + Math.min(b.w, W) / 2) * k, cy = (b.y + b.h / 2) * k;
+    input.style.width = Math.round(w) + 'px';
+    input.style.left = Math.round(Math.min(fw - w - 8, Math.max(8, cx - w / 2))) + 'px';
+    input.style.top = Math.round(Math.min(fh - 40, Math.max(8, cy - 16))) + 'px';
+    input.addEventListener('input', () => { obj.text = input.value; redraw(); });
+    input.addEventListener('keydown', (e) => {
+      e.stopPropagation();
+      if (e.key === 'Enter') { e.preventDefault(); endInline(true); }
+      if (e.key === 'Escape') { e.preventDefault(); endInline(false); }
+    });
+    input.addEventListener('blur', () => endInline(true));
+    frame.append(input);
+    inline = { id, input, was };
+    input.focus(); input.select();
+  }
+  function endInline(keep) {
+    if (!inline) return;
+    const { id, input, was } = inline;
+    inline = null;
+    input.remove();
+    if (!keep) { D[id].text = was; redraw(); }
+    else if (D[id].text !== was) changed();
+    live.forEach((f) => f());
+    paintPreviews();
+    rootEl.focus({ preventScroll: true });
   }
 
   /* ---------- the layer list and each layer's settings ---------- */
   const rows = new Map();
   function fillList() {
+    rows.clear();
     list.replaceChildren(ui.el('div', { class: 'ht-sect' }, LAYERS.map((L) => {
       const pv = ui.el('span', { class: 'ht-pv' }, [svg(L.icon)]);
-      const row = ui.el('div', { class: 'ht-row' + (L.id === 'look' ? ' global' : ''), role: 'button', tabindex: '0', title: L.label }, [pv, ui.el('span', { class: 'ht-nm', text: L.label })]);
+      const row = ui.el('div', { class: 'ht-row' + (L.id === 'look' ? ' global' : ''), role: 'button', tabindex: '0', title: L.label, 'data-id': L.id }, [pv, ui.el('span', { class: 'ht-nm', text: L.label })]);
+      const r = { row, pv };
       if (L.id !== 'look') {
         const o = () => posOf(L.id);
-        const eye = ui.el('button', { type: 'button', class: 'ht-ib sm', title: 'Hide' }, [svg('eye')]);
-        const sync = () => { const s = o(); eye.replaceChildren(svg(s.show ? 'eye' : 'eye-off')); eye.title = s.show ? 'Hide' : 'Show'; row.classList.toggle('off', !s.show); };
-        eye.addEventListener('click', (e) => { e.stopPropagation(); o().show = !o().show; sync(); changed(); });
-        sync();
+        const eye = ui.el('button', { type: 'button', class: 'ht-ib sm', title: 'Hide (H)' }, [svg('eye')]);
+        r.sync = () => { const s = o(); eye.replaceChildren(svg(s.show ? 'eye' : 'eye-off')); eye.title = s.show ? 'Hide (H)' : 'Show (H)'; eye.setAttribute('aria-label', eye.title); row.classList.toggle('off', !s.show); };
+        eye.addEventListener('click', (e) => { e.stopPropagation(); o().show = !o().show; r.sync(); changed(); });
+        r.sync();
         row.append(eye);
       }
       row.addEventListener('click', () => select(L.id));
+      row.addEventListener('dblclick', () => { if (TEXT.has(L.id)) editInline(L.id); else if (L.id === 'close' || L.id === 'small') poseIn3D(L.id); });
       row.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); select(L.id); } });
-      rows.set(L.id, { row, pv });
+      row.addEventListener('pointerenter', () => { if (L.id !== 'look' && hover !== L.id) { hover = L.id; paintOverlay(); } });
+      row.addEventListener('pointerleave', () => { if (hover === L.id) { hover = null; paintOverlay(); } });
+      rows.set(L.id, r);
       return row;
     })));
     paintPreviews();
+    markBusy();
     for (const [id, r] of rows) r.row.classList.toggle('on', selected === id);
+  }
+  /** Each row's small picture: the shot's face and shoulders, each text in its own font and colours. */
+  const PV = [100, 56];
+  function pvCanvas(r) {
+    let c = r.pv.querySelector('canvas');
+    if (!c) { c = canvas(...PV); r.pv.replaceChildren(c); }
+    const g = c.getContext('2d');
+    g.setTransform(1, 0, 0, 1, 0, 0);
+    g.clearRect(0, 0, PV[0], PV[1]);
+    return g;
+  }
+  function pvText(g, text, font, fill, { pad = 10, max = 34 } = {}) {
+    text = String(text || '').trim();
+    if (!text) return;
+    g.font = `${max}px ${font}`;
+    const m = g.measureText(text), k = Math.min(1, (PV[0] - 2 * pad) / Math.max(1, m.width));
+    g.font = `${Math.max(8, Math.floor(max * k))}px ${font}`;
+    g.textAlign = 'center'; g.textBaseline = 'middle';
+    g.fillStyle = fill(g, g.measureText(text).width);
+    g.fillText(text, PV[0] / 2, PV[1] / 2 + 1);
   }
   function paintPreviews() {
     for (const id of ['close', 'small']) {
       const r = rows.get(id), img = shots[id];
       if (!r || !img) continue;
-      const c = canvas(100, 56), k = c.getContext('2d');
-      const s = Math.max(100 / img.width, 56 / (img.height * 0.5));
-      k.drawImage(img, (100 - img.width * s) / 2, -img.height * s * 0.08, img.width * s, img.height * s);
-      r.pv.replaceChildren(ui.el('img', { alt: '', src: c.toDataURL() }));
+      const g = pvCanvas(r), b = contentBox(img);
+      // the top of the character (the face), filling the width
+      const cw = (b.x1 - b.x0), s = Math.max(PV[0] / cw, PV[1] / (img.height * 0.5));
+      const ox = (PV[0] - img.width * s) / 2 + ((img.width - b.x0 - b.x1) / 2) * s;
+      g.drawImage(img, ox, -b.y0 * s + 2, img.width * s, img.height * s);
+    }
+    const t = rows.get('title');
+    if (t) pvText(pvCanvas(t), D.title.text, fontOf('title', D.title.font), () => D.title.color, { max: 36 });
+    const u = rows.get('sub');
+    if (u) pvText(pvCanvas(u), D.sub.text, fontOf('sub', D.sub.font), (g, w) => { const gr = g.createLinearGradient((PV[0] - w) / 2, 0, (PV[0] + w) / 2, 0); gr.addColorStop(0, D.sub.from); gr.addColorStop(1, D.sub.to); return gr; }, { max: 22 });
+    const wd = rows.get('word');
+    if (wd) pvText(pvCanvas(wd), D.word.text, fontOf('word', D.word.font), () => mix(D.look.stripes, 1.9), { max: 30, pad: 6 });
+    const lk = rows.get('look');
+    if (lk) {
+      const g = pvCanvas(lk);
+      g.fillStyle = '#090302'; g.fillRect(0, 0, PV[0], PV[1]);
+      g.save(); g.globalAlpha = 0.9; stripes(g, PV[0] * 0.55, PV[1], mix(D.look.stripes, 1.2), mix(D.look.stripes, 0.56)); g.restore();
+      const gr = g.createRadialGradient(PV[0] * 0.85, PV[1] * 0.35, 0, PV[0] * 0.85, PV[1] * 0.35, PV[0] * 0.5);
+      gr.addColorStop(0, rgba(D.look.fire, 0.95)); gr.addColorStop(1, rgba(D.look.fire, 0));
+      g.globalCompositeOperation = 'screen'; g.fillStyle = gr; g.fillRect(0, 0, PV[0], PV[1]);
     }
   }
+  let pvTimer = 0;
+  const previewsSoon = () => { clearTimeout(pvTimer); pvTimer = setTimeout(paintPreviews, 120); };
+  // the shots being rendered: a spinner on their rows
+  const renderingIds = new Set();
+  function markBusy() { for (const id of ['close', 'small']) rows.get(id)?.row.classList.toggle('busy', renderingIds.has(id)); }
   function select(id) {
+    if (selected !== id) endInline(true);
     selected = id;
     for (const [k, r] of rows) r.row.classList.toggle('on', k === id);
     fillProps();
@@ -479,7 +726,7 @@ export async function openShowcase(host, ctx, panes = {}, opts = {}) {
         ui.slider(s, 'Size', D.title, 'scale', { min: 0.2, max: 4, step: 0.01, ...ui.pct, ...upd });
         ui.slider(s, 'Glow', D.title, 'glow', { min: 0, max: 2, step: 0.01, ...ui.pct, ...upd });
         ui.color(s, 'Colour', D.title, 'color', upd);
-        ui.note(props, 'Drag the title on the picture to move it, scroll on it to resize it.');
+        ui.note(props, 'Drag the title to move it, a corner to resize it. Double-click it to change the words.');
       } else if (id === 'sub') {
         const g = ui.group(props, 'Text');
         words(g, 'Words', D.sub, 'text');
@@ -489,13 +736,13 @@ export async function openShowcase(host, ctx, panes = {}, opts = {}) {
         ui.slider(s, 'Glow', D.sub, 'glow', { min: 0, max: 2, step: 0.01, ...ui.pct, ...upd });
         ui.color(s, 'Left colour', D.sub, 'from', upd);
         ui.color(s, 'Right colour', D.sub, 'to', { ...upd, title: 'The words fade from the left colour into this one' });
-        ui.note(props, 'Drag the subtitle on the picture to move it, scroll on it to resize it.');
+        ui.note(props, 'Drag the subtitle to move it, a corner to resize it. Double-click it to change the words.');
       } else if (id === 'close' || id === 'small') {
         const s = D.shots[id];
         const g = ui.group(props, 'Pose');
         ui.buttons(g, [
-          { label: 'Pose in 3D', primary: true, icon: 'pose', onClick: () => poseIn3D(id), title: 'Pose in 3D\nOpens Picture mode. Pose and frame the character there, then press Thumbnail to bring that view back here' },
-          { label: 'Render again', icon: 'refresh', onClick: () => renderShots([id]), title: 'Render again\nRenders this shot again with the app\'s current look and quality' },
+          { label: 'Pose in 3D', primary: true, icon: 'pose', onClick: () => poseIn3D(id), title: 'Pose in 3D\nShows this shot in the 3D view, right here. Pick a pose, turn and zoom the camera, then use the view (or double-click the shot)' },
+          { label: 'Render again', icon: 'refresh', onClick: () => renderShots([id]), title: 'Render again\nRenders this shot again with the current look and quality' },
         ]);
         ui.note(g, s.view ? 'This shot keeps its own pose and camera.' : 'Starts from the pose in the 3D view.');
         const l = ui.group(props, 'Light');
@@ -504,7 +751,7 @@ export async function openShowcase(host, ctx, panes = {}, opts = {}) {
         ui.slider(l, 'Glow', s, 'bloom', { min: 0, max: 1, step: 0.01, ...ui.pct, ...upd, title: 'A soft dreamy glow over the character' });
         const p = ui.group(props, 'Place');
         ui.slider(p, 'Size', s, 'w', { min: 200, max: 5000, step: 1, unit: ' px', ...upd });
-        ui.note(props, 'Drag the character on the picture to move it, scroll on it to resize it.');
+        ui.note(props, 'Drag the character to move it. Drag a corner or scroll to resize.');
       } else if (id === 'word') {
         const g = ui.group(props, 'Word');
         words(g, 'Word', D.word, 'text');
@@ -639,20 +886,25 @@ export async function openShowcase(host, ctx, panes = {}, opts = {}) {
       S.exporting = true;
       try {
         if (D.look.studio) engine.setSettings(studioLook(keepSettings));
+        for (const id of ids) renderingIds.add(id);
+        markBusy();
         for (let i = 0; i < ids.length; i++) {
           const id = ids[i], s = D.shots[id];
           if (!s.view) s.view = defaultView(id);
           applyView(s.view);
           // rendered at about the size it is drawn, square
           const size = Math.round(Math.min(2400, Math.max(900, s.w)) / 8) * 8;
-          const label = id === 'close' ? 'Rendering the close-up' : 'Rendering the second shot';
+          const label = (id === 'close' ? 'Rendering the close-up' : 'Rendering the second shot') + (ids.length > 1 ? ` (${i + 1} of ${ids.length})` : '');
           busy(label, 0);
-          const p = await engine.renderStill(size, size, samples, (v) => busy(label, (i + v) / ids.length), false);
+          const p = await engine.renderStill(size, size, samples, (v) => busy(label, v), false);
           const c = canvas(p.width, p.height);
           c.getContext('2d').putImageData(new ImageData(new Uint8ClampedArray(p.pixels.buffer ?? p.pixels, p.pixels.byteOffset ?? 0, p.width * p.height * 4), p.width, p.height), 0, 0);
           shots[id] = c;
+          renderingIds.delete(id);
+          markBusy();
           if (closed) return;
           redraw();
+          paintPreviews();
         }
       } catch (err) {
         ctx.toast('The character could not be rendered: ' + (err?.message || err), 'error');
@@ -661,6 +913,8 @@ export async function openShowcase(host, ctx, panes = {}, opts = {}) {
         applyView(keepCam);
         engine.setAdjust(S.adjust);
         S.exporting = false;
+        renderingIds.clear();
+        markBusy();
         busy(null);
         save();
         paintPreviews();
@@ -668,18 +922,30 @@ export async function openShowcase(host, ctx, panes = {}, opts = {}) {
     })();
     return rendering;
   }
-  function poseIn3D(id) {
+  /** The shot in the live 3D view, right here; "Use this view" renders it again from there. */
+  let pose = null;
+  async function poseIn3D(id) {
+    if (!engine || !S.loaded) { ctx.toast('Open a skin first: the thumbnail uses its character.'); return; }
+    if (posing()) return;
+    if (rendering) await rendering.catch(() => {});
+    if (closed) return;
+    endInline(true);
+    select(id);
     const s = D.shots[id];
-    // the 3D view shows this shot's pose and camera to start from
-    if (s.view) {
-      if (s.view.clip !== S.clipIndex) ctx.selectAnimation(s.view.clip, s.view.time); else ctx.setTime?.(s.view.time);
-      Object.assign(S.adjust, s.view.adjust || {});
-      ctx.pushAdjust?.();
-      engine.setCamera(...s.view.eye, ...s.view.target);
+    if (!s.view) {
+      // the starting view is worked out from the 3D view, which is then put back as it was
+      const keep = captureView();
+      s.view = defaultView(id);
+      applyView(keep);
+      engine.setAdjust(S.adjust);
     }
-    ctx.showcasePending = { root, id };
-    ctx.setMode('picture');
-    ctx.toast(`Pose and frame the ${id === 'close' ? 'close-up' : 'second shot'}, then press Thumbnail to bring it back.`);
+    const name = id === 'close' ? 'close-up' : 'second shot';
+    pose = openPose3D(ctx, {
+      size: [1000, 1000], title: 'Pose the ' + name, view: s.view,
+      look: D.look.studio ? studioLook(engine.getSettings()) : null,
+      onUse: (v) => { pose = null; s.view = v; changed(); fillProps(); renderShots([id]); },
+      onCancel: () => { pose = null; paintOverlay(); },
+    });
   }
 
   /* ---------- keeping, undo ---------- */
@@ -698,10 +964,11 @@ export async function openShowcase(host, ctx, panes = {}, opts = {}) {
     hist.at = hist.list.length - 1;
     ctx.syncUndo?.();
   }
-  function changed() { redraw(); clearTimeout(saveTimer); saveTimer = setTimeout(save, 400); step(); live.forEach((f) => f()); }
+  function changed() { redraw(); clearTimeout(saveTimer); saveTimer = setTimeout(save, 400); step(); live.forEach((f) => f()); previewsSoon(); }
   let soon = 0;
   function changedSoon() { clearTimeout(soon); soon = setTimeout(changed, 350); }
   function undo(dir) {
+    if (posing()) return;
     const at = hist.at + dir;
     if (at < 0 || at >= hist.list.length) return;
     hist.at = at;
@@ -790,8 +1057,18 @@ export async function openShowcase(host, ctx, panes = {}, opts = {}) {
     undo: (dir = -1) => undo(dir < 0 ? -1 : 1),
     redo: () => undo(1),
     canUndo,
+    snapshot(w, h) {
+      if (!shots.close && !shots.small) return null;
+      const c = canvas(w, h), g = c.getContext('2d');
+      g.imageSmoothingQuality = 'high';
+      g.drawImage(pic, 0, 0, w, h);
+      return c;
+    },
     close() {
       if (closed) return;
+      pose?.close();
+      endInline(true);
+      clearTimeout(pvTimer);
       save();
       closed = true;
       ro.disconnect();
