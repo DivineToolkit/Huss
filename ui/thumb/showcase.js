@@ -795,7 +795,7 @@ export async function openShowcase(host, ctx, panes = {}, opts = {}) {
           return b;
         }));
         g.append(ui.el('div', { class: 'ctl box ht-swrow' }, [ui.el('span', { class: 'lbl', text: 'Themes' }), dots]));
-        ui.color(g, 'Fire', D.look, 'fire', { ...upd, title: 'The glow, the embers and the rim light on the characters' });
+        ui.color(g, 'Fire', D.look, 'fire', { onChange: () => { redraw(); changedSoon(); if (D.look.studio) { clearTimeout(themeTimer); themeTimer = setTimeout(() => renderShots(['close', 'small']), 900); } }, title: 'The glow, the embers and the rim light on the characters' });
         ui.color(g, 'Stripes', D.look, 'stripes', { ...upd, title: 'The big word in the back' });
         ui.toggle(g, 'Embers', D.look, 'embers', upd);
         const l = ui.group(props, 'Character light');
