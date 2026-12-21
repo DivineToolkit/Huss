@@ -271,6 +271,14 @@ function buildEmpty() {
 }
 buildEmpty();
 
+/** The card while a file is dragged over the window: what dropping it will do. */
+function buildDrop() {
+  const card = $('drop')?.firstElementChild;
+  if (!card || card.querySelector('.dz-text')) return;
+  card.replaceChildren(ui.el('span', { class: 'dz-icon' }, [icon('folder-open', 20)]), ui.el('span', { class: 'dz-text' }, [ui.el('b', { text: 'Drop to open' }), ui.el('small', { id: 'drop-sub' })]));
+}
+buildDrop();
+
 function buildRecent() {
   const host = $('recent');
   if (!host) return;
@@ -329,7 +337,10 @@ ctx.refreshSkinCard = () => {
   const game = S.loaded || S.root ? ({ league: 'League', deadlock: 'Deadlock' }[S.game] || '') : '';
   const huss = 'Huss' + (ctx.appVersion ? ' ' + ctx.appVersion.replace(/-.*$/, '') : '');
   $('skin-sub').textContent = [game, huss].filter(Boolean).join(' · ');
+  const sub = $('drop-sub');
+  if (sub) sub.textContent = S.root ? 'Opens in place of ' + skinTitle(S.root) : 'A League or Deadlock skin, file or folder';
 };
+ctx.refreshSkinCard();
 // a press anywhere else closes it (before the press does its own thing, like a dropdown)
 document.addEventListener('pointerdown', (e) => { if (!$('skin-menu-wrap').contains(e.target)) showSkinMenu(false); }, true);
 window.addEventListener('blur', () => showSkinMenu(false));
