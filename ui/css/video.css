@@ -68,3 +68,20 @@ body.rendering .vsafe { display: none; }
 /* starting or finishing: no share to show yet, a sheen runs over the box instead */
 .vprogress.busy::after { content: ""; position: absolute; inset: 0; background: linear-gradient(100deg, transparent 30%, rgb(255 255 255 / .06) 50%, transparent 70%) 0 0 / 220% 100%; animation: vsheen 1.4s linear infinite; }
 .vprogress.busy .fill::after { display: none; }
+
+/* ------------------------------------------------------------ Turntable dialog */
+/* the preview on top, then how it moves (left) and what comes out (right); the body scrolls on short windows */
+.vsheet.vturn { width: 600px; }
+.vturn .vturn-stage { position: relative; display: grid; place-items: center; height: 232px; margin: 0 0 20px; border-radius: var(--r); background: var(--win); overflow: hidden; }
+.vturn .vturn-stage canvas { display: block; height: 100%; width: auto; max-width: 100%; background: var(--vturn-back, #000); opacity: 0; transition: opacity .3s; }
+.vturn .vturn-stage.see canvas { background: repeating-conic-gradient(#232326 0 25%, #1b1b1e 0 50%) 0 0 / 16px 16px; }
+.vturn .vturn-stage:has(canvas) canvas { opacity: 1; }
+.vturn .vturn-state { position: absolute; left: 8px; bottom: 8px; display: flex; align-items: center; gap: 8px; height: 24px; padding: 0 8px; border-radius: 6px; background: rgb(6 6 7 / .72); color: var(--text-2); font-size: 12px; line-height: 16px; }
+.vturn .vturn-state .spin { width: 12px; height: 12px; }
+.vturn .vcols { gap: 20px; }
+.vturn .group:first-child { margin-top: 0; }
+.vturn .vturn-note { margin-top: 0 !important; }
+.vturn .vcol > .group:has(.ctl.box) .ctl.box { margin-top: 0; }
+/* while it renders the size gives way to the progress, which takes the room beside Stop */
+.vturn .vfoot .vprogress { flex: 1 1 0; min-width: 0; margin: 0; }
+.vturn.busy .vbody { opacity: .5; pointer-events: none; }
