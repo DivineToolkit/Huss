@@ -53,3 +53,7 @@ body.empty #readout { display: none; }
 .exportbar .ctl.box.pick .select-trigger { max-width: 70%; }
 #export-bar .btns:last-child > button { background: var(--bg-2); color: var(--text-2); font-weight: 500; }
 #export-bar .btns:last-child > button:hover:not(:disabled) { background: var(--bg-3); color: var(--text); }
+
+/* ------------------------------------------------------------ shell: narrower side panels on small windows */
+/* full width from 1500 px up; on a 1280 window the picture keeps ~100 px more */
+#main { grid-template-columns: clamp(264px, 20vw, 300px) minmax(0, 1fr) clamp(292px, 22vw, 330px); }
