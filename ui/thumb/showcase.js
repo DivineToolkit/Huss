@@ -66,7 +66,7 @@ function defaults(champion, skin) {
     title: { show: true, text: skin || champion || 'Skin', font: undefined, x: 1835, y: 505, scale: 1, glow: 1, color: '#ffffff' },
     sub: { show: true, text: champion ? champion.toLowerCase() : '', font: undefined, x: 1835, y: 831, scale: 1, glow: 1, from: '#ffffff', to: '#eec7c3' },
     word: { text: word, x: -230, y: -40, size: 1040, angle: -7, show: true },
-    look: { stripes: '#631e10', fire: '#ff5a2a', embers: true, studio: true },
+    look: { stripes: '#631e10', fire: '#ff5a2a', embers: true, studio: true, key: 1.6, keyAz: 45, keyEl: 50 },
     shots: {
       small: { show: true, x: 540, y: -262, w: 1690, rim: 0.85, warm: 1, bloom: 0.2, view: null },
       close: { show: true, x: -462, y: -306, w: 1920, rim: 0.85, warm: 1, bloom: 0.2, view: null },
@@ -799,7 +799,14 @@ export async function openShowcase(host, ctx, panes = {}, opts = {}) {
         ui.color(g, 'Stripes', D.look, 'stripes', { ...upd, title: 'The big word in the back' });
         ui.toggle(g, 'Embers', D.look, 'embers', upd);
         const l = ui.group(props, 'Character light');
-        ui.toggle(l, 'Warm studio light', D.look, 'studio', { onChange: () => { changed(); renderShots(['close', 'small']); }, title: 'Renders the shots with a warm key light from the right and fire-coloured rims, made for this style. Off: the light you set in Picture mode' });
+        ui.toggle(l, 'Warm studio light', D.look, 'studio', { onChange: () => { changed(); fillProps(); renderShots(['close', 'small']); }, title: 'Renders the shots with a warm key light from the right and fire-coloured rims, made for this style. Off: the light you set in Picture mode' });
+        if (D.look.studio) {
+          // where the light comes from: both shots are rendered again once the slider rests
+          const relight = { onChange: () => { changedSoon(); clearTimeout(themeTimer); themeTimer = setTimeout(() => renderShots(['close', 'small']), 700); } };
+          ui.slider(l, 'Side', D.look, 'keyAz', { min: -180, max: 180, step: 1, unit: '°', ...relight, title: 'Where the light comes from, around the character' });
+          ui.slider(l, 'Height', D.look, 'keyEl', { min: -30, max: 89, step: 1, unit: '°', ...relight });
+          ui.slider(l, 'Strength', D.look, 'key', { min: 0, max: 4, step: 0.01, ...ui.pct, ...relight });
+        }
         ui.buttons(l, [{ label: 'Render both again', icon: 'refresh', onClick: () => renderShots(['close', 'small']) }]);
         ui.buttons(props, [{ label: 'Start over', icon: 'rotate-ccw', onClick: () => startOver(), title: 'Start over\nEvery setting of this style back to how it starts' }]);
       }
@@ -901,7 +908,7 @@ export async function openShowcase(host, ctx, panes = {}, opts = {}) {
   function studioLook(base) {
     const s = JSON.parse(base);
     Object.assign(s.grade, { contrast: 0.95, saturation: 1.1, temperature: 0.2 });
-    Object.assign(s.light, { relight: 1, key: 1.6, keyColor: '#ffd9b8', keyAz: 45, keyEl: 50, fill: 0.15, ambient: 0.3, ambientColor: '#cdb6c6', shadowSoft: 0.35 });
+    Object.assign(s.light, { relight: 1, key: D.look.key ?? 1.6, keyColor: '#ffd9b8', keyAz: D.look.keyAz ?? 45, keyEl: D.look.keyEl ?? 50, fill: 0.15, ambient: 0.3, ambientColor: '#cdb6c6', shadowSoft: 0.35 });
     Object.assign(s.highlights, { amount: 2.2, width: 0.75, colorA: D.look.fire, strengthA: 1, colorB: mix(D.look.fire, 1.2), strengthB: 0.9 });
     Object.assign(s.fx, { bloom: 0, grain: 0 });
     return JSON.stringify(s);
@@ -1004,8 +1011,12 @@ export async function openShowcase(host, ctx, panes = {}, opts = {}) {
     const at = hist.at + dir;
     if (at < 0 || at >= hist.list.length) return;
     hist.at = at;
+    const lit = (d) => JSON.stringify([d.look.studio, d.look.studio && [d.look.fire, d.look.key, d.look.keyAz, d.look.keyEl]]);
+    const was = lit(D);
     D = JSON.parse(hist.list[at]);
     redraw(); fillList(); fillProps(); save();
+    // the light the shots were rendered with came back too: render them with it
+    if (lit(D) !== was) { clearTimeout(themeTimer); themeTimer = setTimeout(() => renderShots(['close', 'small']), 300); }
     ctx.syncUndo?.();
   }
   const canUndo = (dir) => (dir < 0 ? hist.at > 0 : hist.at < hist.list.length - 1);
