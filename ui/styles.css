@@ -316,7 +316,7 @@ body .ht-btn.wide { justify-content: flex-start; }
 .sc-av img { width: 100%; height: 100%; object-fit: cover; display: block; }
 .sc-text { flex: 1; min-width: 0; display: flex; flex-direction: column; line-height: 17px; }
 .sc-text b { font-size: 13.5px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.sc-text small { color: var(--text-2); font-size: 11.5px; font-weight: 400; }
+.sc-text small { overflow: hidden; color: var(--text-2); font-size: 11.5px; font-weight: 400; text-overflow: ellipsis; white-space: nowrap; }
 .sc-chev { flex: none; color: var(--icon); display: grid; }
 #skin-menu-wrap .menu { left: 0; right: 0; min-width: 0; }
 /* model and form: the same boxes as everywhere, 6 apart */

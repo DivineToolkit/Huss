@@ -344,11 +344,13 @@ $('skin-menu-wrap').addEventListener('keydown', (e) => {
   else return;
   e.preventDefault(); e.stopPropagation();
 });
-/** The skin card's second line: the game, then Huss and its version. */
+/** The skin card's second line: what is open (the game, then the file or folder it came from); with nothing open,
+ *  what can be. The app's version is in the title bar. */
 ctx.refreshSkinCard = () => {
-  const game = S.loaded || S.root ? ({ league: 'League', deadlock: 'Deadlock' }[S.game] || '') : '';
-  const huss = 'Huss' + (ctx.appVersion ? ' ' + ctx.appVersion.replace(/-.*$/, '') : '');
-  $('skin-sub').textContent = loadingName ? 'Opening ' + loadingName : [game, huss].filter(Boolean).join(' · ');
+  const game = S.loaded || S.root ? (GAME[S.game] || '') : '';
+  const file = S.root ? S.root.split(/[\\/]/).filter(Boolean).pop() : '';
+  $('skin-sub').textContent = loadingName ? 'Opening ' + loadingName : S.root ? [game, file].filter(Boolean).join(' · ') : 'League or Deadlock';
+  $('skin-sub').title = S.root && !loadingName ? S.root : '';
   const sub = $('drop-sub');
   if (sub) sub.textContent = S.root ? 'Opens in place of ' + skinTitle(S.root) : 'A League or Deadlock skin, file or folder';
 };
