@@ -247,7 +247,12 @@ impl Builder {
             }
             let light = gm.light_tex.and_then(|t| self.model.images.get(t as usize));
             match set.as_ref().and_then(|s| s.for_part(&p.name, light)) {
-                Some(m) => gm.params = m.params(),
+                Some(m) => {
+                    if std::env::var("HUSS_PARTS").is_ok() {
+                        println!("material {} <- {}", p.name, m.name);
+                    }
+                    gm.params = m.params()
+                }
                 None => {
                     p.game_material = None;
                     p.normal_tex = None;

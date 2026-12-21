@@ -38,15 +38,18 @@ function openError(path, err) {
 
 
 /** A ZZZ skin opens the first time in the game's own look (its shading, outlines and rims come from the game's
- *  materials): no cinematic light, rims, blur or film finish on top. The user can change it after. */
+ *  materials): no cinematic light, rims, blur or film finish on top. The user can change it after.
+ *  The key is versioned: a skin opened before the viewer-style shading (look "In game" 2) was left on the Cinematic
+ *  look (colour grade, fringe, detail, grain), which is what made Huss's ZZZ characters look unlike skowt.cc's; it gets the
+ *  game look once more. */
 async function gameLookOnce(root) {
-  const done = (await getKey('zzzGameLook')) || [];
+  const done = (await getKey('zzzGameLook2')) || [];
   const key = root.toLowerCase();
   if (done.includes(key)) return;
   applyLook(settings, 'In game');
   settings.dof.enabled = false;
   saveSettings();
-  setKey('zzzGameLook', [...done, key].slice(-500));
+  setKey('zzzGameLook2', [...done, key].slice(-500));
 }
 export async function openSkin(path) {
   if (!ctx.engine) return;

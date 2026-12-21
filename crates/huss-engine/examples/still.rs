@@ -88,6 +88,11 @@ fn main() {
             Some(lib) => lib.load_clips(lib.models[0].id).expect("clips").0,
             None => zzz_clips.clone(),
         };
+        if std::env::var("HUSS_CLIPS").is_ok() {
+            for c in &clips {
+                println!("clip {}", c.name);
+            }
+        }
         let pick = std::env::var("HUSS_CLIP").ok().and_then(|n| clips.iter().position(|c| c.name == n));
         let named: Vec<(&str, &huss_core::anim::Clip)> = clips.iter().map(|c| (c.name.as_str(), c)).collect();
         match pick.or_else(|| huss_engine::pose::find_idle(&named)) {
