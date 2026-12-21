@@ -809,48 +809,17 @@ let dialog = null;
  * Tab stays inside the sheet. `enter`: Enter presses the footer's primary button (not from a text field, a list or
  * another button, which keep their own Enter); leave it off where the primary action writes somewhere that matters.
  */
-export function openSheet(ctx, title, { text, cls = '', onClose, enter = false } = {}) {
-  const ui = ctx.ui, main = document.getElementById('main'), was = document.activeElement;
+export function openSheet(ctx, title, { text, cls = '', onClose, enter = false, dismiss } = {}) {
+  // the app's one dialog frame (ui.sheet): fade, focus trap, Esc, focus back on close. Forms with a lot filled in
+  // (Send to After Effects, the map picker) do not close on a press beside them.
   dialog?.close();
-  const body = ui.el('div', { class: 'vbody' }), foot = ui.el('div', { class: 'vfoot' });
-  const cross = ui.el('button', { type: 'button', class: 'icon', 'data-icon': 'x', 'aria-label': 'Close' });
-  const sheet = ui.el('div', { class: 'vsheet ' + cls, role: 'dialog', 'aria-modal': 'true', 'aria-label': title, tabindex: '-1' }, [
-    ui.el('div', { class: 'vhead' }, [ui.el('h2', { text: title }), cross]), text ? ui.el('p', { text }) : null, body, foot]);
-  const veil = ui.el('div', { class: 'vveil' }, [sheet]);
-  const onKey = (e) => {
-    if (document.querySelector('.pop')) return; // an open list or colour picker takes its own keys
-    e.stopPropagation(); // no app shortcuts behind a dialog
-    if (e.key === 'Escape') { e.preventDefault(); close(); return; }
-    if (e.key === 'Tab') {
-      const all = [...sheet.querySelectorAll('button, input, select, textarea, [tabindex]:not([tabindex="-1"])')].filter((b) => !b.disabled && b.offsetParent);
-      if (!all.length) return;
-      const i = all.indexOf(document.activeElement);
-      const to = e.shiftKey ? (i <= 0 ? all.length - 1 : -1) : (i < 0 || i === all.length - 1 ? 0 : -1);
-      if (to >= 0) { e.preventDefault(); all[to].focus(); }
-      return;
-    }
-    if (enter && e.key === 'Enter' && !e.repeat && !e.ctrlKey && !e.altKey) {
-      const t = e.target;
-      if (t.closest?.('button, input, select, textarea, [role=listbox]')) return;
-      const go = foot.querySelector('button.primary:not([hidden])');
-      if (go && !go.disabled) { e.preventDefault(); go.click(); }
-    }
-  };
-  function close() {
-    if (dialog?.veil !== veil) return;
-    dialog = null;
-    veil.remove();
-    main.inert = false;
-    document.removeEventListener('keydown', onKey);
-    was?.focus?.({ preventScroll: true });
-    onClose?.();
-  }
-  cross.addEventListener('click', close);
-  veil.addEventListener('pointerdown', (e) => { if (e.target === veil) close(); });
-  document.addEventListener('keydown', onKey);
-  main.inert = true;
-  dialog = { veil, close };
-  return { sheet, body, foot, close, show: () => { document.body.append(veil); sheet.focus({ preventScroll: true }); } };
+  const d = ctx.ui.sheet(title, {
+    text, size: '', cls, onClose: () => { if (dialog === d) dialog = null; onClose?.(); },
+    dismiss: dismiss ?? !/after effects|map/i.test(title),
+    onEnter: enter ? () => { const go = d.foot.querySelector('button.primary:not([hidden])'); if (go && !go.disabled) go.click(); } : undefined,
+  });
+  dialog = d;
+  return d;
 }
 
 /** A hint bar; level 'stop' reads as an error. */
