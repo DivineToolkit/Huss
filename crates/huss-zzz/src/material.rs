@@ -126,6 +126,7 @@ impl Mat {
         let outline = if self.f("_Outline", 1.0) > 0.0 { self.f("_OutlineWidth", 1.0) } else { 0.0 };
         p[3] = [self.f("_ShadowColorFadeByZ", 0.0), 1.0, outline, self.f("_MaxOutlineZOffset", 0.0)];
         let white = [1.0f32; 4];
+        p[GameMaterial::LERP] = [self.f("_LerpPosition", 0.5), self.f("_UseMatCapMask", 1.0), (self.f("_MatCap", 1.0) > 0.0) as u32 as f32, 0.0];
         for s in 0..5 {
             let n = |k: &str| Self::slot_name(k, s);
             let rgb = |k: &str, d: [f32; 4]| {
@@ -145,6 +146,12 @@ impl Mat {
             p[at + 5] = [self.f(&n("_ShapeSoftness"), 0.1), self.f(&n("_ModelSize"), 1.0), 0.0, 0.0];
             // emission: the slot's colour, only where the material turns `_Emission` on
             let e = rgb("_EmissionColor", [0.0; 4]);
+            p[GameMaterial::matcap(s)] = [self.f(&n("_MatCapBlendMode"), 2.0), self.f(&n("_MatCapColorBurst"), 0.5), self.f(&n("_MatCapAlphaBurst"), 1.0), 0.0];
+            let t = rgb("_MatCapColorTint", white);
+            p[GameMaterial::matcap_tint(s)] = [t[0], t[1], t[2], 0.0];
+            let rs = rgb("_RimGlowShadowColor", white);
+            p[GameMaterial::rim_shadow(s)] = [rs[0], rs[1], rs[2], self.f(&n("_ShapeFresnelScale"), 0.9)];
+            p[GameMaterial::shape_extra(s)] = [self.f(&n("_ShapeFresnelOffset"), 1.0), self.f(&n("_PerObjectShadowIntensity"), 1.0), 0.0, 0.0];
             p[GameMaterial::emission(s)] = [e[0], e[1], e[2], (self.f("_Emission", 0.0) > 0.5) as u32 as f32];
         }
         p

@@ -494,7 +494,13 @@ pub fn load_mod(src: &Source, ini_rel: &str, name: &str, step: Option<Box<dyn Fn
                 if ts >= 8 && t.len() >= ts * n {
                     for (i, u) in uv.iter_mut().enumerate() {
                         let o = i * ts + 4;
-                        *u = [f16(u16::from_le_bytes([t[o], t[o + 1]])), f16(u16::from_le_bytes([t[o + 2], t[o + 3]]))];
+                        // 28 bytes a vertex (a rigid part such as a hairpin) is COLOR then full floats; the 20 and 24 byte
+                        // layouts of skinned parts carry halves
+                        *u = if ts >= 28 {
+                            [f32_at(&t, o), f32_at(&t, o + 4)]
+                        } else {
+                            [f16(u16::from_le_bytes([t[o], t[o + 1]])), f16(u16::from_le_bytes([t[o + 2], t[o + 3]]))]
+                        };
                     }
                     col = (0..n).map(|i| [t[i * ts], t[i * ts + 1], t[i * ts + 2], t[i * ts + 3]]).collect();
                 } else {

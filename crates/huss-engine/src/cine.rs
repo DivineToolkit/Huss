@@ -783,7 +783,7 @@ impl Cine {
                 sub.anchor.z,
             ],
             ground2: [sub.radius * 30.0, 1.0, self.scene_lit as u32 as f32, 0.0],
-            game: [l.game_shine, l.game_edge, 0.0, 0.0],
+            game: [l.game_shine, l.game_edge, l.game_skowt as u32 as f32, 0.0],
         }
     }
 
@@ -807,6 +807,8 @@ impl Cine {
     }
 
     fn encode_sample(&mut self, enc: &mut wgpu::CommandEncoder, slot: u64, u: &FrameUniform) {
+        let (tw, th) = self.targets.as_ref().map_or((1, 1), |t| (t.width, t.height));
+        self.scene.ensure_rim(&self.device, tw, th);
         let t = self.targets.as_ref().unwrap();
         if u.key_dir[3] > 0.5 {
             self.scene.draw_shadow(enc, 1, slot);

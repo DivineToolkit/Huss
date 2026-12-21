@@ -302,6 +302,13 @@ pub struct Highlights {
     pub game_shine: f32,
     /// Game-shaded parts (ZZZ): a thin light line round the silhouette, in each part's rim colour.
     pub game_edge: f32,
+    /// Game-shaded parts (ZZZ): 1 draws them as skowt.cc's viewer does, 0 as the game's own shader port.
+    #[serde(default = "one")]
+    pub game_skowt: f32,
+}
+
+fn one() -> f32 {
+    1.0
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

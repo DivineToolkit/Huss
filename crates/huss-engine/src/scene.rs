@@ -182,6 +182,9 @@ pub struct Scene {
     env: wgpu::TextureView,
     env_ready: bool,
     dummy_depth: (wgpu::TextureView, wgpu::TextureView),
+    /// The character's depth from the camera (the rim light reads it), and its size.
+    rim: wgpu::TextureView,
+    rim_size: (u32, u32),
     white: wgpu::TextureView,
     flat_normal: wgpu::TextureView,
     pub frame_bind: wgpu::BindGroup,
@@ -484,6 +487,8 @@ impl Scene {
                     wgpu::ShaderStages::FRAGMENT,
                     wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                 ),
+                // the character's own depth, for the depth-gap rim light
+                tex_entry(7, wgpu::TextureSampleType::Depth, d2),
             ],
         });
         let model_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -649,8 +654,11 @@ impl Scene {
             &dfg,
             &env,
             &clamp_samp,
+            &dummy_depth.0,
         );
         Self {
+            rim: dummy_depth.0.clone(),
+            rim_size: (1, 1),
             frame_bind,
             frame_bind_shadow,
             frame_layout,
@@ -686,9 +694,21 @@ impl Scene {
             &self.dfg,
             &self.env,
             &self.clamp_samp,
+            &self.rim,
         );
         self.frame_bind = a;
         self.frame_bind_shadow = b;
+    }
+
+    /// The character's depth texture at the picture's size (made when the size changes).
+    pub fn ensure_rim(&mut self, device: &wgpu::Device, w: u32, h: u32) {
+        if self.rim_size == (w, h) {
+            return;
+        }
+        let usage = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING;
+        self.rim = tex2d(device, w.max(1), h.max(1), DEPTH, usage, "rim depth").create_view(&Default::default());
+        self.rim_size = (w, h);
+        self.rebuild_frame_binds(device);
     }
 
     /// Builds the room reflections (once) for lit models.
@@ -1089,19 +1109,19 @@ impl Scene {
                 0 => ("vs_scene", Some("fs_scene")),
                 4 => ("vs_outline", Some("fs_outline")),
                 5 => ("vs_scene", Some("fs_push_back")),
-                6 => ("vs_scene", Some("fs_depth")),
+                6 | 7 => ("vs_scene", Some("fs_depth")),
                 1 => ("vs_shadow_key", Some("fs_shadow")),
                 2 => ("vs_shadow_sky", Some("fs_shadow")),
                 _ => ("vs_ground", Some("fs_ground")),
             };
-            let shadow = kind == 1 || kind == 2;
+            let shadow = kind == 1 || kind == 2 || kind == 7;
             // three.js draws single-sided parts' back faces into the shadow map (shadowSide)
             // an outline is the mesh blown up a little with only its back faces drawn (inverted hull)
             let cull = if kind == 4 {
                 Some(wgpu::Face::Front)
             } else if two_sided {
                 None
-            } else if shadow {
+            } else if shadow && kind != 7 {
                 Some(wgpu::Face::Front)
             } else {
                 Some(wgpu::Face::Back)
@@ -1199,6 +1219,7 @@ impl Scene {
                 }
                 wanted.push((1, ds, 0, 1));
                 wanted.push((2, ds, 0, 1));
+                wanted.push((7, ds, 0, 1));
             }
         }
         for (k, ds, b, s) in wanted {
@@ -1248,6 +1269,31 @@ impl Scene {
         slot: u64,
         ground: bool,
     ) {
+        // the character's depth alone first: the rim light looks a few pixels out along each surface for a drop in it
+        if let Some(m) = &self.model {
+            let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("rim depth"),
+                color_attachments: &[],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &self.rim,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(1.0),
+                        store: wgpu::StoreOp::Store,
+                    }),
+                    stencil_ops: None,
+                }),
+                ..Default::default()
+            });
+            pass.set_bind_group(0, &self.frame_bind_shadow, &[(slot * FRAME_STRIDE) as u32]);
+            self.bind_vertices(&mut pass, m);
+            if m.toon {
+                for p in m.parts.iter().filter(|p| p.visible && p.count > 0 && p.alpha != AlphaMode::Blend && matches!(p.role, Role::Normal)) {
+                    pass.set_pipeline(&self.pipelines[&(7, p.double_sided(), 0, 1)]);
+                    pass.set_bind_group(2, &p.bind, &[]);
+                    pass.draw_indexed(p.start..p.start + p.count, 0, 0..1);
+                }
+            }
+        }
         let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("scene"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -1349,8 +1395,9 @@ fn frame_binds(
     dfg: &wgpu::TextureView,
     env: &wgpu::TextureView,
     clamp_samp: &wgpu::Sampler,
+    rim: &wgpu::TextureView,
 ) -> (wgpu::BindGroup, wgpu::BindGroup) {
-    let make = |key: &wgpu::TextureView, sky: &wgpu::TextureView| {
+    let make = |key: &wgpu::TextureView, sky: &wgpu::TextureView, rim: &wgpu::TextureView| {
         device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("frame"),
             layout,
@@ -1387,8 +1434,12 @@ fn frame_binds(
                     binding: 6,
                     resource: wgpu::BindingResource::Sampler(clamp_samp),
                 },
+                wgpu::BindGroupEntry {
+                    binding: 7,
+                    resource: wgpu::BindingResource::TextureView(rim),
+                },
             ],
         })
     };
-    (make(maps.0, maps.1), make(dummy.0, dummy.1))
+    (make(maps.0, maps.1, rim), make(dummy.0, dummy.1, dummy.0))
 }

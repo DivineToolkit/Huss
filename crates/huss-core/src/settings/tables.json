@@ -41,7 +41,8 @@
    "angleB": 20,
    "strengthB": 0.45,
    "gameShine": 1,
-   "gameEdge": 0
+   "gameEdge": 0,
+   "gameSkowt": 1
   },
   "grade": {
    "exposure": 0,
@@ -780,13 +781,17 @@
   "In game": {
    "light": {
     "relight": 0,
+    "key": 1,
     "keyColor": "#ffffff",
-    "keyAz": 0,
-    "keyEl": 25,
-    "follow": true,
-    "ambient": 0.4,
+    "keyAz": -19.3,
+    "keyEl": 23,
+    "follow": false,
+    "fill": 0,
+    "ambient": 0,
     "ambientColor": "#ffffff",
-    "shadows": false
+    "shadows": true,
+    "shadowSoft": 0,
+    "ground": 0
    },
    "highlights": {
     "amount": 0,

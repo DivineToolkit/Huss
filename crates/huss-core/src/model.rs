@@ -95,7 +95,7 @@ pub struct GameMaterial {
 }
 
 /// Number of vec4s in `GameMaterial::params`.
-pub const GAME_PARAMS: usize = 39;
+pub const GAME_PARAMS: usize = 60;
 
 impl GameMaterial {
     /// Index of a value in `params`:
@@ -111,6 +111,23 @@ impl GameMaterial {
     /// Index of sub-material s's emission: `_EmissionColor{s}` rgb and `_Emission` (0 or 1) in w.
     pub const fn emission(s: usize) -> usize {
         34 + s
+    }
+
+    /// Index of the skowt-style extras: 39 `_LerpPosition, _UseMatCapMask, _MatCap on, 0`; per sub-material s:
+    /// 40 + s matcap `_MatCapBlendMode, _MatCapColorBurst, _MatCapAlphaBurst, 0`; 45 + s `_MatCapColorTint` rgb;
+    /// 50 + s `_RimGlowShadowColor` rgb + `_ShapeFresnelScale`; 55 + s `_ShapeFresnelOffset, _PerObjectShadowIntensity`.
+    pub const LERP: usize = 39;
+    pub const fn matcap(s: usize) -> usize {
+        40 + s
+    }
+    pub const fn matcap_tint(s: usize) -> usize {
+        45 + s
+    }
+    pub const fn rim_shadow(s: usize) -> usize {
+        50 + s
+    }
+    pub const fn shape_extra(s: usize) -> usize {
+        55 + s
     }
 }
 

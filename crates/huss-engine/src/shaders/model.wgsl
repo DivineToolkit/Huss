@@ -51,6 +51,8 @@ struct Part {
 @group(0) @binding(4) var dfg_lut: texture_2d<f32>;
 @group(0) @binding(5) var env_map: texture_cube<f32>;
 @group(0) @binding(6) var clamp_samp: sampler;
+// the character's own depth from the camera (a prepass), for the rim light
+@group(0) @binding(7) var rim_depth: texture_depth_2d;
 
 @group(1) @binding(0) var<storage, read> bones: array<mat4x4<f32>>;
 @group(1) @binding(1) var<uniform> model: ModelInfo;
@@ -64,7 +66,7 @@ struct Part {
 @group(2) @binding(5) var light_tex: texture_2d<f32>;
 @group(2) @binding(6) var mat_tex: texture_2d<f32>;
 struct Game {
-    v: array<vec4<f32>, 39>,
+    v: array<vec4<f32>, 60>,
 };
 @group(2) @binding(7) var<uniform> gm: Game;
 
@@ -86,6 +88,7 @@ struct VOut {
     @location(4) key_coord: vec4<f32>,
     @location(5) sky_coord: vec4<f32>,
     @location(6) face: vec2<f32>,          // ZZZ faces: the key light's side of the face, -1..1 (0 in front)
+    @location(7) face_fwd: vec2<f32>,      // ZZZ faces: where the face looks on the ground (x, z)
 };
 
 struct Skinned {
@@ -136,8 +139,10 @@ fn vs_scene(v: VIn) -> VOut {
     o.key_coord = shadow_coord(f.key_shadow, s.pos, wn, f.key_color.w);
     o.sky_coord = shadow_coord(f.sky_shadow, s.pos, wn, f.sky_color.w);
     o.face = vec2(0.0);
+    o.face_fwd = vec2(0.0, 1.0);
     if (part.game.x > 1.5) {
         o.face = vec2(face_side(), 0.0);
+        o.face_fwd = face_forward();
     }
     return o;
 }
@@ -307,7 +312,7 @@ fn fs_scene(i: VOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f3
     }
     if (role > 6.5) {
         // the game's eye layers: colour and opacity from its eye colour table (in the vertex colours) times the texture
-        return vec4(diffuse.rgb * f.look.y, diffuse.a);
+        return vec4(diffuse.rgb * f.look.y * select(1.0, 2.0, f.game.z > 0.5), diffuse.a);
     }
     if (role > 5.5) {
         // the game shades it from a colour table the mods don't carry: a cool shade in its place
@@ -595,8 +600,174 @@ fn game_shape_albedo(albedo: vec3<f32>, ndl: f32, nl2: f32, use_map_n: bool) -> 
     return mix(m, p, saturate(nl2));
 }
 
+
+// ------------------------------------------------------------------ ZZZ as skowt.cc's viewer draws it
+// A port of the viewer's own body, hair and face programs (GLSL, captured from the page) with the values its
+// material recipe feeds them. The light is white and fixed in the world; there is no ambient term (the shallow and
+// shadow colours are the shade); colours of the material are raised to 2.2 as the viewer does.
+
+const SK_SHADOW_BAND: f32 = 0.25;
+const SK_SPEC_SCALE: f32 = 3.0;
+const SK_BIAS: f32 = -1.0;
+
+fn sk_c(c: vec3<f32>) -> vec3<f32> {
+    return pow(max(c, vec3(0.0)), vec3(2.2));
+}
+
+// GLSL smoothstep for a < b
+fn sk_step(a: f32, b: f32, x: f32) -> f32 {
+    let t = saturate((x - a) / (b - a));
+    return t * t * (3.0 - 2.0 * t);
+}
+
+fn sk_slot(uv: vec2<f32>) -> i32 {
+    if (part.game.y < 0.5) {
+        return 0;
+    }
+    let d = vec2<f32>(textureDimensions(light_tex));
+    let px = vec2<i32>(clamp(fract(uv) * d, vec2(0.0), d - 1.0));
+    return game_slot(textureLoad(light_tex, px, 0).r);
+}
+
+fn skowt_standard(i: VOut, front: bool) -> vec3<f32> {
+    let uv = i.uv;
+    let diff = textureSampleBias(map_tex, tex_samp, uv, SK_BIAS).rgb;
+    let nm = select(vec4(0.5, 0.5, 0.5, 1.0), textureSampleBias(normal_tex, tex_samp, uv, SK_BIAS), part.game.w > 0.5);
+    let mm = select(vec4(1.0, 0.0, 0.0, 1.0), textureSampleBias(light_tex, tex_samp, uv, SK_BIAS), part.game.y > 0.5);
+    let am = select(vec4(1.0, 0.5, 0.0, 1.0), textureSampleBias(mat_tex, tex_samp, uv, SK_BIAS), part.game.z > 0.5);
+    let id = sk_slot(uv);
+
+    // the normal map on the screen-derivative frame; the green runs the other way
+    let face = select(-1.0, 1.0, front);
+    var ng = normalize(i.normal);
+    if (part.pbr.z > 0.5) {
+        ng *= face;
+    }
+    var n = ng;
+    if (part.game.w > 0.5) {
+        var tbn = tangent_frame(-i.view_pos, ng, uv);
+        if (part.pbr.z > 0.5) {
+            tbn[0] *= face;
+            tbn[1] *= face;
+        }
+        let xy = (nm.rg * 2.0 - 1.0) * vec2(1.0, -1.0) * gm.v[1].w;
+        let nz = sqrt(max(1.0 - dot(xy, xy), 0.0));
+        n = normalize(tbn * vec3(xy, nz));
+    }
+    let N = view_to_world(n);
+    let ngw = view_to_world(ng);
+    let L = view_to_world(f.key_dir.xyz);
+    let V = view_to_world(normalize(i.view_pos));
+    let H = normalize(L + V);
+    let ndl = dot(N, L);
+    let light = f.key_color.rgb * RECIPROCAL_PI;
+
+    // half lambert, moved by the map's shadow bias and the ao, into lit, the shallow tone, then the deep one
+    let lerp_pos = gm.v[39].x;
+    let x = (ndl * 0.5 + 0.5) + (nm.b - 0.5) - (1.0 - am.r) * 0.5;
+    let w = max(gslot(id, 0).w, 0.002);
+    var lit = sk_step(lerp_pos - w, lerp_pos + w, x);
+    lit = mix(lit, min(lit, game_cast(i)), clamp(gm.v[GM_EXTRA + id].y, 0.0, 1.0));
+    let deep = 1.0 - sk_step(lerp_pos - SK_SHADOW_BAND - w, lerp_pos - SK_SHADOW_BAND + w, x);
+    var shade = mix(sk_c(gslot(id, 0).rgb), sk_c(gslot(id, 1).rgb), deep);
+    shade = mix(shade, vec3(1.0), lit);
+
+    let base = diff * (1.0 - mm.g * gm.v[1].y);
+    var col = base * shade * light;
+
+    // toon specular: a blinn lobe as tight as the gloss, cut to a band; hair draws its shape in the gloss channel
+    let gloss = mm.b;
+    let sl3 = gslot(id, 3);
+    let ts = max(gslot(id, 1).w, 0.005);
+    let spec_c = sk_c(gslot(id, 2).rgb);
+    let spec_col = mix(spec_c, spec_c * diff * 2.0, mm.g);
+    var spec: f32;
+    if (sl3.w > 0.5) {
+        let soft = gslot(id, 5).x;
+        let fresnel_scale = gm.v[GM_RIMSH + id].w;
+        let facing = dot(N, V) * fresnel_scale - (1.0 - gm.v[GM_EXTRA + id].x);
+        spec = sk_step(0.0, max(soft, 0.005), facing) * sk_step(0.5 - ts, 0.5 + ts, gloss * 2.5) * mix(0.25, 1.0, lit);
+    } else {
+        let lobe = pow(max(dot(N, H), 0.0), exp2(gloss * 9.0 + 2.0));
+        spec = sk_step(0.5 - ts, 0.5 + ts, lobe * gslot(id, 2).w) * gloss * mix(0.2, 1.0, lit);
+    }
+    col += spec_col * spec * gm.v[1].x * SK_SPEC_SCALE * light;
+    col += sk_rim(i, n, diff, lit, id, light);
+    return col;
+}
+
+const GM_EXTRA: i32 = 55;
+const GM_RIMSH: i32 = 50;
+
+// the rim: where the depth a few pixels out along the normal drops away (the silhouette and inner edges), brighter
+// on the light's side. Depths are the character's own, from the prepass.
+fn rim_dist(p: vec2<i32>) -> f32 {
+    let d = textureDimensions(rim_depth);
+    let q = clamp(p, vec2(0), vec2<i32>(d) - 1);
+    let z = textureLoad(rim_depth, q, 0);
+    return f.proj[3][2] / (z + f.proj[2][2]);
+}
+
+fn sk_rim(i: VOut, n: vec3<f32>, diff: vec3<f32>, lit: f32, id: i32, light: vec3<f32>) -> vec3<f32> {
+    let dims = vec2<f32>(textureDimensions(rim_depth));
+    let o2 = select(vec2(0.0), normalize(n.xy), length(n.xy) > 1e-4);
+    // the screen's y runs down in the texture
+    let off = vec2(o2.x, -o2.y) * (3.0 * (dims.y / 1080.0));
+    let here = vec2<i32>(floor(i.clip.xy));
+    let gap = rim_dist(here + vec2<i32>(round(off))) - rim_dist(here);
+    let edge = sk_step(0.03 * ZZZ_UNITS, 0.06 * ZZZ_UNITS, gap) * sk_step(0.0, 0.3, 1.0 - abs(n.z));
+    let lv = f.key_dir.xy;
+    let toward = saturate(dot(o2, select(vec2(0.0), normalize(lv), length(lv) > 1e-4)) * 0.5 + 0.5);
+    let rim = mix(vec3(1.0), diff, 0.5) * mix(sk_c(gm.v[GM_RIMSH + id].rgb) * 0.3, sk_c(gslot(id, 3).rgb), toward * lit) * light;
+    return rim * edge * 0.35;
+}
+
+fn skowt_face(i: VOut) -> vec3<f32> {
+    let uv = i.uv;
+    let diff = textureSampleBias(map_tex, tex_samp, uv, SK_BIAS).rgb;
+    let v6z = 0.9 - 0.2 * f32(u32(round(i.color.b * 255.0)) & 3u);
+    let id = select(select(0, 1, v6z < 0.8), 2, v6z < 0.6);
+    let side = i.face.x;
+    let a = abs(side);
+    let right = side > 0.0;
+    let fm = textureSampleBias(light_tex, tex_samp, uv, 0.0);
+    let fm_m = textureSampleBias(light_tex, tex_samp, vec2(1.0 - uv.x, uv.y), 0.0);
+    let sdf = select(fm.r, fm_m.r, right) + (fm.g - 0.5);
+    let w = 0.02;
+    let lit_sdf = sk_step(a - w, a + w, sdf);
+    var n = normalize(i.normal);
+    n = view_to_world(n);
+    let L = view_to_world(f.key_dir.xyz);
+    let wn = max(gslot(id, 0).w, 0.002);
+    let lerp_pos = gm.v[39].x;
+    let lit_n = sk_step(lerp_pos - wn, lerp_pos + wn, dot(n, L) * 0.5 + 0.5);
+    var lit = mix(lit_n, lit_sdf, fm.a);
+    lit = min(lit, game_cast(i));
+    let light = f.key_color.rgb * RECIPROCAL_PI;
+    var col = diff * mix(sk_c(gslot(id, 0).rgb), vec3(1.0), lit) * light;
+    // the nose line, once the face turns far enough from the viewer
+    let V = view_to_world(normalize(i.view_pos));
+    let vh = normalize(vec2(V.x, V.z) + vec2(0.00001, 0.0));
+    let turned = 1.0 - sk_step(gm.v[2].z - 0.1, gm.v[2].z, dot(vh, i.face_fwd));
+    col = mix(col, diff * sk_c(gslot(0, 4).rgb) * 0.4, fm.b * turned);
+    return col;
+}
+
+// the face's forward on the ground (x, z), from the root bone
+fn face_forward() -> vec2<f32> {
+    var fwd = vec3(0.0, 0.0, 1.0);
+    let root = i32(gm.v[3].y) - 1;
+    if (root >= 0 && model.flags.x > 0.5) {
+        fwd = (bones[root] * vec4(fwd, 0.0)).xyz;
+    }
+    return normalize(vec2(fwd.x, fwd.z) + vec2(0.00001, 0.0));
+}
+
 // NapAvatarStandard (body, hair, clothes)
 fn game_standard(tex: vec4<f32>, i: VOut, front: bool) -> vec3<f32> {
+    if (f.game.z > 0.5) {
+        return skowt_standard(i, front);
+    }
     let p1 = gm.v[1];
     var albedo = tex.rgb * gm.v[0].rgb;
     let lm = select(vec4(1.0, 0.0, 0.0, 1.0), textureSample(light_tex, tex_samp, i.uv), part.game.y > 0.5);
@@ -712,7 +883,7 @@ fn face_side() -> f32 {
     let l2 = normalize(vec2(lat.x, lat.z) + vec2(0.0, 0.00001));
     let lw = view_to_world(f.key_dir.xyz);
     // the game's root frame has x up: a light from above is counted a little toward the front
-    var h = vec2(lw.x, lw.z) + 0.5 * abs(lw.y) * f2;
+    var h = vec2(lw.x, lw.z) + select(0.5 * abs(lw.y), 0.0, f.game.z > 0.5) * f2;
     h = normalize(h + vec2(0.0, 0.00001));
     return atan2(dot(h, l2), dot(h, f2)) * RECIPROCAL_PI;
 }
@@ -743,6 +914,9 @@ fn line_tone(c: vec3<f32>, lit: f32) -> vec3<f32> {
 // NapAvatarStandardFace: its shade line from the face shadow map (red: when each point goes into shade as the
 // light swings round; alpha: how much the map rules there), the rest as the body's bands.
 fn game_face(tex: vec4<f32>, i: VOut) -> vec3<f32> {
+    if (f.game.z > 0.5) {
+        return skowt_face(i);
+    }
     var albedo = tex.rgb * gm.v[0].rgb;
     let bits = u32(round(i.color.b * 255.0));
     let by_map = (bits & 16u) != 0u;
@@ -820,6 +994,10 @@ fn vs_outline(v: VIn) -> OOut {
         // the material's own width (`_Outline` x `_OutlineWidth`). No `_MaxOutlineZOffset` push: it would read the
         // vertex blue as a weight, but the game keeps bit flags there (see game_standard / game_face)
         w *= gm.v[3].z;
+        if (f.game.z > 0.5) {
+            // skowt: about 0.9 px at 1080 tall, whatever the distance or lens
+            w = 0.9 * 2.0 * max(mv.z * -1.0, 0.01) / (f.proj[1][1] * 1080.0) * part.extra.z * clamp(v.color.r * 2.0, 0.0, 1.0) * gm.v[3].z;
+        }
     }
     o.clip = f.proj * vec4(mv.xyz + n * w, 1.0);
     o.uv = v.uv;
@@ -848,6 +1026,10 @@ fn fs_outline(i: OOut) -> @location(0) vec4<f32> {
             slot = select(select(0, 1, v6z < 0.8), 2, v6z < 0.6);
         }
         let oc = gslot(slot, 4);
+        if (f.game.z > 0.5) {
+            // skowt: the colour squared, times the slot's outline colour, a fifth as bright
+            return vec4(d.rgb * d.rgb * sk_c(oc.rgb) * 0.2 * f.look.y, 1.0);
+        }
         let albedo = saturate(mix(vec3(1.0), d.rgb * gm.v[0].rgb * (1.0 - metal), oc.a));
         let lw = view_to_world(f.key_dir.xyz);
         let lit = 0.7 + 0.3 * saturate((dot(view_to_world(normalize(i.normal)), lw) - 0.28) * 10.0);

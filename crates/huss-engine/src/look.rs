@@ -68,6 +68,8 @@ pub struct Look {
     pub roughness: f32,
     pub game_shine: f32,
     pub game_edge: f32,
+    /// ZZZ parts shaded as skowt.cc does (else the game's own port); HUSS_ZZZ_SHADING=game turns it off.
+    pub game_skowt: bool,
     // lights (three.js physical units: intensity PI lights a white surface to 1.0)
     pub key_color: Vec3,
     pub key_intensity: f32,
@@ -178,6 +180,7 @@ impl Look {
             roughness: 1.0 - 0.65 * h.shine,
             game_shine: h.game_shine,
             game_edge: h.game_edge,
+            game_skowt: h.game_skowt > 0.5 && std::env::var("HUSS_ZZZ_SHADING").map_or(true, |v| v != "game"),
             key_color: v3(hex_linear(&l.key_color)),
             key_intensity: l.key * PI,
             key_shadow: l.shadows,
