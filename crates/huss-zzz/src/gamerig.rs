@@ -1139,7 +1139,7 @@ pub(crate) fn apply(b: &mut crate::mesh::Builder, dir: &Path) -> Result<Vec<Clip
             if idx.is_empty() {
                 continue;
             }
-            let game = (label == "Face" && face_map.is_some()).then(|| face_mat.as_ref().map(|fm| Box::new(fm.game_material(face_map, None)))).flatten();
+            let game = (matches!(label, "Face" | "Eye whites") && face_map.is_some()).then(|| face_mat.as_ref().map(|fm| Box::new(fm.game_material(face_map, None)))).flatten();
             let start = b.model.indices.len() as u32;
             b.model.indices.extend(idx.iter().map(|i| i + first));
             b.model.parts.push(huss_core::model::Part {

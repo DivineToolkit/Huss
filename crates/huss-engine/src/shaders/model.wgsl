@@ -293,7 +293,9 @@ fn tangent_frame(eye_pos: vec3<f32>, surf_norm: vec3<f32>, uv: vec2<f32>) -> mat
 @fragment
 fn fs_scene(i: VOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
     // map_fragment, color_fragment, alphatest_fragment
-    var diffuse = part.color * textureSample(map_tex, tex_samp, i.uv);
+    // (the irises and eye layers in skowt.cc's look sample a mip sharper, as its viewer does)
+    let eye_bias = select(0.0, SK_BIAS, f.game.z > 0.5 && (part.extra.w > 1.5 && part.extra.w < 2.5 || part.extra.w > 6.5));
+    var diffuse = part.color * textureSampleBias(map_tex, tex_samp, i.uv, eye_bias);
     if (part.flags.w > 0.5) {
         diffuse *= i.color;
     }
@@ -310,9 +312,17 @@ fn fs_scene(i: VOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f3
     if (role > 3.5 && role < 4.5) {
         return vec4(diffuse.rgb * f.look.y, 1.0);
     }
+    if (role > 1.5 && role < 2.5 && f.game.z > 0.5) {
+        // skowt.cc draws the irises in the eye layer pass: the face texture unlit, times the colour table's
+        // last entry (grey 153, doubled), over the face
+        return vec4(diffuse.rgb * f.look.y * 1.2, 1.0);
+    }
     if (role > 6.5) {
         // the game's eye layers: colour and opacity from its eye colour table (in the vertex colours) times the texture
-        return vec4(diffuse.rgb * f.look.y * select(1.0, 2.0, f.game.z > 0.5), diffuse.a);
+        // skowt.cc draws no dark lid shadow on Belle (rows 1 and 2 of the table, brown at 60% and 40%): the eye
+        // white stays clean up to the lashes and the iris top keeps its painted stripes
+        let dark_lid = f.game.z > 0.5 && i.color.r < 0.2 && i.color.a > 0.3 && i.color.a < 0.7;
+        return vec4(diffuse.rgb * f.look.y * select(1.0, 2.0, f.game.z > 0.5), select(diffuse.a, 0.0, dark_lid));
     }
     if (role > 5.5) {
         // the game shades it from a colour table the mods don't carry: a cool shade in its place

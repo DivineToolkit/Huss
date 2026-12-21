@@ -135,6 +135,17 @@ fn main() {
                 cine.borrow_mut().set_angle(t, h);
             }
         }
+        // HUSS_SHIFT="x,y,z": move the camera's target (model units); HUSS_ZOOM=f: the distance times f
+        if let Ok(v) = std::env::var("HUSS_SHIFT") {
+            let p: Vec<f32> = v.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+            if p.len() == 3 {
+                cine.borrow_mut().orbit.target += glam::Vec3::new(p[0], p[1], p[2]);
+            }
+        }
+        if let Some(z) = std::env::var("HUSS_ZOOM").ok().and_then(|z| z.parse::<f32>().ok()) {
+            cine.borrow_mut().orbit.distance *= z;
+        }
+        println!("camera target {:?} distance {}", cine.borrow().orbit.target, cine.borrow().orbit.distance);
         let t = std::time::Instant::now();
         let ev = block_on(jobs::auto_exposure(&cine));
         let px = block_on(jobs::render_still(&cine, w, h, samples, |_| {})).expect("render");

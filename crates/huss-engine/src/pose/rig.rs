@@ -204,6 +204,7 @@ pub struct Rig {
     morphs: Vec<huss_core::model::Morph>,
     morph_by_hash: HashMap<u32, usize>,
     morph_w: Vec<f32>,
+    zzz: bool,
     morph_base: (usize, Vec<[f32; 3]>),
 }
 
@@ -476,6 +477,7 @@ impl Rig {
             scratch: Vec::new(),
             morph_by_hash: model.morphs.iter().enumerate().map(|(i, m)| (m.hash, i)).collect(),
             morph_w: vec![0.0; model.morphs.len()],
+            zzz: model.game == "zzz",
             morph_base: {
                 let span = model.morphs.iter().flat_map(|m| m.vertices.iter().copied()).filter(|&v| (v as usize) < nv);
                 let lo = span.clone().min().unwrap_or(0) as usize;
@@ -773,6 +775,13 @@ impl Rig {
                 let k = nx.weight.min(1.0);
                 for (a, b) in w.iter_mut().zip(&w2) {
                     *a += (b - *a) * k;
+                }
+            }
+            if self.zzz {
+                // skowt.cc's viewer, and so the game's face, applies a blend shape from 0 up; the clips' curves
+                // dip below it (eye open -0.23, mouth -0.56) and following them pulls the lids out of shape
+                for a in w.iter_mut() {
+                    *a = a.max(0.0);
                 }
             }
             self.set_morph_weights(w);
