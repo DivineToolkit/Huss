@@ -461,11 +461,14 @@ export function buildPanel() {
   // what the PNG will be (size, quality, trim) as labelled boxes, then the main action, then the other exports
   const bar = $('export-bar');
   const quiet = () => { saveSettings(s); pushQuiet(); };
-  ui.select(bar, 'Size', s.export, 'size', [
+  // size and quality: one under the other, or side by side when the window is short (picture.css)
+  const pair = ui.el('div', { class: 'ex-pair' });
+  bar.append(pair);
+  ui.select(pair, 'Size', s.export, 'size', [
     ['1920x1080', '1920 × 1080', 'HD'], ['2560x1440', '2560 × 1440', '2K'], ['3840x2160', '3840 × 2160', '4K'], ['1280x720', '1280 × 720'], '-',
     ['1080x1080', '1080 × 1080', 'Square'], ['2160x2160', '2160 × 2160', 'Square'], ['1080x1350', '1080 × 1350', '4:5'], ['1080x1920', '1080 × 1920', 'Story'],
   ], { onChange: () => { ctx.layout(); quiet(); ctx.touchPreviews(); ctx.updateReadout(); }, title: 'Picture size' });
-  ui.select(bar, 'Quality', s.export, 'samples', [[128, 'Draft', 'Fast'], [512, 'High'], [1536, 'Best', 'Slow']], { onChange: quiet, title: 'How clean the light is. Higher takes longer' });
+  ui.select(pair, 'Quality', s.export, 'samples', [[128, 'Draft', 'Fast'], [512, 'High'], [1536, 'Best', 'Slow']], { onChange: quiet, title: 'How clean the light is. Higher takes longer' });
   ui.toggle(bar, 'Trim empty space', s.export, 'trim', { onChange: quiet, title: 'Crops the PNG tightly around the character' });
   // the main action alone on its row, the two others share the row under it
   ui.buttons(bar, [
