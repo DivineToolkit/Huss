@@ -184,3 +184,10 @@ body.empty #busy .busy-bar { display: block; position: static; flex: 0 0 100%; h
 #drop .dz-text b { color: var(--text); font-size: 14px; font-weight: 600; }
 #drop .dz-text small { color: var(--text-2); font-size: 12px; }
 #drop .dz-text small:empty { display: none; }
+
+/* ------------------------------------------------------------ the skin card while a skin opens */
+.skin-card .sc-av { position: relative; }
+.skin-card.loading .sc-av::after { content: ""; position: absolute; inset: 0; margin: auto; width: 16px; height: 16px; box-sizing: border-box; border: 2px solid rgb(255 255 255 / .18); border-top-color: var(--text); border-radius: 50%; animation: spin .8s linear infinite; }
+.skin-card.loading .sc-av::before { content: ""; position: absolute; inset: 0; background: rgb(17 17 19 / .7); }
+.skin-card.loading .sc-av > :is(svg, img) { opacity: .5; }
+.skin-card.loading #skin-sub { color: var(--text-2); }

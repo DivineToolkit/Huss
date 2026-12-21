@@ -39,6 +39,7 @@ export async function openSkin(path) {
   if (opening || S.exporting) { ctx.toast(S.exporting ? 'Wait for the export to finish, then open the skin.' : 'Wait for the other skin to open first.'); return; }
   opening = true;
   ctx.busy('Opening ' + skinTitle(path));
+  cardLoading(skinTitle(path));
   // the first Deadlock skin downloads the decoder (s2v): its progress shows in place of "Opening skin"
   let fetching = false;
   const watch = setInterval(async () => {
@@ -62,9 +63,20 @@ export async function openSkin(path) {
     ctx.toast(openError(path, err), 'error');
   } finally {
     ctx.busy(null);
+    cardLoading(null);
   }
 }
 ctx.openSkin = openSkin;
+
+/** The skin card while a skin opens: a spinner on its picture and "Opening <name>" under the current name. */
+let loadingName = null;
+function cardLoading(name) {
+  loadingName = name;
+  const card = $('btn-skin');
+  card.classList.toggle('loading', !!name);
+  card.setAttribute('aria-busy', String(!!name));
+  ctx.refreshSkinCard();
+}
 
 function buildModelRow() {
   const row = $('model-row');
@@ -336,7 +348,7 @@ $('skin-menu-wrap').addEventListener('keydown', (e) => {
 ctx.refreshSkinCard = () => {
   const game = S.loaded || S.root ? ({ league: 'League', deadlock: 'Deadlock' }[S.game] || '') : '';
   const huss = 'Huss' + (ctx.appVersion ? ' ' + ctx.appVersion.replace(/-.*$/, '') : '');
-  $('skin-sub').textContent = [game, huss].filter(Boolean).join(' · ');
+  $('skin-sub').textContent = loadingName ? 'Opening ' + loadingName : [game, huss].filter(Boolean).join(' · ');
   const sub = $('drop-sub');
   if (sub) sub.textContent = S.root ? 'Opens in place of ' + skinTitle(S.root) : 'A League or Deadlock skin, file or folder';
 };
