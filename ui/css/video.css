@@ -28,8 +28,9 @@ body.rendering .vsafe { display: none; }
 /* the flipbook's place in the move, while the pointer is on the tile */
 #left .vmoves .tile .vrun { position: absolute; left: 0; bottom: 0; width: 0; height: 2px; background: var(--text); opacity: 0; transition: opacity .15s; }
 #left .vmoves .tile.flip .vrun { opacity: .8; }
-/* before its frames are drawn: a calm sheen instead of an empty black box */
-#left .vmoves .tile.waiting .img::after { content: ""; position: absolute; inset: 0; background: linear-gradient(100deg, transparent 30%, rgb(255 255 255 / .05) 50%, transparent 70%) 0 0 / 220% 100%; animation: vsheen 1.4s linear infinite; }
+/* until its first frame is drawn: the same quiet sheen as the pose and animation tiles, not an empty black box */
+#left .vmoves .tile.waiting .img::after { content: ""; position: absolute; inset: 0; background: linear-gradient(100deg, var(--bg) 30%, #141416 50%, var(--bg) 70%) 0 0 / 300% 100%; animation: vtile-wait 1.4s linear infinite; }
+@keyframes vtile-wait { from { background-position: 100% 0; } to { background-position: -50% 0; } }
 @keyframes vsheen { from { background-position: 120% 0; } to { background-position: -120% 0; } }
 @media (prefers-reduced-motion: reduce) { #left .vmoves .tile.waiting .img::after { animation: none; } }
 
