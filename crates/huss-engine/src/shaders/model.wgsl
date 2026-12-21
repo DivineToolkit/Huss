@@ -294,7 +294,7 @@ fn tangent_frame(eye_pos: vec3<f32>, surf_norm: vec3<f32>, uv: vec2<f32>) -> mat
 fn fs_scene(i: VOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
     // map_fragment, color_fragment, alphatest_fragment
     // (the irises and eye layers in skowt.cc's look sample a mip sharper, as its viewer does)
-    let eye_bias = select(0.0, SK_BIAS, f.game.z > 0.5 && (part.extra.w > 1.5 && part.extra.w < 2.5 || part.extra.w > 6.5));
+    let eye_bias = select(0.0, SK_BIAS, f.game.z > 0.5 && ((part.extra.w > 1.5 && part.extra.w < 2.5) || part.extra.w > 6.5));
     var diffuse = part.color * textureSampleBias(map_tex, tex_samp, i.uv, eye_bias);
     if (part.flags.w > 0.5) {
         diffuse *= i.color;
