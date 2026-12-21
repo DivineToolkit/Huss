@@ -1,8 +1,8 @@
 // Opening skins and loading models (app.js openSkin / loadModel): the backend reads the files (League, Deadlock or ZZZ),
 // the engine gets the packed model and clips, the skin's own settings come back, and the character opens on its
 // calmest idle, framed as a thumbnail, with auto exposure.
-import { ctx, $, skinTitle, prettyName } from './core.js';
-import { settings, useSkinSettings, saveSettings, getKey, setKey, applyLook } from './settings.js';
+import { ctx, $, skinTitle, prettyName, putPixels } from './core.js';
+import { settings, useSkinSettings, saveSettings, getKey, setKey, applyLook, clone } from './settings.js';
 import * as ui from './ui.js';
 import { icon } from './icons.js';
 import { buildPoseTiles, selectAnimation, generatePoseThumbs, filterPoseTiles } from './poses.js';
@@ -158,6 +158,7 @@ export async function loadModel(id, { restored = false, otherSkin = false } = {}
     if (otherSkin) saveSettings(settings); // a skin seen for the first time keeps what it opened with
     ui.refreshAll();
     ctx.emit('model', { restored });
+    if (S.game === 'zzz') zzzFace(S.root).then((src) => { if (!stale() && src) showFace(src, S.name || skinTitle(S.root)); });
     generatePoseThumbs();
     return true;
   } catch (err) {
@@ -233,6 +234,34 @@ function buildFormRow() {
 /* ------------------------------------------------------------ recent skins and the skin menu */
 
 let recent = [];
+/** ZZZ has no game portraits: its card and recent-list picture is a render of the loaded character's own face
+ *  (head and shoulders, front, as the skin opens). Lower-case path -> PNG data URL, kept across runs. */
+let faces = {};
+async function zzzFace(root) {
+  const key = root.toLowerCase();
+  if (faces[key]) return faces[key];
+  try {
+    const temp = clone(settings);
+    temp.dof.enabled = false; temp.view.backdrop = 'dark'; temp.quality.samples = 8;
+    const pic = await Promise.resolve().then(() => ctx.engine.renderPreview(JSON.stringify(temp), 224, 224, 4, 'Front', 0.5));
+    if (!pic) return null;
+    const src = document.createElement('canvas'); src.width = pic.width; src.height = pic.height;
+    putPixels(src.getContext('2d'), pic);
+    const c = document.createElement('canvas'); c.width = c.height = 112;
+    const g = c.getContext('2d'); g.imageSmoothingQuality = 'high';
+    g.drawImage(src, 0, 0, 112, 112);
+    faces[key] = c.toDataURL('image/png');
+    const keep = new Set(recent.map((r) => r.toLowerCase()).concat(key));
+    for (const k of Object.keys(faces)) if (!keep.has(k)) delete faces[k];
+    setKey('zzzFaces', faces);
+    buildRecent();
+    return faces[key];
+  } catch (e) { console.warn(e); return null; }
+}
+function showFace(src, title) {
+  const img = $('skin-icon');
+  img.src = src; img.title = title; img.hidden = false;
+}
 /** Per recent skin (lower-case path): its game and champion or hero code, for the portrait in the list. */
 let recentWho = {};
 async function rememberRecent(root, game, champ) {
@@ -260,6 +289,8 @@ export async function loadRecent() {
   recent = Array.isArray(list) ? list.filter((x) => typeof x === 'string') : [];
   const who = await getKey('recentWho');
   recentWho = who && typeof who === 'object' ? who : {};
+  const f = await getKey('zzzFaces');
+  faces = f && typeof f === 'object' ? f : {};
   if (last && !recent.some((r) => r.toLowerCase() === String(last).toLowerCase())) recent.unshift(last);
   buildSkinMenu();
   buildRecent();
@@ -273,6 +304,12 @@ function recentFace(r, size) {
   const ext = (r.split(/[\\/]/).filter(Boolean).at(-1).match(/\.(modpkg|fantome|zip|vpk|client|wad|ini)$/i)?.[1] || 'folder').toLowerCase();
   const fallback = icon(ext === 'folder' ? 'folder' : 'file', size);
   const who = recentWho[r.toLowerCase()];
+  const face = faces[r.toLowerCase()];
+  if (face && !who) Promise.resolve(face).then((src) => {
+    if (!fallback.isConnected) return;
+    fallback.parentElement?.classList.add('has-who');
+    fallback.replaceWith(ui.el('img', { class: 'who', src, alt: '' }));
+  });
   if (who) portrait(who.game, who.champ).then((src) => {
     if (!src || !fallback.isConnected) return;
     fallback.parentElement?.classList.add('has-who');
