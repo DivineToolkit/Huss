@@ -85,3 +85,39 @@ body.rendering .vsafe { display: none; }
 /* while it renders the size gives way to the progress, which takes the room beside Stop */
 .vturn .vfoot .vprogress { flex: 1 1 0; min-width: 0; margin: 0; }
 .vturn.busy .vbody { opacity: .5; pointer-events: none; }
+
+/* ------------------------------------------------------------ the thumbnail's map background dialog */
+.vmapbg .vbody { padding-top: 16px; }
+.vmapbg .mapview .state { display: flex; flex-direction: column; gap: 10px; align-items: center; justify-content: center; padding: 0 24px; text-align: center; }
+.vmapbg .mapview .state .spin { width: 16px; height: 16px; }
+.vmapbg .mapview .state.error .spin { display: none; }
+.vmapbg .mapview { box-shadow: inset 0 0 0 1px var(--line); }
+.vmapbg .mapview:focus-visible { box-shadow: inset 0 0 0 1px var(--accent); }
+/* the two sliders under the view side by side */
+.vmapbg .vpair { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: var(--row-gap); margin-top: var(--row-gap); }
+.vmapbg .vpair > .ctl.box { margin: 0; }
+/* the scenes: one row of cards that scrolls sideways, the chosen one ringed */
+.vmapbg .vstrip { display: grid; grid-auto-flow: column; grid-auto-columns: 128px; gap: 8px; overflow-x: auto; overscroll-behavior-x: contain; padding-bottom: 8px; }
+.vmapbg .vcard { position: relative; display: flex; flex-direction: column; align-items: stretch; gap: 0; min-height: 0; height: auto; padding: 4px; border: 0; border-radius: 12px; background: var(--bg-2); color: var(--text); text-align: left; white-space: normal; font-weight: 400; }
+.vmapbg .vcard:hover:not(:disabled) { background: var(--bg-3); }
+.vmapbg .vcard .img { display: block; aspect-ratio: 192 / 120; border-radius: 8px; overflow: hidden; background: var(--win); }
+.vmapbg .vcard img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.vmapbg .vcard .n { padding: 6px 4px 2px; font-size: 12px; font-weight: 500; line-height: 16px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.vmapbg .vcard.on { background: var(--accent-dim); box-shadow: inset 0 0 0 2px var(--accent); }
+.vmapbg .vcard:focus-visible { outline-offset: -2px; }
+.vmapbg .vcol > .group:first-child { margin-top: 0; }
+.vmapbg .mapmini { margin-top: 0; }
+.vmapbg .vstrip::-webkit-scrollbar { height: 6px; }
+.vmapbg .vstrip::-webkit-scrollbar-button { display: none; width: 0; height: 0; }
+.vmapbg .vstrip::-webkit-scrollbar-track { background: transparent; }
+.vmapbg .vstrip::-webkit-scrollbar-thumb { border-radius: 3px; background: rgb(255 255 255 / .12); }
+.vmapbg .vstrip::-webkit-scrollbar-thumb:hover { background: rgb(255 255 255 / .22); }
+/* the minimap's well: a spinner until the map is drawn from above */
+.vmapbg .vminiwell { position: relative; border-radius: var(--r); background: var(--bg-2); overflow: hidden; }
+.vmapbg .vminiwell .mapmini { border-radius: 0; background: transparent; }
+.vmapbg .vminiwell .vmini-state { position: absolute; inset: 0; display: none; place-items: center; }
+.vmapbg .vminiwell .vmini-state .spin { width: 16px; height: 16px; }
+.vmapbg .vminiwell.loading .vmini-state { display: grid; }
+.vmapbg .vminiwell.loading .mapmini { pointer-events: none; }
+/* both dialogs stay inside the window: the sheet caps at the window's height and its body scrolls */
+.vsheet:is(.vmapbg, .vturn) { max-height: calc(100vh - 32px); }

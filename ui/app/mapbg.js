@@ -3,7 +3,7 @@
 // It works on settings.video, the same scene Video uses, and borrows Video's map while it is open.
 
 const DEG = Math.PI / 180;
-const DL_MAPS = [['deadlock/new_player_basics', 'Tutorial (Storage street)'], ['deadlock/hero_testing', 'Sandbox']];
+const DL_MAPS = [['deadlock/new_player_basics', 'Tutorial map'], ['deadlock/hero_testing', 'Sandbox map']];
 const STUDIOS = { select: 'Select', amber: 'Amber', sapphire: 'Sapphire', occult: 'Occult', ember: 'Ember', smoke: 'Smoke' };
 const KEEP = ['scene', 'background', 'mood', 'sun', 'turn', 'side', 'face', 'spotX', 'spotZ', 'placedOn'];
 
@@ -23,10 +23,12 @@ export async function pickMapBackground(ctx, W, H) {
   return new Promise((resolve) => {
     let done = false, result = null;
     const finish = (img) => { if (done) return; done = true; result = img; d.close(); };
+    let unlisten = null;
     const d = openSheet(ctx, 'Map background', {
-      cls: 'wide', text: 'Pick a scene, or walk anywhere on the map. The character is left out.',
+      cls: 'wide vmapbg', enter: true, text: 'Pick a scene, or walk anywhere on the map. The character is left out.',
       onClose: () => {
         stop = true;
+        Promise.resolve(unlisten).then((f) => f?.()).catch(() => {});
         if (!result) Object.assign(v, before);
         sc.borrow(false);
         ctx.changed();
@@ -35,28 +37,42 @@ export async function pickMapBackground(ctx, W, H) {
     });
     let stop = false;
 
-    /* ----- the view ----- */
+    /* ----- the view: the picture's own shape, a spinner with the load's progress until it is up ----- */
     const pw = 640, ph = Math.round(640 * H / W / 2) * 2;
     const view = ui.el('canvas', { width: pw, height: ph });
-    const state = ui.el('div', { class: 'state', text: 'Loading the map' });
+    const stateText = ui.el('span', { text: 'Loading the map' });
+    const state = ui.el('div', { class: 'state', role: 'status' }, [ui.el('span', { class: 'spin' }), stateText]);
     const tip = ui.el('div', { class: 'tip', text: 'Drag to look around · W A S D to walk · Shift to run' });
-    const box = ui.el('div', { class: 'mapview', tabindex: '0', title: 'Drag to look around. W A S D walks, Shift runs' }, [view, state, tip]);
+    const box = ui.el('div', { class: 'mapview', tabindex: '0', 'aria-label': 'The map. Drag to look around, W A S D to walk, Shift to run' }, [view, state, tip]);
     box.style.aspectRatio = `${W} / ${H}`;
-    const under = ui.el('div', { class: 'group' });
+    unlisten = ctx.listen?.('huss://map-progress', (e) => { if (!state.hidden) stateText.textContent = /100%$/.test(String(e.payload)) ? 'Setting up the map' : String(e.payload); });
+    const under = ui.el('div', { class: 'vpair' });
     ui.slider(under, 'Look around', v, 'turn', { min: -180, max: 180, step: 1, unit: '°', onChange: () => { v.scene = ''; moved(); }, title: 'Turns the map around the spot to choose what is behind' });
     ui.slider(under, 'Sun', v, 'sun', { min: -180, max: 180, step: 1, unit: '°', onChange: () => moved(), title: 'Where the sun stands' });
-    const left = ui.el('div', { class: 'vcol' }, [box, under]);
 
-    /* ----- the side: scene, map, time of day, minimap ----- */
-    const right = ui.el('div', { class: 'vcol' });
+    /* ----- the scenes as cards under the view; none is lit while you stand on a spot of your own ----- */
     const pick = { scene: v.scene || '' };
-    const g1 = ui.group(right, 'Scene');
     const sceneSel = () => { pick.scene = scenes().some((s) => s.id === v.scene && s.map === v.background) ? v.scene : ''; };
     sceneSel();
-    ui.select(g1, 'Scene', pick, 'scene', [...scenes().map((s) => [s.id, s.name]), ['', 'Your own spot']], {
-      onChange: (id) => { const s = scenes().find((x) => x.id === id); if (s) { sc.applyScene(s); refresh(); moved(); } },
-    });
-    const maps = game === 'deadlock' ? [...DL_MAPS, ...Object.entries(STUDIOS).map(([k, l]) => ['studio/' + k, 'Studio: ' + l])] : (sc.maps || []).map((m) => [m.id, m.label]);
+    const strip = ui.el('div', { class: 'vstrip', role: 'radiogroup', 'aria-label': 'Scenes' });
+    for (const s of scenes()) {
+      const card = ui.el('button', { type: 'button', class: 'vcard', role: 'radio', title: s.name + ' · ' + s.mood }, [
+        ui.el('span', { class: 'img' }, [ui.el('img', { src: 'scenes/' + s.id + '.png', alt: '', loading: 'lazy' })]),
+        ui.el('span', { class: 'n', text: s.name }),
+      ]);
+      card.addEventListener('click', () => { sc.applyScene(s); refresh(); moved(); });
+      ui.onRefresh(() => { const on = pick.scene === s.id; card.classList.toggle('on', on); card.setAttribute('aria-checked', String(on)); });
+      strip.append(card);
+    }
+    // the wheel scrolls the row sideways
+    strip.addEventListener('wheel', (ev) => { if (Math.abs(ev.deltaY) > Math.abs(ev.deltaX)) { ev.preventDefault(); strip.scrollLeft += ev.deltaY; } }, { passive: false });
+    const scenesBox = ui.el('div', { class: 'group' }, [ui.el('h3', { text: 'Scenes' }), strip]);
+    const left = ui.el('div', { class: 'vcol' }, [box, under, scenesBox]);
+
+    /* ----- the side: map and time of day, then where you stand ----- */
+    const right = ui.el('div', { class: 'vcol' });
+    const g1 = ui.group(right, 'Map');
+    const maps = game === 'deadlock' ? [...DL_MAPS, ...Object.entries(STUDIOS).map(([k, l]) => ['studio/' + k, l + ' studio'])] : (sc.maps || []).map((m) => [m.id, m.label]);
     if (!maps.some(([id]) => id === v.background)) maps.push([v.background, v.background]);
     ui.select(g1, 'Map', v, 'background', maps, { onChange: () => { v.scene = ''; refresh(); moved(); } });
     const moods = e.constructor?.backgroundTables?.().moods || [];
@@ -64,7 +80,8 @@ export async function pickMapBackground(ctx, W, H) {
     ui.slider(g1, 'Blur', v, 'bgBlur', { min: 0, max: 2.5, step: 0.01, ...ui.pct, onChange: () => moved(), title: 'How far out of focus the map is. 0 keeps it sharp' });
     const g3 = ui.group(right, 'Where you stand');
     const mini = ui.el('canvas', { class: 'mapmini', width: 512, height: 512, title: 'Click to stand there' });
-    g3.append(mini);
+    const miniWell = ui.el('div', { class: 'vminiwell loading' }, [mini, ui.el('span', { class: 'vmini-state' }, [ui.el('span', { class: 'spin' })])]);
+    g3.append(miniWell);
     const left2 = ui.el('div', { class: 'vcols mapgrid' }, [left, right]);
     d.body.append(left2);
 
@@ -82,17 +99,17 @@ export async function pickMapBackground(ctx, W, H) {
       try {
         while (dirty && !stop) {
           dirty = false;
-          if (!sc.loaded || sc.loaded !== v.background) { state.hidden = false; state.textContent = 'Loading the map'; }
+          if (!sc.loaded || sc.loaded !== v.background) { state.hidden = false; state.classList.remove('error'); stateText.textContent = 'Loading the map'; }
           await sc.borrow(true);
           if (stop) break;
-          if (sc.loaded !== v.background) { state.hidden = false; state.textContent = 'That map could not be loaded'; break; }
+          if (sc.loaded !== v.background) { state.hidden = false; state.classList.add('error'); stateText.textContent = 'That map could not be loaded'; break; }
           const pic = await e.renderBackground(pw, ph, 2);
           if (stop) break;
           view.getContext('2d').putImageData(new ImageData(new Uint8ClampedArray(pic.pixels.buffer, pic.pixels.byteOffset, pic.pixels.byteLength), pic.width, pic.height), 0, 0);
           state.hidden = true;
           await drawMini();
         }
-      } catch (err) { console.error(err); state.hidden = false; state.textContent = String(err?.message || err); }
+      } catch (err) { console.error(err); state.hidden = false; state.classList.add('error'); stateText.textContent = String(err?.message || err); }
       finally { painting = false; }
       where.textContent = sc.currentScene?.()?.name || 'Your own spot';
     }
@@ -101,7 +118,8 @@ export async function pickMapBackground(ctx, W, H) {
       const id = v.background;
       g3.hidden = !sc.isMap(id);
       if (g3.hidden) return;
-      if (miniFor !== id) { miniPic = await e.renderMinimap(512).catch(() => null); miniFor = id; }
+      if (miniFor !== id) { miniWell.classList.add('loading'); miniPic = await e.renderMinimap(512).catch(() => null); miniFor = id; }
+      miniWell.classList.remove('loading');
       const g = mini.getContext('2d');
       g.setTransform(1, 0, 0, 1, 0, 0);
       g.clearRect(0, 0, 512, 512);
@@ -196,7 +214,8 @@ export async function pickMapBackground(ctx, W, H) {
 
     refresh();
     d.show();
-    box.focus({ preventScroll: true });
+    box.focus({ preventScroll: true, focusVisible: false });
+    strip.querySelector('.on')?.scrollIntoView({ block: 'nearest', inline: 'center' });
     paint();
   });
 }
