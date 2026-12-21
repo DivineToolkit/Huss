@@ -186,6 +186,7 @@ export function setPoseMode(on) {
   S.poseMode = on;
   if (on) { S.playing = false; ctx.syncTimeline?.(); } else selectBone(-1);
   $('btn-pose')?.classList.toggle('on', on);
+  $('btn-pose')?.setAttribute('aria-pressed', String(on));
   overlay.classList.toggle('joints', on);
   ctx.overlayDirty = true;
   showHint();
