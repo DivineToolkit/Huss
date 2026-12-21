@@ -191,3 +191,6 @@ body.empty #busy .busy-bar { display: block; position: static; flex: 0 0 100%; h
 .skin-card.loading .sc-av::before { content: ""; position: absolute; inset: 0; background: rgb(17 17 19 / .7); }
 .skin-card.loading .sc-av > :is(svg, img) { opacity: .5; }
 .skin-card.loading #skin-sub { color: var(--text-2); }
+
+/* a list that scrolls shows a thin bar, so it reads as more below */
+.pop:not(.cpick) { scrollbar-width: thin; scrollbar-color: rgb(255 255 255 / .16) transparent; }

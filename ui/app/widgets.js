@@ -32,11 +32,12 @@ function place(anchor, pop, matchWidth = true) {
   pop.style.minWidth = min + 'px';
   const width = Math.min(Math.max(min, pop.offsetWidth), innerWidth - 2 * EDGE);
   const below = innerHeight - a.bottom - GAP - EDGE, over = a.top - GAP - EDGE;
-  pop.style.maxHeight = '280px';
-  const flip = below < Math.min(280, pop.scrollHeight) && over > below; // up when the whole list does not fit under it
+  const CAP = pop.childElementCount > 12 ? 400 : 280; // a long list gets more room
+  pop.style.maxHeight = CAP + 'px';
+  const flip = below < Math.min(CAP, pop.scrollHeight) && over > below; // up when the whole list does not fit under it
   pop.style.left = Math.min(Math.max(box ? box.right - width : a.left, EDGE), innerWidth - width - EDGE) + 'px';
-  if (flip) { pop.style.top = ''; pop.style.bottom = (innerHeight - (box || a).top + GAP) + 'px'; pop.style.maxHeight = Math.min(280, over) + 'px'; }
-  else { pop.style.bottom = ''; pop.style.top = ((box || a).bottom + GAP) + 'px'; pop.style.maxHeight = Math.min(280, below) + 'px'; }
+  if (flip) { pop.style.top = ''; pop.style.bottom = (innerHeight - (box || a).top + GAP) + 'px'; pop.style.maxHeight = Math.min(CAP, over) + 'px'; }
+  else { pop.style.bottom = ''; pop.style.top = ((box || a).bottom + GAP) + 'px'; pop.style.maxHeight = Math.min(CAP, below) + 'px'; }
   pop.classList.toggle('pop-above', flip);
 }
 
