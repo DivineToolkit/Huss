@@ -203,7 +203,7 @@ pub fn prepare_map(name: &str, on_step: &dyn Fn(&str)) -> Result<PreparedMap, St
     }
     let lm_dir = dir.join("lightmaps");
     if !fresh("light", 3) {
-        on_step(&format!("Decoding the {label} light"));
+        on_step("Decoding the map's light");
         let native = !crate::mapnative::forced_s2v()
             && crate::mapnative::lightmaps(&vpk, game, name, &lm_dir, &LIGHTMAPS).map_err(|e| eprintln!("light not read natively, using Source 2 Viewer: {e}")).is_ok();
         if !native {

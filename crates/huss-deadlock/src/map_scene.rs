@@ -62,7 +62,7 @@ pub fn load_packed(name: &str, near: Option<[f32; 2]>, bc: bool, detail: &str, p
         }
     };
     let baked = if prepared.lightmaps.is_some() {
-        progress(&format!("Loading the {} light", prepared.label));
+        progress("Loading the map's light");
         match baked_for(&prepared, kept.as_ref(), near.unwrap_or([0.0, 0.0]), detail) {
             Ok(b) => Some(b),
             Err(e) => {
