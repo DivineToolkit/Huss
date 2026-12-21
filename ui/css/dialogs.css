@@ -72,7 +72,7 @@ button.primary.danger:hover:not(:disabled) { background: #d14c45; }
 .pop-option.selected { color: var(--text); }
 /* the tick keeps its column, so labels line up whether chosen or not */
 .pop-option-tick { order: 3; width: 15px; color: var(--accent); }
-.pop-option-hint { flex: none; max-width: 55%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-3); font-size: 12px; }
+.pop-option-hint { flex: 0 1 auto; min-width: 0; margin-left: 8px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-3); font-size: 12px; }
 .pop-option.active .pop-option-hint { color: var(--text-2); }
 .pop-sep { height: 1px; margin: 4px 10px; background: rgb(255 255 255 / .07); }
 .pop-head { padding: 8px 10px 4px; color: var(--text-3); font: 600 11px/16px "Segoe UI", system-ui, sans-serif; letter-spacing: .05em; text-transform: uppercase; }
