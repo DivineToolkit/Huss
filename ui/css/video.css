@@ -1,0 +1,34 @@
+/* Video mode: the player (Loop, safe areas), Camera path tiles, the Map panel, the export bar's render state, and
+   the Turntable and map background dialogs. Loaded after styles.css. Sizes follow the panels: inset 12, rows 32,
+   6 between rows, 8 under a heading, 20 between sections, radius 8. */
+
+/* ------------------------------------------------------------ the player */
+/* Loop sits in the transport group, the guides button ends the timeline's top row; both only in Video */
+body:not([data-mode=video]) :is(#btn-loop, #btn-safe, .vsafe) { display: none !important; }
+#timeline #btn-safe { flex: none; width: var(--row); height: var(--row); min-height: var(--row); border-radius: var(--r); }
+#timeline button.vplayer.on { background: var(--bg-3); color: var(--text); box-shadow: 0 0 0 1px var(--bg-4); }
+#timeline .btn-group > button.vplayer.on { background: var(--bg-3); }
+#timeline button.vplayer.on:hover:not(:disabled) { background: var(--bg-4); }
+
+/* the safe areas over the picture: action safe 93%, title safe 90%, a small centre cross */
+.vsafe { position: absolute; inset: 0; z-index: 2; pointer-events: none; }
+.vsafe > i { position: absolute; display: block; }
+.vsafe > .action { inset: 3.5%; border: 1px solid rgb(255 255 255 / .28); }
+.vsafe > .title { inset: 5%; border: 1px dashed rgb(255 255 255 / .2); }
+.vsafe > .mid { left: 50%; top: 50%; width: 16px; height: 16px; margin: -8px 0 0 -8px;
+  background: linear-gradient(rgb(255 255 255 / .35), rgb(255 255 255 / .35)) center / 1px 100% no-repeat,
+              linear-gradient(rgb(255 255 255 / .35), rgb(255 255 255 / .35)) center / 100% 1px no-repeat; }
+body.rendering .vsafe { display: none; }
+
+/* ------------------------------------------------------------ Camera path tiles */
+/* name and length on one line (as the animation tiles), what the move does under it */
+#left .vmoves .tile .desc { display: block; padding: 0 6px 6px; margin-top: -2px; color: var(--text-3); font-size: 11.5px; line-height: 16px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#left .vmoves .tile.on .desc { color: var(--text-2); }
+#left .vmoves .tile .img { position: relative; }
+/* the flipbook's place in the move, while the pointer is on the tile */
+#left .vmoves .tile .vrun { position: absolute; left: 0; bottom: 0; width: 0; height: 2px; background: var(--text); opacity: 0; transition: opacity .15s; }
+#left .vmoves .tile.flip .vrun { opacity: .8; }
+/* before its frames are drawn: a calm sheen instead of an empty black box */
+#left .vmoves .tile.waiting .img::after { content: ""; position: absolute; inset: 0; background: linear-gradient(100deg, transparent 30%, rgb(255 255 255 / .05) 50%, transparent 70%) 0 0 / 220% 100%; animation: vsheen 1.4s linear infinite; }
+@keyframes vsheen { from { background-position: 120% 0; } to { background-position: -120% 0; } }
+@media (prefers-reduced-motion: reduce) { #left .vmoves .tile.waiting .img::after { animation: none; } }

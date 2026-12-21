@@ -34,8 +34,8 @@ export function shots(ctx) {
 /** One line under each camera move tile (video.js MOVE_INFO). */
 const MOVE_INFO = {
   'Hero rise': 'Rises from the ground', 'Push in': 'Moves in to waist-up', 'Pull back': 'Face out to full body',
-  'Orbit': 'Half circle, right side to left', 'Low sweep': 'Low arc to the front', 'Crane down': 'Drops to eye level',
-  'Outro': 'Still frame, standing idle',
+  'Orbit': 'Half circle around', 'Low sweep': 'Low arc to the front', 'Crane down': 'Drops to eye level',
+  'Outro': 'Still, standing in idle',
 };
 
 // What the intro and the outro each keep for themselves (video.js SCENE_KEYS)
@@ -499,6 +499,7 @@ async function renderMovePreviews(ctx) {
         if (pic) frames.push(new ImageData(new Uint8ClampedArray(pic.pixels.buffer, pic.pixels.byteOffset, pic.pixels.byteLength), pic.width, pic.height));
       }
       m.frames = frames;
+      m.canvas.closest('.tile')?.classList.toggle('waiting', !frames.length);
       clearInterval(m.timer);
       if (frames.length) m.g.putImageData(frames[frames.length - 1], 0, 0);
     }
@@ -545,15 +546,35 @@ export function mountVideo(ctx, { motion, shotLeft, shotRight, exportBar }) {
     isActive: (name) => v.shot === name,
     cls: 'vmove-tile',
   });
+  shotGrid.classList.add('vmoves');
+  // each tile: its length beside the name (as the animation tiles have), one line on what it does, and while the
+  // pointer is on it a thin bar under the picture that runs with the flipbook
+  const secs = (s) => (Math.round(s * 10) / 10).toFixed(1) + ' s';
   [...shotGrid.children].forEach((tile, i) => {
-    const m = moves.get(Object.keys(all)[i]);
+    const name = Object.keys(all)[i], m = moves.get(name);
+    const len = ui.el('small'), run = ui.el('i', { class: 'vrun' });
+    tile.querySelector('.n').append(len);
+    tile.querySelector('.n').after(ui.el('span', { class: 'desc', text: MOVE_INFO[name] || '' }));
+    tile.querySelector('.img').append(run);
+    tile.setAttribute('aria-label', `${name}, ${MOVE_INFO[name] || ''}`);
+    ui.onRefresh(() => {
+      len.textContent = secs(v.shot === name ? v.length : all[name].duration);
+      tile.classList.toggle('waiting', !m.frames.length);
+    });
     tile.addEventListener('pointerenter', () => {
       if (m.frames.length < 2) return;
       let k = 0;
       clearInterval(m.timer);
-      m.timer = setInterval(() => { m.g.putImageData(m.frames[k], 0, 0); k = (k + 1) % m.frames.length; }, 110);
+      tile.classList.add('flip');
+      const n = m.frames.length;
+      m.timer = setInterval(() => { m.g.putImageData(m.frames[k], 0, 0); run.style.width = ((k + 1) / n) * 100 + '%'; k = (k + 1) % n; }, 110);
     });
-    tile.addEventListener('pointerleave', () => { clearInterval(m.timer); if (m.frames.length) m.g.putImageData(m.frames[m.frames.length - 1], 0, 0); });
+    tile.addEventListener('pointerleave', () => {
+      clearInterval(m.timer);
+      tile.classList.remove('flip');
+      run.style.width = '0';
+      if (m.frames.length) m.g.putImageData(m.frames[m.frames.length - 1], 0, 0);
+    });
   });
 
   /* ----- Camera path: its settings on the right ----- */
@@ -699,13 +720,17 @@ export function mountVideo(ctx, { motion, shotLeft, shotRight, exportBar }) {
     step(dir) { if (st.exporting) return; st.playing = false; setFrame(ctx, st.time + dir / v.fps); },
     scrub(p) { if (st.exporting) return; st.playing = false; setFrame(ctx, p * length()); },
   };
-  // playback in real time; plays once and rests on the last frame
+  // playback in real time; plays once and rests on the last frame, or starts over while Loop is on
   ctx.tickVideo = (ms) => {
     if (ctx.state.mode !== 'video' || st.exporting || !st.playing || !ctx.state.loaded) return;
     let t = st.time + Math.min(0.5, ms / 1000);
-    if (t >= length()) { t = length(); st.playing = false; }
+    if (t >= length()) {
+      if (view.loop) t = 0;
+      else { t = length(); st.playing = false; }
+    }
     setFrame(ctx, t);
   };
+  mountTransport(ctx);
   // settings, pose and model changes while the studio is on
   const live = () => ctx.state.mode === 'video' && !st.exporting && ctx.engine?.videoOn();
   ctx.on('settings', () => { markMovesStale(ctx); if (live()) { ctx.engine.videoUpdate(); setFrame(ctx, st.time); } });
@@ -716,11 +741,58 @@ export function mountVideo(ctx, { motion, shotLeft, shotRight, exportBar }) {
   ui.refreshAll();
 }
 
+/* ----- the player: Loop beside the transport, safe-area guides over the frame ----- */
+
+// view options of the player only: kept on this PC, never in the settings (they would change the export's key)
+const VIEW_KEY = 'huss.video.view';
+const view = (() => { try { return { loop: false, safe: false, ...JSON.parse(localStorage.getItem(VIEW_KEY) || '{}') }; } catch { return { loop: false, safe: false }; } })();
+const saveView = () => { try { localStorage.setItem(VIEW_KEY, JSON.stringify(view)); } catch { /* not kept */ } };
+
+// Hugeicons Repeat and CenterFocus (free stroke-rounded), drawn like icons.js draws its own
+const PLAYER_ICONS = {
+  loop: '<path d="M16.3884 3L17.3913 3.97574C17.8393 4.41165 18.0633 4.62961 17.9844 4.81481C17.9056 5 17.5888 5 16.9552 5H9.19422C5.22096 5 2 8.13401 2 12C2 13.4872 2.47668 14.8662 3.2895 16"/><path d="M7.61156 21L6.60875 20.0243C6.16074 19.5883 5.93673 19.3704 6.01557 19.1852C6.09441 19 6.4112 19 7.04478 19H14.8058C18.779 19 22 15.866 22 12C22 10.5128 21.5233 9.13383 20.7105 8"/>',
+  safe: '<path d="M9.13432 2.5C6.46805 2.56075 4.9107 2.81456 3.84664 3.87493C2.91537 4.80297 2.60406 6.10756 2.5 8.2M14.8657 2.5C17.532 2.56075 19.0893 2.81456 20.1534 3.87493C21.0846 4.80297 21.3959 6.10756 21.5 8.2M14.8657 21.5C17.532 21.4392 19.0893 21.1854 20.1534 20.1251C21.0846 19.197 21.3959 17.8924 21.5 15.8M9.13432 21.5C6.46805 21.4392 4.9107 21.1854 3.84664 20.1251C2.91537 19.197 2.60406 17.8924 2.5 15.8"/><path d="M16 12C16 14.2091 14.2091 16 12 16C9.79086 16 8 14.2091 8 12C8 9.79086 9.79086 8 12 8C14.2091 8 16 9.79086 16 12Z"/>',
+};
+function playerIcon(id, size = 16) {
+  const t = document.createElement('template');
+  t.innerHTML = `<svg xmlns="http://www.w3.org/2000/svg" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${PLAYER_ICONS[id]}</svg>`;
+  return t.content.firstChild;
+}
+
+/**
+ * Loop goes into the timeline's transport group, the guides button at the end of its row (both only show in Video,
+ * by video.css); the guides themselves lie over the frame: action safe (93%) and title safe (90%) with a centre mark.
+ */
+function mountTransport(ctx) {
+  const ui = ctx.ui;
+  const next = document.getElementById('btn-next'), row = next?.closest('.tl-row'), frame = document.getElementById('frame');
+  if (!next || !row || !frame || document.getElementById('btn-loop')) return;
+  const toggle = (id, key, label, tip) => {
+    const b = ui.el('button', { type: 'button', id, class: 'icon vplayer', 'aria-label': label, 'aria-pressed': 'false', title: tip }, [playerIcon(key)]);
+    const paint = () => { b.classList.toggle('on', !!view[key]); b.setAttribute('aria-pressed', String(!!view[key])); };
+    b.addEventListener('click', () => { view[key] = !view[key]; saveView(); paint(); after(); });
+    paint();
+    return b;
+  };
+  const after = () => { guides.hidden = !view.safe; };
+  const loop = toggle('btn-loop', 'loop', 'Loop', 'Loop\nPlays the move again from the start');
+  const safe = toggle('btn-safe', 'safe', 'Safe areas', 'Safe areas\nAction safe and title safe, as TV and players crop the edges');
+  next.after(loop);
+  row.append(safe);
+  const guides = ui.el('div', { class: 'vsafe', 'aria-hidden': 'true' }, [ui.el('i', { class: 'action' }), ui.el('i', { class: 'title' }), ui.el('i', { class: 'mid' })]);
+  frame.append(guides);
+  after();
+}
+
 /* ----- dialogs: one sheet over the window (title, body, footer) ----- */
 
 let dialog = null;
-/** { sheet, body, foot, close }. Esc, the cross and a click outside close it; the window behind it rests meanwhile. */
-export function openSheet(ctx, title, { text, cls = '', onClose } = {}) {
+/**
+ * { sheet, body, foot, close }. Esc, the cross and a click outside close it; the window behind it rests meanwhile.
+ * Tab stays inside the sheet. `enter`: Enter presses the footer's primary button (not from a text field, a list or
+ * another button, which keep their own Enter); leave it off where the primary action writes somewhere that matters.
+ */
+export function openSheet(ctx, title, { text, cls = '', onClose, enter = false } = {}) {
   const ui = ctx.ui, main = document.getElementById('main'), was = document.activeElement;
   dialog?.close();
   const body = ui.el('div', { class: 'vbody' }), foot = ui.el('div', { class: 'vfoot' });
@@ -731,7 +803,21 @@ export function openSheet(ctx, title, { text, cls = '', onClose } = {}) {
   const onKey = (e) => {
     if (document.querySelector('.pop')) return; // an open list or colour picker takes its own keys
     e.stopPropagation(); // no app shortcuts behind a dialog
-    if (e.key === 'Escape') { e.preventDefault(); close(); }
+    if (e.key === 'Escape') { e.preventDefault(); close(); return; }
+    if (e.key === 'Tab') {
+      const all = [...sheet.querySelectorAll('button, input, select, textarea, [tabindex]:not([tabindex="-1"])')].filter((b) => !b.disabled && b.offsetParent);
+      if (!all.length) return;
+      const i = all.indexOf(document.activeElement);
+      const to = e.shiftKey ? (i <= 0 ? all.length - 1 : -1) : (i < 0 || i === all.length - 1 ? 0 : -1);
+      if (to >= 0) { e.preventDefault(); all[to].focus(); }
+      return;
+    }
+    if (enter && e.key === 'Enter' && !e.repeat && !e.ctrlKey && !e.altKey) {
+      const t = e.target;
+      if (t.closest?.('button, input, select, textarea, [role=listbox]')) return;
+      const go = foot.querySelector('button.primary:not([hidden])');
+      if (go && !go.disabled) { e.preventDefault(); go.click(); }
+    }
   };
   function close() {
     if (dialog?.veil !== veil) return;
