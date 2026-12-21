@@ -10,7 +10,7 @@ const POSE_W = 176, POSE_H = 208;
 // Huss 2.0 keeps idle animations only (the engine drops the rest). The list always shows all of them (the user
 // asked for no filter); the star marks the best ones.
 
-let grid, search, head, empty;
+let grid, search, head, empty, partHead;
 
 /** Builds the Pose list pane (left). */
 export function buildPoseList(host) {
@@ -22,6 +22,10 @@ export function buildPoseList(host) {
   head = ui.el('div', { class: 'count' }, [ui.el('b'), ui.el('span')]);
   host.append(head);
   grid = ui.el('div', { id: 'pose-grid', class: 'tiles' });
+  partHead = ui.el('div', { class: 'tiles-sub', hidden: true }, [
+    ui.el('b', { text: 'Partial animations' }),
+    ui.el('span', { text: 'Layers such as aiming and shooting that move only part of the body, so on their own they look broken.' }),
+  ]);
   empty = ui.el('div', { class: 'note', text: 'Open a skin to see its poses.' });
   host.append(grid, empty);
   ui.onRefresh(updateHead);
@@ -66,7 +70,13 @@ export function filterPoseTiles() {
     a.shown = ok;
     if (ok) shown++;
   }
-  S.clips.forEach((a, i) => { if (grid.children[i] !== a.tile) grid.insertBefore(a.tile, grid.children[i] || null); });
+  // the full poses first, then the partial ones under their own heading (only while any of them shows)
+  const order = [...S.clips.filter((a) => !a.partial), ...S.clips.filter((a) => a.partial)];
+  const firstPartial = order.findIndex((a) => a.partial);
+  partHead.hidden = firstPartial < 0 || !order.some((a) => a.partial && a.shown);
+  const want = order.map((a) => a.tile);
+  if (firstPartial >= 0) want.splice(firstPartial, 0, partHead);
+  want.forEach((n, i) => { if (grid.children[i] !== n) grid.insertBefore(n, grid.children[i] || null); });
   S.poseShown = shown;
   updateHead();
   empty.hidden = shown > 0;
@@ -101,21 +111,97 @@ export function rankPoses() {
   ui.refreshAll();
 }
 
-/** Fills the tiles one by one with a small render of each animation's key pose (best frame). */
+/** Fills the tiles one by one with a small render of each animation's key pose (best frame), each fitted to
+ *  its tile around what is drawn: whole, centred, the same margin on every pose.
+ *  The engine frames a tile on the pose's joints. A tile the character runs off (a pose whose joints fold up
+ *  small, so the view zooms into the mesh) is drawn again from a wide view and fitted around what is actually
+ *  drawn, so it sits whole and centred. Poses that both run off their tile and strain far more than the rest
+ *  are aim and shoot layers that only move part of the body (Deadlock has many): they go to the end of the list
+ *  under their own heading. */
 export async function generatePoseThumbs() {
   const token = ++S.thumbToken;
   let slice = performance.now();
+  for (const a of S.clips) { a.cut = false; a.partial = false; }
   for (const a of S.clips) {
     while (S.exporting) await nextFrame();
     if (token !== S.thumbToken) return;
-    const pic = await Promise.resolve().then(() => ctx.engine.renderPoseThumb(a.index, POSE_W, POSE_H, 4)).catch((e) => { console.warn(e); return null; });
+    // twice the tile's size: the engine leaves room around the pose, the fit below crops that back off
+    const pic = await Promise.resolve().then(() => ctx.engine.renderPoseThumb(a.index, POSE_W * 2, POSE_H * 2, 3)).catch((e) => { console.warn(e); return null; });
     if (token !== S.thumbToken) return;
-    if (pic) { a.best = pic.time; a.strain = pic.strain; putPixels(a.ctx, pic); }
+    if (pic) {
+      a.best = pic.time; a.strain = pic.strain;
+      a.cut = isCut(pic);
+      const big = a.cut ? await renderWide(a) : null;
+      if (token !== S.thumbToken) return;
+      fitInto(a.ctx, big || pic);
+    }
+    a.tile.classList.add('drawn');
     if (performance.now() - slice > 14) { await nextFrame(); slice = performance.now(); }
   }
+  markPartial();
   rankPoses();
   ctx.syncTimeline();
   ctx.touchPreviews?.();
+}
+
+/** Partial animations: their tile ran off and they strain well over twice as much as the typical pose. */
+function markPartial() {
+  const strains = S.clips.map((a) => a.strain).filter((x) => Number.isFinite(x)).sort((x, y) => x - y);
+  if (strains.length < 4) return;
+  const mid = strains[Math.floor(strains.length / 2)];
+  for (const a of S.clips) a.partial = !!a.cut && a.strain > mid * 2.5;
+  // nothing to set apart when (nearly) every pose looks this way: then they are simply this model's poses
+  if (S.clips.filter((a) => !a.partial).length < 3) for (const a of S.clips) a.partial = false;
+}
+
+/** The box around the drawn pixels of a render (alpha over a small threshold). */
+function alphaBox(pic) {
+  const { pixels: d, width, height } = pic;
+  let x0 = width, y0 = height, x1 = -1, y1 = -1;
+  for (let y = 0; y < height; y++) {
+    const row = y * width * 4;
+    for (let x = 0; x < width; x++) {
+      if (d[row + x * 4 + 3] > 24) { if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; }
+    }
+  }
+  return x1 < 0 ? null : { x: x0, y: y0, w: x1 - x0 + 1, h: y1 - y0 + 1 };
+}
+
+/** A tile the character runs off: drawn pixels touch three or more of its edges, or fill nearly all of it. */
+function isCut(pic) {
+  const b = alphaBox(pic);
+  if (!b) return false;
+  const edges = (b.x <= 1) + (b.y <= 1) + (b.x + b.w >= pic.width - 1) + (b.y + b.h >= pic.height - 1);
+  return edges >= 3 || (b.w * b.h) / (pic.width * pic.height) > 0.85;
+}
+
+const WIDE = 512;
+/** Clip `a` at its best frame in the filmstrip's wide view (2.8 body heights tall); the pose on screen comes back. */
+async function renderWide(a) {
+  const keep = [S.clipIndex, S.time];
+  let p = null;
+  try {
+    ctx.engine.setClip(a.index, a.best ?? a.duration / 2);
+    p = ctx.engine.renderStripFrame(a.best ?? a.duration / 2, WIDE, WIDE, 3);
+  } catch (e) { console.warn(e); }
+  finally { try { ctx.engine.setClip(keep[0], keep[1]); } catch { /* the model went away */ } }
+  return p ? await Promise.resolve(p).catch(() => null) : null;
+}
+
+/** Draws the drawn part of `pic` into the tile: whole, centred, with the same margin on every pose. */
+let fitSrc = null;
+function fitInto(g, pic) {
+  const box = alphaBox(pic);
+  const W = g.canvas.width, H = g.canvas.height;
+  g.clearRect(0, 0, W, H);
+  if (!box) return;
+  if (!fitSrc || fitSrc.width !== pic.width || fitSrc.height !== pic.height) fitSrc = ui.el('canvas', { width: pic.width, height: pic.height });
+  putPixels(fitSrc.getContext('2d'), pic);
+  const pad = 0.08; // of the tile, on every side
+  const k = Math.min((W * (1 - pad * 2)) / box.w, (H * (1 - pad * 2)) / box.h);
+  const dw = box.w * k, dh = box.h * k;
+  g.imageSmoothingQuality = 'high';
+  g.drawImage(fitSrc, box.x, box.y, box.w, box.h, (W - dw) / 2, (H - dh) / 2, dw, dh);
 }
 ctx.generatePoseThumbs = generatePoseThumbs;
 S.thumbToken = 0;

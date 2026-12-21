@@ -1,0 +1,16 @@
+/* Picture mode and the app shell (sprint/picture). Loaded right after styles.css, so these rules win ties.
+   Same rhythm as everywhere: inset 12, rows 32, 6 between rows, 8 under a heading, 20 between sections, radius 8. */
+
+/* ------------------------------------------------------------ pose tiles */
+
+/* a tile waits for its render with a quiet sheen instead of an empty black box */
+#pose-grid .tile:not(.drawn) .img { background: linear-gradient(100deg, var(--bg) 30%, #141416 50%, var(--bg) 70%) 0 0 / 300% 100%; animation: tile-wait 1.4s linear infinite; }
+@keyframes tile-wait { from { background-position: 100% 0; } to { background-position: -50% 0; } }
+@media (prefers-reduced-motion: reduce) { #pose-grid .tile:not(.drawn) .img { animation: none; } }
+
+/* the partial animations (aim and shoot layers) under their own heading, across both columns */
+.tiles-sub { grid-column: 1 / -1; display: flex; flex-direction: column; gap: 2px; margin: 12px 0 0; }
+.tiles-sub b { height: var(--row); display: flex; align-items: center; font-size: 14px; font-weight: 600; color: var(--text); }
+.tiles-sub span { margin: -6px 0 2px; color: var(--text-3); font-size: 12px; line-height: 16px; text-wrap: pretty; }
+#pose-grid .tiles-sub ~ .tile .img canvas { opacity: .7; }
+#pose-grid .tiles-sub ~ .tile:is(:hover, .on) .img canvas { opacity: 1; }
