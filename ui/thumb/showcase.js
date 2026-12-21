@@ -759,8 +759,8 @@ export async function openShowcase(host, ctx, panes = {}, opts = {}) {
         const s = D.shots[id];
         const g = ui.group(props, 'Pose');
         ui.buttons(g, [
-          { label: 'Pose in 3D', primary: true, icon: 'pose', onClick: () => poseIn3D(id), title: 'Pose in 3D\nShows this shot in the 3D view, right here. Pick a pose, turn and zoom the camera, then use the view (or double-click the shot)' },
-          { label: 'Render again', icon: 'refresh', onClick: () => renderShots([id]), title: 'Render again\nRenders this shot again with the current look and quality' },
+          { label: 'Pose in 3D', icon: 'pose', onClick: () => poseIn3D(id), title: 'Pose in 3D\nShows this shot in the 3D view, right here. Pick a pose, turn and zoom the camera, then use the view (or double-click the shot)' },
+          { label: 'Render again', icon: 'refresh', onClick: () => renderShots([id]), title: 'Render again\nRenders this shot again with its pose, the current look and quality' },
         ]);
         ui.note(g, s.view ? 'This shot keeps its own pose and camera.' : 'Starts from the pose in the 3D view.');
         const l = ui.group(props, 'Light');
@@ -1055,9 +1055,9 @@ export async function openShowcase(host, ctx, panes = {}, opts = {}) {
   if (bar) {
     bar.replaceChildren();
     ui.buttons(bar, [{ label: 'Save to Footages', primary: true, icon: 'folder', onClick: () => saveToFootages(), title: "Save to Footages\nSaves Thumbnail.png in the skin's Footages folder (Ctrl E)" }]);
+    // rendering the shots again lives with them: each shot's panel, and Colours and light for both
     ui.buttons(bar, [
       { label: 'Export PNG…', onClick: () => exportPng(), title: 'Export PNG\nSaves the thumbnail as a 1920 × 1080 PNG where you pick' },
-      { label: 'Render character', onClick: () => renderShots(['close', 'small']), title: 'Render character\nRenders both shots again with their poses and the current quality' },
     ]);
   }
 

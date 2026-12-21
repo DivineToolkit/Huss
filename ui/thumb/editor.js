@@ -108,9 +108,9 @@ export async function openThumbnailEditor(host, opts = {}) {
       exportBar = opts.panes.bar;
       exportBar.replaceChildren();
       ui.buttons(exportBar, [{ label: 'Save to Footages', primary: true, icon: 'folder', onClick: () => saveToFootages(), title: "Save to Footages\nSaves Thumbnail.png in the skin's Footages folder (Ctrl E)" }]);
+      // rendering the character again lives with the character (its layer's Pose buttons), not here
       ui.buttons(exportBar, [
         { label: 'Export PNG…', onClick: () => exportPng(), title: 'Export PNG\nSaves the thumbnail as a 1920 × 1080 PNG where you pick' },
-        { label: 'Render character', onClick: () => rerender(), title: 'Render character\nRenders the character again with the pose, camera and look of the 3D view' },
       ]);
     }
     host.append(root_);
@@ -894,7 +894,7 @@ export async function openThumbnailEditor(host, opts = {}) {
   function poseGroup() {
     const p = group(props, 'Pose');
     ui.buttons(p, [
-      opts.ctx ? { label: 'Pose in 3D', primary: true, icon: 'pose', onClick: () => poseIn3D(), title: 'Pose in 3D\nShows the character in the 3D view, right here. Pick a pose, turn and zoom the camera, then use the view' } : null,
+      opts.ctx ? { label: 'Pose in 3D', icon: 'pose', onClick: () => poseIn3D(), title: 'Pose in 3D\nShows the character in the 3D view, right here. Pick a pose, turn and zoom the camera, then use the view' } : null,
       { label: 'Render again', icon: 'refresh', onClick: () => rerender(), title: 'Render again\nUses the pose, camera and look set up in the 3D view' },
     ].filter(Boolean));
   }
