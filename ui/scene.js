@@ -58,7 +58,12 @@ export function mountScenePanel(left, right, ctx) {
 
   // progress of map loading
   // (after the textures reach 100% the map is still being built: say so instead of sitting on "100%")
-  ctx.listen?.('huss://map-progress', (e) => { if (st.loading) ctx.busy(/100%$/.test(String(e.payload)) ? 'Setting up the map' : String(e.payload)); });
+  ctx.listen?.('huss://map-progress', (e) => {
+    if (!st.loading) return;
+    const text = /100%$/.test(String(e.payload)) ? 'Setting up the map' : String(e.payload);
+    ctx.busy(text);
+    if (els.miniText) els.miniText.textContent = text;
+  });
 
   /* ----- loading ----- */
 
@@ -116,7 +121,10 @@ export function mountScenePanel(left, right, ctx) {
     const id = v.background || 'none';
     if (live() && id !== 'none' && st.loaded !== id) {
       st.loading = true;
+      els.miniText.textContent = 'Loading the map';
       ctx.busy('Reading the map');
+      ui.refreshAll(); // the card being loaded shows its spinner
+      drawMinimap();
       try {
         await loadBackground(id);
         st.loaded = id;
@@ -194,10 +202,12 @@ export function mountScenePanel(left, right, ctx) {
   async function drawMinimap() {
     const cv = els.minimap, e = ctx.engine;
     const id = v.background || 'none';
-    const show = isMap(id) && st.loaded === id && S.mode === 'video';
-    els.placeBox.hidden = !(show || (id.startsWith('studio/') && st.loaded === id));
-    cv.hidden = els.mapNote.hidden = !show;
-    if (!show) return;
+    // the well stays while its map loads, with the load in it; the pointer's hint only once it can be clicked
+    const want = isMap(id) && S.mode === 'video', show = want && st.loaded === id;
+    els.placeBox.hidden = id === 'none';
+    els.miniBox.hidden = !want;
+    els.miniBox.classList.toggle('loading', want && !show);
+    if (!show) { if (want) { cv.width = cv.width; } return; } // a cleared well under the spinner, not the last map
     // drawn at the screen's own pixels; nothing to draw while the section is folded (the observer calls again)
     const dpr = window.devicePixelRatio || 1, W = Math.round(cv.clientWidth * dpr);
     if (!W) return;
@@ -271,26 +281,75 @@ export function mountScenePanel(left, right, ctx) {
     mapNote.textContent = !none ? 'MOV is transparent: the map is left out.' : mov ? 'The video will be transparent.' : 'MP4 without a map has a black background.';
     mapNote.hidden = !none && !mov;
   });
-  const grid = ui.el('div', { class: 'tiles scenes' });
+  // the scenes in groups by where they are (one game's groups show at a time), each card with its time of day; the
+  // card being loaded carries a spinner until its map is up
+  const GROUPS = [['deadlock/', 'Places'], ['studio/', 'Studio'], ['map11/', "Summoner's Rift"], ['map12/', 'Howling Abyss'], ['map30/', 'Arena']];
+  const groupOf = (sc) => GROUPS.find(([pre]) => sc.map.startsWith(pre))?.[1] || 'Maps';
+  const groups = new Map();
+  const grid = ui.el('div', { class: 'vscenes' });
   for (const sc of SCENES) {
+    const name = groupOf(sc);
+    if (!groups.has(name)) {
+      const tiles = ui.el('div', { class: 'tiles scenes' });
+      const head = ui.el('h3', { class: 'vgroup', text: name });
+      groups.set(name, { head, tiles });
+      grid.append(head, tiles);
+    }
     sc.tile = ui.el('button', { class: 'tile', type: 'button', title: sc.name + ' · ' + sc.mood }, [
-      ui.el('span', { class: 'img' }, [ui.el('img', { src: 'scenes/' + sc.id + '.png', alt: '', loading: 'lazy' })]),
+      ui.el('span', { class: 'img' }, [ui.el('img', { src: 'scenes/' + sc.id + '.png', alt: '', loading: 'lazy' }), ui.el('span', { class: 'vload' }, [ui.el('span', { class: 'spin' })])]),
       ui.el('span', { class: 'n' }, [ui.el('span', { text: sc.name })]),
+      ui.el('span', { class: 'desc', text: sc.mood }),
     ]);
     sc.tile.addEventListener('click', () => applyScene(sc));
-    grid.append(sc.tile);
+    groups.get(name).tiles.append(sc.tile);
   }
-  ui.onRefresh(() => { for (const sc of SCENES) sc.tile.classList.toggle('on', v.scene === sc.id && v.background === sc.map); });
+  ui.onRefresh(() => {
+    for (const sc of SCENES) {
+      const on = v.scene === sc.id && v.background === sc.map;
+      sc.tile.classList.toggle('on', on);
+      sc.tile.classList.toggle('loading', on && st.loading);
+      sc.tile.setAttribute('aria-pressed', String(on));
+    }
+    // a group shows while one of its cards does
+    for (const { head, tiles } of groups.values()) head.hidden = tiles.hidden = ![...tiles.children].some((t) => !t.hidden);
+  });
   left.append(ui.el('div', { class: 'grid' }, [grid]));
   els.gameNote = ui.el('div', { class: 'note empty-note', hidden: true }, ['League of Legends was not found on this PC, so its maps cannot be shown.']);
   left.append(els.gameNote);
 
+  const hasMap = () => (v.background || 'none') !== 'none';
+
+  // 1. the time of day and where the sun stands
   const moodBox = ui.group(right, 'Time of day');
   const moods = ctx.engine?.constructor?.backgroundTables?.().moods || SCENES.map((s) => s.mood).filter((m, i, a) => a.indexOf(m) === i);
   ui.buttons(moodBox, moods.map((name) => ({ label: name, isOn: () => v.mood === name, onClick: () => { v.mood = name; v.scene = ''; ui.refreshAll(); changed(); } })));
-  ui.showWhen(moodBox, () => (v.background || 'none') !== 'none');
+  ui.slider(moodBox, 'Sun', v, 'sun', { min: -180, max: 180, step: 1, unit: '°', onChange: () => changed(), title: 'Where the sun stands. 0 shines from the camera, 180 from behind the character' });
+  ui.showWhen(moodBox, hasMap);
 
-  // how far out of focus the map is and how much of it is loaded: up front whenever a map is on
+  // 2. which map, where on it the character stands, and what is behind them
+  const placeBox = ui.group(right, 'Place');
+  els.background = ui.el('div', { class: 'mapsel', title: 'Which map. None gives a transparent background' });
+  placeBox.append(els.background);
+  els.placeBox = ui.el('div', { class: 'place' });
+  els.minimap = ui.el('canvas', { class: 'minimap', title: 'Place on the map\nClick where the character should stand. The point shows where they face, the light area what the camera sees behind them' });
+  els.minimap.addEventListener('click', placeFromMinimap);
+  // drawn again when it opens, or its size or the screen's scale changes
+  new ResizeObserver(() => { if (els.minimap.clientWidth) drawMinimap(); }).observe(els.minimap, { box: 'device-pixel-content-box' });
+  els.miniText = ui.el('span', { text: 'Loading the map' });
+  els.miniState = ui.el('span', { class: 'vmini-state', role: 'status' }, [ui.el('span', { class: 'spin' }), els.miniText]);
+  els.mapNote = ui.el('span', { class: 'vmini-tip', text: 'Click to stand there' });
+  els.miniBox = ui.el('div', { class: 'vmini' }, [els.minimap, els.miniState, els.mapNote]);
+  els.placeBox.append(els.miniBox);
+  ui.slider(els.placeBox, 'Turn the view', v, 'turn', { min: -180, max: 180, step: 1, unit: '°', onChange: () => { v.scene = ''; changed(); }, title: 'Turns the map around the character to choose what is behind them' });
+  placeBox.append(els.placeBox);
+
+  // 3. how the scene lights the character
+  const lightBox = ui.group(right, 'Character light');
+  ui.toggle(lightBox, 'Light from the scene', v, 'sceneLight', { onChange: () => { changed(); ui.refreshAll(); } }).title = 'Light the character from the scene\nOff uses the lights under Lighting instead';
+  ui.slider(lightBox, 'Edge blending', v, 'blend', { min: 0, max: 1.5, step: 0.01, ...ui.pct, onChange: () => changed(), title: 'Lets the light of the surroundings spill a little over the outline' });
+  ui.showWhen(lightBox, hasMap);
+
+  // 4. how far out of focus the map is and how much of it is loaded
   const lens = ui.group(right, 'Background');
   ui.slider(lens, 'Background blur', v, 'bgBlur', { min: 0, max: 2.5, step: 0.01, ...ui.pct, onChange: () => changed(), title: 'Background blur\nHow far out of focus the map behind the character is. 0 keeps it sharp' });
   ui.select(lens, 'Map detail', v, 'mapDetail', [['light', 'Light'], ['balanced', 'Balanced'], ['full', 'Full']], {
@@ -300,30 +359,14 @@ export function mountScenePanel(left, right, ctx) {
       if (st.loaded.startsWith('deadlock/') && !st.loading) { ctx.engine.clearScene(); st.loaded = ''; apply(); }
     },
   }).title = 'Map detail\nLight uses the least memory, for when the game or After Effects runs too. Balanced keeps sharp colours. Full loads every texture at its own size';
-  ui.showWhen(lens, () => (v.background || 'none') !== 'none');
-
-  const m = ui.more(right, 'Build your own scene');
-  els.background = ui.el('div', { class: 'mapsel', title: 'Which map. None gives a transparent background' });
-  m.append(els.background);
-  els.placeBox = ui.el('div', { class: 'place', hidden: true });
-  els.minimap = ui.el('canvas', { class: 'minimap', title: 'Place on the map\nClick where the character should stand. The point shows where they face, the light area what the camera sees behind them' });
-  els.minimap.addEventListener('click', placeFromMinimap);
-  // drawn again when it opens, or its size or the screen's scale changes
-  new ResizeObserver(() => { if (els.minimap.clientWidth) drawMinimap(); }).observe(els.minimap, { box: 'device-pixel-content-box' });
-  els.mapNote = ui.el('div', { class: 'note', text: 'Click where the character should stand.' });
-  els.placeBox.append(els.minimap, els.mapNote);
-  ui.slider(els.placeBox, 'Turn the view', v, 'turn', { min: -180, max: 180, step: 1, unit: '°', onChange: () => { v.scene = ''; changed(); }, title: 'Turns the map around the character to choose what is behind them' });
-  ui.slider(els.placeBox, 'Sun', v, 'sun', { min: -180, max: 180, step: 1, unit: '°', onChange: () => changed(), title: 'Where the sun stands. 0 shines from the camera, 180 from behind the character' });
-  ui.toggle(els.placeBox, 'Light the character from the scene', v, 'sceneLight', { onChange: () => { changed(); ui.refreshAll(); } }).title = 'Off uses the lights under Light instead';
-  ui.slider(els.placeBox, 'Edge blending', v, 'blend', { min: 0, max: 1.5, step: 0.01, ...ui.pct, onChange: () => changed(), title: 'Lets the light of the surroundings spill a little over the outline' });
-  m.append(els.placeBox);
+  ui.showWhen(lens, hasMap);
   function fillBackgrounds() {
     const have = new Set((st.maps || []).map((x) => x.id)), game = gameNow();
     for (const sc of SCENES) sc.tile.hidden = sceneGame(sc) !== game || (game === 'league' && st.maps !== null && !have.has(sc.map));
     const count = els.sceneHead?.el?.querySelector('small');
     if (count) count.textContent = SCENES.filter((sc) => !sc.tile.hidden).length;
     const options = [['none', 'None (transparent)'], ...(game === 'deadlock'
-      ? [['deadlock/new_player_basics', 'Map: Tutorial (Storage street)'], ['deadlock/hero_testing', 'Map: Sandbox'], ...Object.entries(STUDIO_LABELS).map(([key, label]) => ['studio/' + key, 'Studio: ' + label])]
+      ? [['deadlock/new_player_basics', 'Tutorial map'], ['deadlock/hero_testing', 'Sandbox map'], ...Object.entries(STUDIO_LABELS).map(([key, label]) => ['studio/' + key, label + ' studio'])]
       : (st.maps || []).map((x) => [x.id, x.label]))];
     // a map from the other game (picked with another skin) is swapped for this game's first scene
     const bg = v.background || 'none';
