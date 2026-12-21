@@ -612,7 +612,7 @@ export function mountVideo(ctx, { motion, shotLeft, shotRight, exportBar }) {
   ui.onRefresh(() => { head.setTitle(v.shot || 'Camera path'); resetBtn.disabled = !tuned(); });
   g = ui.group(shotRight, 'Timing and focus');
   ui.slider(g, 'Length', v, 'length', { min: 2, max: 15, step: 0.05, unit: ' s', onChange: changed, title: 'How long the whole move takes' });
-  ui.slider(g, 'Lens blur', v, 'blur', { min: 0, max: 2.5, step: 0.01, unit: '×', onChange: changed, title: 'Lens blur\nHow strongly this camera move\'s lens blurs what is behind the character; the character always stays sharp. Background blur under Map sets how far the map itself goes out of focus' });
+  ui.slider(g, 'Lens blur', v, 'blur', { min: 0, max: 2.5, step: 0.01, format: (x) => (x > 0 ? x.toFixed(1) + '×' : 'Off'), onChange: changed, title: 'Lens blur\nHow strongly this camera move\'s lens blurs what is behind the character; the character always stays sharp. Background blur under Map sets how far the map itself goes out of focus' });
   const fine = ui.group(shotRight, 'Fine-tune');
   // turning the character in place = the camera and the map both going the other way around them by the same angle
   const wrap = (a) => ((a + 540) % 360) - 180;
