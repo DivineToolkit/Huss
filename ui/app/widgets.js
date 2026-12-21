@@ -97,9 +97,9 @@ function openList(sel) {
   const onPress = (e) => { if (!pop.contains(e.target) && !(trig.closest('.ctl.pick:not(.part)') || trig).contains(e.target)) closeOpen(); };
   open = { sel, trig, pop, rows, active: -1, onScroll, onPress };
   place(trig, pop);
-  trig.focus({ preventScroll: true }); // the keys go to it however it was opened
   trig.classList.add('open');
-  trig.setAttribute('aria-expanded', 'true');
+  trig.setAttribute('aria-expanded', 'true'); // before the focus: an open list shows no tooltip
+  trig.focus({ preventScroll: true }); // the keys go to it however it was opened
   setActive(Math.max(0, rows.findIndex((r) => r._i === sel.selectedIndex)));
   addEventListener('scroll', onScroll, true);
   addEventListener('resize', onScroll);
@@ -196,7 +196,7 @@ const span = (cls, text) => Object.assign(document.createElement('span'), { clas
 function showTip(el, instant = false) {
   hideTip();
   const text = el.dataset.tip;
-  if (!text || !el.isConnected) return;
+  if (!text || !el.isConnected || el.getAttribute('aria-expanded') === 'true') return;
   const t = document.createElement('div');
   t.className = 'htip' + (instant ? ' instant' : '');
   t.setAttribute('role', 'tooltip');
