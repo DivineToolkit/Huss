@@ -1,5 +1,19 @@
 [
   {
+    "version": "2.0.4",
+    "date": "2026-12-21",
+    "items": [
+      "Thumbnail: a new Showcase style next to the template. Two shots of the character, a script title and a big word behind them, with colour themes and a warm studio light.",
+      "Thumbnail: pose the character in 3D without leaving Thumbnail mode, joints included. Each shot keeps its own pose and camera.",
+      "Thumbnail: move and resize things right on the picture, with snapping guides. Pick any installed font for each text.",
+      "Turntable: a looping video of the camera going around the character, as MP4, MOV or GIF, with a live preview.",
+      "Use a map as a thumbnail background: pick a scene or walk anywhere on the map.",
+      "Video: Loop and Safe areas on the timeline, camera moves that show their length, and one Mood list for the time of day.",
+      "Fixed: after a visit to Video, the map stayed on in Picture exports.",
+      "Every window and popup got a cleaner look: one dialog frame, clearer buttons, full pose names, tooltips with their keys, and a Stop button on long exports."
+    ]
+  },
+  {
     "version": "2.0.3",
     "date": "2026-12-20",
     "items": [
