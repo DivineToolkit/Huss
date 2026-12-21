@@ -127,3 +127,14 @@ body.rendering .vsafe { display: none; }
 .vmapbg .vminiwell.loading .mapmini { pointer-events: none; }
 /* both dialogs stay inside the window: the sheet caps at the window's height and its body scrolls */
 .vsheet:is(.vmapbg, .vturn) { max-height: calc(100vh - 32px); }
+
+/* the export bar's settings: one labelled box to a row, or two to a row without names on a short window (as Picture's) */
+#export-bar-video .ex-pair { display: flex; flex-direction: column; gap: var(--row-gap); }
+#export-bar-video .ex-pair > * { margin: 0 !important; }
+@media (max-height: 900px) {
+  #export-bar-video .ex-pair { flex-direction: row; }
+  #export-bar-video .ex-pair > .ctl.box.pick { flex: 1 1 0; min-width: 0; padding: 0; }
+  #export-bar-video .ex-pair .lbl { display: none; }
+  #export-bar-video .ex-pair .select-trigger { flex: 1 1 auto; width: 100%; max-width: none; height: var(--row); margin: 0; padding: 0 6px 0 12px; border-radius: var(--r); }
+  #export-bar-video .ex-pair:nth-child(2) > .ctl.box.pick:first-child .select-value::after { content: " quality"; }
+}

@@ -631,13 +631,15 @@ export function mountVideo(ctx, { motion, shotLeft, shotRight, exportBar }) {
   ui.toggle(fine, 'Motion blur', v, 'motionBlur', { onChange: changed, title: 'Fast camera moves smear a little, as on film. Shows in the exported video' });
 
   /* ----- export bar ----- */
-  // labelled boxes as in Picture's bar: the name at the left, the value at the right, one to a row (two to a row cut
-  // the values off at the panel's width)
+  // labelled boxes as in Picture's bar: the name at the left, the value at the right, one to a row; on a short window
+  // two to a row without the names, as Picture's (video.css)
   const sel = (host, label, key, tip, opts, after) => ui.select(host, label, v, key, opts, { onChange: () => { changed(); after?.(); }, title: tip });
-  sel(exportBar, 'Size', 'size', 'Video size', [['1920x1080', '1920 × 1080', 'HD'], ['2560x1440', '2560 × 1440', '2K'], ['3840x2160', '3840 × 2160', '4K'], ['1280x720', '1280 × 720'], '-', ['1080x1920', '1080 × 1920', 'Story'], ['1080x1080', '1080 × 1080', 'Square']], () => ctx.layout?.());
-  sel(exportBar, 'Frame rate', 'fps', 'Frame rate', [[60, '60 fps', 'Smooth'], [30, '30 fps'], [24, '24 fps', 'Film']]);
-  sel(exportBar, 'Quality', 'quality', 'Quality\nHow clean the light is. Higher takes longer', [[8, 'Draft', 'Fast'], [24, 'High'], [64, 'Best', 'Slow']]);
-  sel(exportBar, 'Format', 'format', 'Format\nMP4 keeps the scene, MOV has a transparent background', [['mp4', 'MP4', 'With scene'], ['mov', 'MOV', 'Transparent']]);
+  const pairA = ui.el('div', { class: 'ex-pair' }), pairB = ui.el('div', { class: 'ex-pair' });
+  exportBar.append(pairA, pairB);
+  sel(pairA, 'Size', 'size', 'Video size', [['1920x1080', '1920 × 1080', 'HD'], ['2560x1440', '2560 × 1440', '2K'], ['3840x2160', '3840 × 2160', '4K'], ['1280x720', '1280 × 720'], '-', ['1080x1920', '1080 × 1920', 'Story'], ['1080x1080', '1080 × 1080', 'Square']], () => ctx.layout?.());
+  sel(pairA, 'Frame rate', 'fps', 'Frame rate', [[60, '60 fps', 'Smooth'], [30, '30 fps'], [24, '24 fps', 'Film']]);
+  sel(pairB, 'Quality', 'quality', 'Quality\nHow clean the light is. Higher takes longer', [[8, 'Draft', 'Fast'], [24, 'High'], [64, 'Best', 'Slow']]);
+  sel(pairB, 'Format', 'format', 'Format\nMP4 keeps the scene, MOV has a transparent background', [['mp4', 'MP4', 'With scene'], ['mov', 'MOV', 'Transparent']]);
   // the same shape as Picture's bar: the main action alone on its row, the other one under it
   const exportRow = ui.buttons(exportBar, [{ label: 'Export video', primary: true, icon: 'clapperboard', onClick: () => exportVideo(), ref: (b) => { b.id = 'btn-export-video'; }, title: 'Renders the move as a video file (Ctrl E)' }]);
   const aeRow = ui.buttons(exportBar, [{ label: 'Send to After Effects', icon: 'send', onClick: () => openAeDialog(ctx), ref: (b) => { b.id = 'btn-ae'; }, title: "Renders the videos and loads them into your After Effects project" }]);
