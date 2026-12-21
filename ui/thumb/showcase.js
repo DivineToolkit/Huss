@@ -646,7 +646,7 @@ export async function openShowcase(host, ctx, panes = {}, opts = {}) {
   function fillList() {
     rows.clear();
     list.replaceChildren(...SECTIONS.map(([cap, ids]) => ui.el('div', { class: 'ht-sect' }, [
-      cap ? ui.el('div', { class: 'ht-cap' }, [cap, ui.el('span', { class: 'ht-n', text: String(ids.length) })]) : null,
+      cap ? ui.el('div', { class: 'ht-cap' }, [ui.el('span', { class: 'ht-ct', text: cap }), ui.el('span', { class: 'ht-n', text: String(ids.length) })]) : null,
       ...ids.map(rowOf),
     ])));
     paintPreviews();

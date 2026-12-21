@@ -573,8 +573,16 @@ export async function openThumbnailEditor(host, opts = {}) {
       ]);
       rows.set(null, { row: global });
       list.replaceChildren(el('div', { class: 'ht-sect' }, [global]), ...secs.map((s) => {
-        const cap = el('div', { class: 'ht-cap' + (s.fold ? ' fold' + (templateOpen ? ' open' : '') : ''), text: '' }, [s.fold ? svg('chevron') : null, s.cap, el('span', { class: 'ht-n', text: String(s.rows.length) })]);
-        if (s.fold) cap.addEventListener('click', () => { templateOpen = !templateOpen; listKey = ''; fillList(); });
+        // the count as the app's chips; a folding section has the app's arrow at the right end
+        const cap = el('div', { class: 'ht-cap' + (s.fold ? ' fold' + (templateOpen ? ' open' : '') : '') },
+          [el('span', { class: 'ht-ct', text: s.cap }), el('span', { class: 'ht-n', text: String(s.rows.length) }), s.fold ? svg('chevron-down') : null]);
+        if (s.fold) {
+          Object.assign(cap, { role: 'button', tabIndex: 0, title: templateOpen ? 'Hide the template\'s own layers' : 'Show the template\'s own layers' });
+          cap.setAttribute('aria-expanded', String(templateOpen));
+          const flip = (keys) => { templateOpen = !templateOpen; listKey = ''; fillList(); if (keys) list.querySelector('.ht-cap.fold')?.focus(); };
+          cap.addEventListener('click', () => flip(false));
+          cap.addEventListener('keydown', (ev) => { if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); flip(true); } });
+        }
         const kids = s.fold && !templateOpen ? [] : s.rows.map(rowOf);
         return el('div', { class: 'ht-sect' }, [cap, ...kids]);
       }));

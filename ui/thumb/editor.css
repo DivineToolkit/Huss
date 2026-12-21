@@ -34,12 +34,19 @@
 .ht-list { display: flex; flex-direction: column; }
 .ht-sect { display: flex; flex-direction: column; gap: 6px; }
 .ht-sect + .ht-sect { margin-top: 20px; }
-.ht-cap { display: flex; align-items: center; gap: 4px; height: 16px; margin: 0 0 2px; color: var(--text-2, #9f9fa9); font: 600 11px/16px "Segoe UI", system-ui, sans-serif; letter-spacing: .05em; text-transform: uppercase; user-select: none; }
-.ht-cap .ht-n { margin-left: auto; color: var(--text-3, #71717a); font-weight: 500; letter-spacing: 0; }
-.ht-cap.fold { cursor: pointer; }
+/* a section's heading: its name left, the count as the app's chip (#left h2 small) right; 20 tall for the chip,
+   so with the 6 gap the first row starts 8 under the 16px words */
+.ht-cap { display: flex; align-items: center; gap: 6px; height: 20px; margin: -2px 0 0; color: var(--text-2, #9f9fa9); font: 600 11px/16px "Segoe UI", system-ui, sans-serif; letter-spacing: .05em; text-transform: uppercase; user-select: none; }
+.ht-cap .ht-ct { flex: 1; min-width: 0; }
+.ht-cap .ht-n { flex: none; height: 20px; padding: 0 7px; border-radius: 6px; background: var(--bg-3, #2a2a2d); color: var(--text-2, #9f9fa9); font: 500 11.5px/20px "Segoe UI", system-ui, sans-serif;
+  font-variant-numeric: tabular-nums; letter-spacing: 0; text-transform: none; }
+/* folding (the template's own layers): the app's arrow at the right, pointing right while closed, down while open */
+.ht-cap.fold { cursor: pointer; border-radius: 4px; outline: none; transition: color .15s; }
 .ht-cap.fold:hover { color: var(--text, #fcfcfc); }
-.ht-cap.fold .hi { width: 14px; height: 14px; margin-left: -2px; transition: transform .15s var(--ease, ease); }
-.ht-cap.fold.open .hi { transform: rotate(90deg); }
+.ht-cap.fold:focus-visible { box-shadow: 0 0 0 2px var(--accent, #0485f7); }
+.ht-cap.fold .hi { width: 16px; height: 16px; margin-right: 12px; color: var(--icon, #8f8f98); transform: rotate(-90deg); transition: transform .25s var(--ease, ease), color .15s; }
+.ht-cap.fold.open .hi { transform: none; }
+.ht-cap.fold:hover .hi { color: var(--text, #fcfcfc); }
 /* each layer is a box, like the app's controls */
 .ht-row { display: flex; align-items: center; gap: 10px; height: 40px; padding: 0 6px; border-radius: var(--r, 8px); background: var(--bg-2, #1b1b1e); color: var(--text-2, #9f9fa9); cursor: pointer; outline: none; transition: background-color .12s, color .12s, box-shadow .12s; }
 .ht-row:hover { background: var(--bg-3, #2a2a2d); color: var(--text, #fcfcfc); }
