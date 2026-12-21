@@ -628,7 +628,7 @@ export async function openShowcase(host, ctx, panes = {}, opts = {}) {
     ])));
     paintPreviews();
     markBusy();
-    for (const [id, r] of rows) r.row.classList.toggle('on', selected === id);
+    for (const [id, r] of rows) r.row.classList.toggle('on', (selected || 'look') === id);
   }
   function rowOf(id) {
     const L = LAYERS.find((l) => l.id === id);
@@ -710,7 +710,7 @@ export async function openShowcase(host, ctx, panes = {}, opts = {}) {
   function select(id) {
     if (selected !== id) endInline(true);
     selected = id;
-    for (const [k, r] of rows) r.row.classList.toggle('on', k === id);
+    for (const [k, r] of rows) r.row.classList.toggle('on', k === (id || 'look'));
     fillProps();
     paintOverlay();
   }
@@ -735,7 +735,8 @@ export async function openShowcase(host, ctx, panes = {}, opts = {}) {
     ui.collect(live, () => {
       const id = selected || 'look';
       const L = LAYERS.find((l) => l.id === id);
-      ui.header(props, L.label);
+      // the whole style's reset sits in the heading, as every panel's Reset does
+      ui.header(props, L.label, id === 'look' ? { action: ui.el('button', { type: 'button', text: 'Start over', title: 'Start over\nEvery setting of this style back to how it starts. The poses stay', onclick: () => startOver() }) } : {});
       if (id === 'title') {
         const g = ui.group(props, 'Text');
         words(g, 'Words', D.title, 'text');
@@ -807,8 +808,7 @@ export async function openShowcase(host, ctx, panes = {}, opts = {}) {
           ui.slider(l, 'Height', D.look, 'keyEl', { min: -30, max: 89, step: 1, unit: '°', ...relight });
           ui.slider(l, 'Strength', D.look, 'key', { min: 0, max: 4, step: 0.01, ...ui.pct, ...relight });
         }
-        ui.buttons(l, [{ label: 'Render both again', icon: 'refresh', onClick: () => renderShots(['close', 'small']) }]);
-        ui.buttons(props, [{ label: 'Start over', icon: 'rotate-ccw', onClick: () => startOver(), title: 'Start over\nEvery setting of this style back to how it starts' }]);
+        ui.buttons(l, [{ label: 'Render both again', icon: 'refresh', onClick: () => renderShots(['close', 'small']), title: 'Render both again\nRenders the close-up and the second shot again with their poses, this light and the current quality' }]);
       }
     });
   }
