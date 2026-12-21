@@ -95,7 +95,7 @@ pub struct GameMaterial {
 }
 
 /// Number of vec4s in `GameMaterial::params`.
-pub const GAME_PARAMS: usize = 34;
+pub const GAME_PARAMS: usize = 39;
 
 impl GameMaterial {
     /// Index of a value in `params`:
@@ -106,6 +106,11 @@ impl GameMaterial {
     /// `_ShapeSoftness{s}, _ModelSize{s}, 0, 0`.
     pub const fn slot(s: usize, k: usize) -> usize {
         4 + 6 * s + k
+    }
+
+    /// Index of sub-material s's emission: `_EmissionColor{s}` rgb and `_Emission` (0 or 1) in w.
+    pub const fn emission(s: usize) -> usize {
+        34 + s
     }
 }
 

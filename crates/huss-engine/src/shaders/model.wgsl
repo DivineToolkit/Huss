@@ -64,7 +64,7 @@ struct Part {
 @group(2) @binding(5) var light_tex: texture_2d<f32>;
 @group(2) @binding(6) var mat_tex: texture_2d<f32>;
 struct Game {
-    v: array<vec4<f32>, 34>,
+    v: array<vec4<f32>, 39>,
 };
 @group(2) @binding(7) var<uniform> gm: Game;
 
@@ -690,7 +690,11 @@ fn game_standard(tex: vec4<f32>, i: VOut, front: bool) -> vec3<f32> {
     // the edge light: a thin line where the surface turns away, in the slot's rim colour
     let edge = smoothstep(0.32, 0.12, abs(dot(vn, v))) * f.game.y;
     let rim = sl3.rgb * light * edge;
-    return diff_c * toon + albedo * game_ambient(skin) + spec + max(spec - 1.0, vec3(0.0)) + rim;
+    // emission: the texture in the slot's emission colour, where the material map's blue paints it (only
+    // materials with `_Emission` on; colours go well over 1, which the bloom takes)
+    let em = gm.v[34 + slot];
+    let glow = tex.rgb * em.rgb * saturate(mm.b) * em.w;
+    return diff_c * toon + albedo * game_ambient(skin) + spec + max(spec - 1.0, vec3(0.0)) + rim + glow;
 }
 
 // The key light's side of the face, as the game measures it: across the character's own facing (its root),
@@ -811,8 +815,17 @@ fn vs_outline(v: VIn) -> OOut {
     let mv = f.view * vec4(s.pos, 1.0);
     let n = normalize((f.view * vec4(s.nor, 0.0)).xyz);
     // the game keeps each vertex's outline width in its colour's red (128 = as drawn, 0 = none)
-    let w = OUTLINE_WIDTH * length(mv.xyz) * part.extra.z * v.color.r * 2.0;
-    o.clip = f.proj * vec4(mv.xyz + n * w, 1.0);
+    var w = OUTLINE_WIDTH * length(mv.xyz) * part.extra.z * v.color.r * 2.0;
+    var back = 0.0;
+    if (part.game.x > 0.5) {
+        // the material's own width (`_Outline` x `_OutlineWidth`), and the game's depth push: the vertex's blue
+        // times `_MaxOutlineZOffset` (game metres), toward the camera's far side, not on the face
+        w *= gm.v[3].z;
+        if (part.game.x < 1.5) {
+            back = v.color.b * gm.v[3].w * ZZZ_UNITS;
+        }
+    }
+    o.clip = f.proj * vec4(mv.xyz + n * w + normalize(mv.xyz) * back, 1.0);
     o.uv = v.uv;
     o.normal = n;
     o.color = v.color;

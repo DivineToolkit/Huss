@@ -122,7 +122,9 @@ impl Mat {
         p[1] = [self.f("_SpecIntensity", 0.0), self.f("_Metallic", 0.0), self.f("_Glossiness", 1.0), self.f("_BumpScale", 1.0)];
         p[2] = [self.f("_SkinMatId", -1.0), self.f("_HairMatId", -1.0), self.f("_NoseLineHoriDisp", 0.92), self.f("_NoseLineLkDnDisp", 0.62)];
         // the face's facing comes from the root bone (index + 1)
-        p[3] = [self.f("_ShadowColorFadeByZ", 0.0), 1.0, 0.0, 0.0];
+        // outline: `_Outline` switches it, `_OutlineWidth` scales it, `_MaxOutlineZOffset` (game metres) pushes it back
+        let outline = if self.f("_Outline", 1.0) > 0.0 { self.f("_OutlineWidth", 1.0) } else { 0.0 };
+        p[3] = [self.f("_ShadowColorFadeByZ", 0.0), 1.0, outline, self.f("_MaxOutlineZOffset", 0.0)];
         let white = [1.0f32; 4];
         for s in 0..5 {
             let n = |k: &str| Self::slot_name(k, s);
@@ -141,6 +143,9 @@ impl Mat {
             p[at + 3] = [r, g, b, self.f(&n("_HighlightShape"), 0.0)];
             p[at + 4] = self.c(&n("_OutlineColor"), [0.0, 0.0, 0.0, 1.0]);
             p[at + 5] = [self.f(&n("_ShapeSoftness"), 0.1), self.f(&n("_ModelSize"), 1.0), 0.0, 0.0];
+            // emission: the slot's colour, only where the material turns `_Emission` on
+            let e = rgb("_EmissionColor", [0.0; 4]);
+            p[GameMaterial::emission(s)] = [e[0], e[1], e[2], (self.f("_Emission", 0.0) > 0.5) as u32 as f32];
         }
         p
     }
@@ -258,6 +263,17 @@ mod tests {
         assert_eq!(p[GameMaterial::slot(0, 4)], [1.0, 0.5, 0.5, 0.8]);
         assert_eq!(p[GameMaterial::slot(4, 3)][3], 1.0);
         assert_eq!(p[2][0], 0.0);
+        // emission: off unless `_Emission` is on; outline: scaled by `_OutlineWidth`, zero when `_Outline` is 0
+        assert_eq!(p[GameMaterial::emission(0)][3], 0.0);
+        assert_eq!(p[3][2], 1.0);
+        m.floats.insert("_Emission".into(), 1.0);
+        m.colors.insert("_EmissionColor4".into(), [2.0, 3.0, 4.0, 1.0]);
+        m.floats.insert("_Outline".into(), 0.0);
+        m.floats.insert("_MaxOutlineZOffset".into(), 0.18);
+        let p = m.params();
+        assert_eq!(p[GameMaterial::emission(3)], [2.0, 3.0, 4.0, 1.0]);
+        assert_eq!(p[GameMaterial::emission(0)][3], 1.0);
+        assert_eq!((p[3][2], p[3][3]), (0.0, 0.18));
         assert_eq!(p[GameMaterial::slot(1, 0)], [1.0, 1.0, 1.0, 0.05]);
     }
 

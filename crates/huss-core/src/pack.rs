@@ -5,7 +5,7 @@ use crate::anim::{Clip, Interp, Keys, MorphTrack, Track};
 use crate::model::{Alpha, Bone, Constraint, ConstraintKind, ConstraintTarget, GameMaterial, GameShader, Image, Model, Morph, Part, Role};
 
 const MAGIC: &[u8; 4] = b"HUSM";
-const VERSION: u32 = 4;
+const VERSION: u32 = 5;
 /// Clips did not change with the model's game materials: their files stay at 3.
 const CLIP_VERSION: u32 = 3;
 
