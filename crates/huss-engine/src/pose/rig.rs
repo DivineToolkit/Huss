@@ -193,6 +193,8 @@ pub struct Rig {
 
     fix: Option<SkinFix>,
     fix_dirty: bool,
+    /// The blend shapes moved the rest surface since the skin fix last looked at it.
+    fix_morphed: bool,
     fine_pos: Vec<[f32; 3]>,
     fine_nor: Vec<[f32; 3]>,
     refined: bool,
@@ -470,6 +472,7 @@ impl Rig {
             pair_joints,
             fix: None,
             fix_dirty: true,
+            fix_morphed: false,
             fine_pos: Vec::new(),
             fine_nor: Vec::new(),
             refined: false,
@@ -739,6 +742,7 @@ impl Rig {
             }
         }
         self.morph_w = w;
+        self.fix_morphed = true;
     }
 
     /// The morphed span of the mesh (first vertex, positions) to draw in place of the bind ones;
@@ -1130,6 +1134,15 @@ impl Rig {
             let ranges: Vec<(usize, usize)> =
                 self.parts.iter().filter(|p| p.visible).map(|p| (p.start_index as usize, p.index_count as usize)).collect();
             fix.build(&self.mesh, &ranges);
+            self.fix_morphed = false;
+        }
+        if self.fix_morphed {
+            // the smooth bends remember the rest surface's detail; with the face's blend shapes moving it the
+            // detail must be the one of this moment, else the smoothing undoes the shapes (lids stay open)
+            self.fix_morphed = false;
+            if self.zzz {
+                fix.rest_changed(&self.mesh);
+            }
         }
         let n = self.mesh.positions.len();
         if self.fine_pos.len() != n {

@@ -149,7 +149,6 @@ impl SkinFix {
     /// (Re)build for the visible triangles: ranges = (start, count) in the index buffer.
     pub fn build(&mut self, mesh: &SkinMesh, ranges: &[(usize, usize)]) {
         let p = &mesh.positions;
-        let a = &mesh.normals;
         let idx = &mesh.indices;
         let n = p.len();
 
@@ -287,6 +286,24 @@ impl SkinFix {
         self.t = vec![0.0; wn * 3];
         self.ok = vec![0; wn];
 
+        self.solid = solid;
+        let height = self.rest_surface(mesh, true);
+        self.link_followers(mesh, height * 0.05);
+        self.built = true;
+    }
+
+    /// The rest surface as it is now: smooth it and remember each vertex's offset in the local surface frame
+    /// (its detail), plus the authored shading normals in that frame. `demote` also drops the solid vertices
+    /// whose smoothed frame cannot be trusted (the build); later calls keep the set as it is.
+    /// Blend shapes move the rest surface, so the detail has to follow them: the posed surface is smoothed and
+    /// the remembered detail put back, which for a rest that is not the current one would smooth the shapes away.
+    /// Returns the rest height.
+    fn rest_surface(&mut self, mesh: &SkinMesh, demote: bool) -> f64 {
+        let p = &mesh.positions;
+        let a = &mesh.normals;
+        let n = p.len();
+        let wn = self.count;
+        let mut solid = std::mem::take(&mut self.solid);
         // rest surface: smooth it and remember each vertex's offset in the local surface frame
         let (mut min_y, mut max_y) = (f64::INFINITY, f64::NEG_INFINITY);
         for w in 0..wn {
@@ -327,7 +344,7 @@ impl SkinFix {
             let o = w * 3;
             let av = a.get(self.rep[w] as usize).copied().unwrap_or([0.0; 3]);
             let d = self.n[o] as f64 * av[0] as f64 + self.n[o + 1] as f64 * av[1] as f64 + self.n[o + 2] as f64 * av[2] as f64;
-            if self.ok[w] == 0 || d < 0.3 {
+            if demote && (self.ok[w] == 0 || d < 0.3) {
                 solid[w] = 0;
             }
         }
@@ -364,8 +381,14 @@ impl SkinFix {
         }
         self.local_normal = local;
         self.solid = solid;
-        self.link_followers(mesh, height * 0.05);
-        self.built = true;
+        height
+    }
+
+    /// The rest changed (blend shapes moved it): refresh the remembered detail against the surface as it is now.
+    pub fn rest_changed(&mut self, mesh: &SkinMesh) {
+        if self.built {
+            self.rest_surface(mesh, false);
+        }
     }
 
     /// Every vertex that is not smoothed follows the nearest solid vertex, fading out with distance.
