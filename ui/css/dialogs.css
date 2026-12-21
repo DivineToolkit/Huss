@@ -56,9 +56,19 @@ button.primary.danger:hover:not(:disabled) { background: #d14c45; }
 .wn-head b { font: 600 14.5px/20px "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif; white-space: nowrap; }
 .wn-head small { color: var(--text-3); font-size: 12px; white-space: nowrap; }
 .wn-head button.icon { flex: none; width: 28px; height: 28px; min-height: 28px; border-radius: 7px; }
-.wn-items { flex: 1 1 auto; min-height: 0; margin: 0; padding: 14px var(--inset) 14px; overflow: auto; overscroll-behavior: contain; display: flex; flex-direction: column; gap: 10px; list-style: none; color: var(--text-2); line-height: 18px; scrollbar-width: thin; scrollbar-color: rgb(255 255 255 / .15) transparent; }
+.wn-body { flex: 1 1 auto; min-height: 0; overflow: auto; overscroll-behavior: contain; padding: 14px var(--inset); scrollbar-width: thin; scrollbar-color: rgb(255 255 255 / .15) transparent; }
+.wn-items { margin: 0; padding: 0; display: flex; flex-direction: column; gap: 10px; list-style: none; color: var(--text-2); line-height: 18px; }
 .wn-items li { position: relative; padding-left: 16px; text-wrap: pretty; }
 .wn-items li::before { content: ""; position: absolute; left: 3px; top: 7px; width: 5px; height: 5px; border-radius: 50%; background: var(--text-3); }
+.wn-history { display: flex; flex-direction: column; gap: 20px; margin-top: 20px; scroll-margin-top: 14px; }
+.wn-history[hidden] { display: none; }
+.wn-history section { position: relative; padding-top: 20px; }
+.wn-history section::before { content: ""; position: absolute; top: 0; left: 0; right: 0; height: 1px; background: var(--line); }
+.wn-history h3 { display: flex; align-items: baseline; gap: 8px; margin: 0 0 8px; color: var(--text); font-size: 13px; font-weight: 600; line-height: 18px; }
+.wn-history h3 small { color: var(--text-3); font-size: 12px; font-weight: 400; }
+.wn-history .wn-items li { color: var(--text-3); }
+button.wn-link { align-self: flex-start; height: 28px; min-height: 28px; padding: 0 8px 0 6px; margin-left: -6px; gap: 6px; background: transparent; color: var(--text-2); font-weight: 500; }
+button.wn-link:hover:not(:disabled) { background: var(--hover); color: var(--text); }
 .wn-foot { flex: none; position: relative; display: flex; align-items: center; justify-content: flex-end; gap: var(--row-gap); margin: 0; padding: 12px var(--inset); border: 0; }
 .wn-foot::before { content: ""; position: absolute; top: 0; left: var(--inset); right: var(--inset); height: 1px; background: var(--line); }
 .wn-foot button { height: var(--row); min-height: var(--row); padding: 0 14px; }
