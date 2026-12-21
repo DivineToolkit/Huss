@@ -161,9 +161,11 @@ function showHint() {
 /* ------------------------------------------------------------ joints */
 
 let screen = []; // [{ i, x, y, z, parent, tweaked }]
-function boneAt(p) {
-  const r = overlay.getBoundingClientRect();
-  const reach = 11 * (overlay.width / r.width);
+let lastTarget = overlay; // the canvas the joints were last drawn on (their screen positions are in its pixels)
+function boneAt(p, cv = overlay) {
+  if (cv !== lastTarget) return -1;
+  const r = cv.getBoundingClientRect();
+  const reach = 11 * (cv.width / (r.width || cv.width));
   let best = -1, bestD = reach * reach, bestZ = Infinity;
   for (const b of screen) {
     const d = (b.x - p.x) ** 2 + (b.y - p.y) ** 2;
@@ -192,10 +194,15 @@ ctx.setPoseMode = setPoseMode;
 
 /* ------------------------------------------------------------ overlay */
 
-function drawOverlay() {
-  ctx.overlayDirty = false;
-  const g = overlay.getContext('2d'), W = overlay.width, H = overlay.height;
-  const px = W / (overlay.clientWidth || W);
+/** Draws the guides and the joint dots onto `target` (default: the picture's own overlay canvas).
+ *  Exposed as ctx.drawOverlay(target?) so Thumbnail mode's 3D posing (thumb/pose3d.js) can draw the joints over
+ *  its own canvas: it is safe while S.mode === 'thumbnail' (guides are skipped there; joints draw whenever
+ *  S.poseMode is on). Afterwards ctx.boneAt(x, y) picks a joint in that canvas's pixels (-1 = none). */
+function drawOverlay(target = overlay) {
+  if (target === overlay) ctx.overlayDirty = false;
+  const cv = target;
+  const g = cv.getContext('2d'), W = cv.width, H = cv.height;
+  const px = W / (cv.clientWidth || W);
   g.clearRect(0, 0, W, H);
   const guides = settings.view.guides;
   if (guides !== 'none' && S.loaded && S.mode !== 'thumbnail') {
@@ -206,6 +213,7 @@ function drawOverlay() {
     g.stroke();
   }
   screen = [];
+  lastTarget = cv;
   if (!S.poseMode || !S.loaded || !ctx.engine) return;
   const f = ctx.engine.bonesOnScreen(W, H);
   const pts = new Map();
@@ -236,6 +244,8 @@ function drawOverlay() {
     g.fillText(name, label.x + 14 * px, label.y + 4 * px);
   }
 }
+ctx.drawOverlay = drawOverlay;
+ctx.boneAt = (x, y) => boneAt({ x, y }, lastTarget);
 // the joints move with the pose and the camera
 ctx.on('pose', () => { ctx.overlayDirty = true; });
 

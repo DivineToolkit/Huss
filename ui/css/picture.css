@@ -47,3 +47,9 @@ body.empty #readout { display: none; }
 #hover-line.flip #hover-tag { left: auto; right: 4px; }
 #track[data-drag] #hover-line { display: none; }
 #empty p.formats { margin-top: 2px; color: var(--text-3); font-size: 12px; }
+
+/* ------------------------------------------------------------ export bar */
+/* the picture's size and quality as labelled boxes, the main action, then the other exports in a quieter row */
+.exportbar .ctl.box.pick .select-trigger { max-width: 70%; }
+#export-bar .btns:last-child > button { background: var(--bg-2); color: var(--text-2); font-weight: 500; }
+#export-bar .btns:last-child > button:hover:not(:disabled) { background: var(--bg-3); color: var(--text); }

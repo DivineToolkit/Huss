@@ -298,7 +298,7 @@ export function buildPanel() {
   g = ui.group(R.pose, 'Joints');
   ui.buttons(g, [
     { label: 'Edit on picture', onClick: () => ctx.setPoseMode(!S.poseMode), ref: (b) => { b.id = 'btn-pose'; }, isOn: () => S.poseMode, title: 'Shows the joints as dots on the character' },
-    { label: 'Reset joint', onClick: () => { const i = S.selectedBone; if (S.loaded && i >= 0) { ctx.engine.clearTweak(i); ctx.engine.beginTweak(i); ctx.emit('pose'); } }, title: 'Undoes the changes to the selected joint' },
+    { label: 'Reset joint', onClick: () => { const i = S.selectedBone; if (S.loaded && i >= 0) { ctx.engine.clearTweak(i); ctx.engine.beginTweak(i); ctx.emit('pose'); } }, title: 'Undoes the changes to the selected joint', ref: (b) => { ui.onRefresh(() => { b.disabled = !S.poseMode || S.selectedBone < 0; }); } },
   ]);
   g.append(ui.el('div', { id: 'bone-name', class: 'note', text: 'Click a dot, then drag to turn that joint.' }));
   const model = ui.more(R.pose, 'Model');
@@ -323,10 +323,12 @@ export function buildPanel() {
   ui.slider(g, 'Tilt', s.camera, 'roll', { min: -45, max: 45, step: 0.5, unit: '°', ...on });
   g = ui.group(R.camera, 'Background blur');
   ui.toggle(g, 'Blur the background', s.dof, 'enabled', on);
-  ui.slider(g, 'Amount', s.dof, 'blur', { min: 0, max: 1, step: 0.01, ...ui.pct, ...on });
-  ui.select(g, 'Sharp on', s.dof, 'focus', [['face', 'The face'], ['target', 'Centre of the shot'], ['point', 'A point I pick']], on);
-  ui.showWhen(ui.slider(g, 'Distance', s.dof, 'distance', { min: 0, max: 50, step: 0.01, unit: ' m', ...on, title: '1.7 m is the character\'s height' }), () => s.dof.focus === 'point');
-  ui.buttons(g, [{ label: 'Pick the sharp point', onClick: () => ctx.setPickFocus(!S.pickFocus), isOn: () => S.pickFocus, title: 'Or double-click the character (D)' }]);
+  // the blur's own settings only while it is on
+  const blurOn = () => !!s.dof.enabled;
+  ui.showWhen(ui.slider(g, 'Amount', s.dof, 'blur', { min: 0, max: 1, step: 0.01, ...ui.pct, ...on }), blurOn);
+  ui.showWhen(ui.select(g, 'Sharp on', s.dof, 'focus', [['face', 'The face'], ['target', 'Centre of the shot'], ['point', 'A point I pick']], on), blurOn);
+  ui.showWhen(ui.slider(g, 'Distance', s.dof, 'distance', { min: 0, max: 50, step: 0.01, unit: ' m', ...on, title: '1.7 m is the character\'s height' }), () => blurOn() && s.dof.focus === 'point');
+  ui.showWhen(ui.buttons(g, [{ label: 'Pick the sharp point', onClick: () => ctx.setPickFocus(!S.pickFocus), isOn: () => S.pickFocus, title: 'Or double-click the character (D)' }]), blurOn);
 
   /* ===== Lighting ===== */
   ui.header(L.light, 'Lighting', { count: Object.keys(TABLES.lighting).length });
@@ -347,7 +349,7 @@ export function buildPanel() {
   ui.slider(g, 'Fill light', s.light, 'fill', { min: 0, max: 2, step: 0.01, ...ui.pct, ...on, title: 'Softens the shadow side' });
   ui.slider(g, 'Soft shading', s.light, 'soft', { min: 0, max: 1, step: 0.01, ...ui.pct, ...on, title: 'Darkens creases naturally: under the chin, between arm and body' });
   ui.toggle(g, 'Cast shadows', s.light, 'shadows', on);
-  ui.slider(g, 'Shadow softness', s.light, 'shadowSoft', { min: 0, max: 1, step: 0.01, ...ui.pct, ...on });
+  ui.showWhen(ui.slider(g, 'Shadow softness', s.light, 'shadowSoft', { min: 0, max: 1, step: 0.01, ...ui.pct, ...on }), () => !!s.light.shadows);
   ui.toggle(g, 'Move with the camera', s.light, 'follow', on);
   g = ui.group(R.light, 'Edge light');
   const sw = ui.el('div', { class: 'swatches' });
@@ -442,15 +444,15 @@ export function buildPanel() {
   ui.header(L.thumb, 'Layers');
 
   /* ===== Export (under the right panel) ===== */
+  // what the PNG will be (size, quality, trim) as labelled boxes, then the main action, then the other exports
   const bar = $('export-bar');
-  const r1 = ui.el('div', { class: 'row' });
-  bar.append(r1);
-  ui.select(r1, null, s.export, 'size', [
+  const quiet = () => { saveSettings(s); pushQuiet(); };
+  ui.select(bar, 'Size', s.export, 'size', [
     ['1920x1080', '1920 × 1080', 'HD'], ['2560x1440', '2560 × 1440', '2K'], ['3840x2160', '3840 × 2160', '4K'], ['1280x720', '1280 × 720'], '-',
     ['1080x1080', '1080 × 1080', 'Square'], ['2160x2160', '2160 × 2160', 'Square'], ['1080x1350', '1080 × 1350', '4:5'], ['1080x1920', '1080 × 1920', 'Story'],
-  ], { onChange: () => { ctx.layout(); saveSettings(s); pushQuiet(); ctx.touchPreviews(); ctx.updateReadout(); } }).title = 'Picture size';
-  ui.select(r1, null, s.export, 'samples', [[128, 'Draft', 'Fast'], [512, 'High'], [1536, 'Best', 'Slow']], { onChange: () => { saveSettings(s); pushQuiet(); } }).title = 'Quality\nHow clean the light is. Higher takes longer';
-  ui.toggle(bar, 'Trim empty space', s.export, 'trim', { onChange: () => { saveSettings(s); pushQuiet(); }, title: 'Crops the PNG tightly around the character' });
+  ], { onChange: () => { ctx.layout(); quiet(); ctx.touchPreviews(); ctx.updateReadout(); }, title: 'Picture size' });
+  ui.select(bar, 'Quality', s.export, 'samples', [[128, 'Draft', 'Fast'], [512, 'High'], [1536, 'Best', 'Slow']], { onChange: quiet, title: 'How clean the light is. Higher takes longer' });
+  ui.toggle(bar, 'Trim empty space', s.export, 'trim', { onChange: quiet, title: 'Crops the PNG tightly around the character' });
   // the main action alone on its row, the two others share the row under it
   ui.buttons(bar, [
     { label: 'Export picture', primary: true, icon: 'image-down', onClick: () => ctx.exportPicture(), ref: (b) => { b.id = 'btn-export'; }, title: 'Renders the picture as a PNG (Ctrl E)' },
