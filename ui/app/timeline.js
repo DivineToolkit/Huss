@@ -41,7 +41,7 @@ export function togglePlay() {
   syncTimeline();
 }
 export function stepFrame(dir) {
-  if (vt()) { vt().step?.(dir); syncTimeline(); return; }
+  if (vt()) { for (let i = 0; i < Math.abs(dir); i++) vt().step?.(Math.sign(dir)); syncTimeline(); return; }
   const c = clip();
   if (!c) return;
   S.playing = false;
@@ -104,7 +104,8 @@ function scrubTo(p) {
   const tr = $('track');
   const at = (e) => { const r = tr.getBoundingClientRect(); return Math.min(1, Math.max(0, (e.clientX - r.left) / r.width)); };
   tr.addEventListener('pointerdown', (e) => { if (e.button) return; tr.setPointerCapture(e.pointerId); tr.dataset.drag = '1'; scrubTo(at(e)); });
-  tr.addEventListener('pointermove', (e) => { if (tr.dataset.drag) scrubTo(at(e)); });
+  tr.addEventListener('pointermove', (e) => { if (tr.dataset.drag) scrubTo(at(e)); showHover(at(e)); });
+  tr.addEventListener('pointerleave', () => { $('hover-line').hidden = true; });
   const end = () => { if (tr.dataset.drag) { delete tr.dataset.drag; ctx.generateStripSoon(); ctx.touchPreviews?.(); ctx.recordHistory?.(); } };
   tr.addEventListener('pointerup', end); tr.addEventListener('pointercancel', end);
   $('best-mark').addEventListener('pointerdown', (e) => { e.stopPropagation(); jumpToBest(); });
@@ -114,6 +115,29 @@ $('btn-play').addEventListener('click', togglePlay);
 $('btn-prev').addEventListener('click', () => stepFrame(-1));
 $('btn-next').addEventListener('click', () => stepFrame(1));
 $('btn-best').addEventListener('click', jumpToBest);
+
+/** A faint line under the pointer with the frame (or time) it would jump to. */
+function showHover(p) {
+  const line = $('hover-line'), v = vt(), c = clip();
+  const dur = v ? v.length : c?.duration || 0;
+  if (!(dur > 0)) { line.hidden = true; return; }
+  const t = p * dur;
+  $('hover-tag').textContent = v ? fmtTime(t) : String(Math.round(t * (c.fps || 30)));
+  line.hidden = false;
+  line.style.left = `calc(${p * 100}% - ${p * 2}px)`;
+  line.classList.toggle('flip', p > 0.9);
+}
+
+/** Home / End: the first or last frame. */
+export function jumpTo(end) {
+  if (vt()) { vt().scrub?.(end ? 1 : 0); syncTimeline(); return; }
+  const c = clip();
+  if (!c) return;
+  S.playing = false;
+  setTime(end ? c.duration : 0);
+  ctx.generateStripSoon(); ctx.touchPreviews?.();
+}
+ctx.jumpTo = jumpTo;
 
 /* ------------------------------------------------------------ filmstrip (<= 24 small renders along the clip) */
 

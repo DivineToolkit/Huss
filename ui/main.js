@@ -165,11 +165,12 @@ window.addEventListener('keydown', (e) => {
     return;
   }
   if (e.code === 'Space') { e.preventDefault(); ctx.togglePlay(); }
-  else if (e.code === 'ArrowLeft') { e.preventDefault(); ctx.stepFrame(-1); }
-  else if (e.code === 'ArrowRight') { e.preventDefault(); ctx.stepFrame(1); }
+  else if (e.code === 'ArrowLeft') { e.preventDefault(); ctx.stepFrame(e.shiftKey ? -10 : -1); }
+  else if (e.code === 'ArrowRight') { e.preventDefault(); ctx.stepFrame(e.shiftKey ? 10 : 1); }
+  else if (e.code === 'Home' || e.code === 'End') { e.preventDefault(); ctx.jumpTo(e.code === 'End'); }
   else if (e.code === 'Escape') { if (S.pickFocus) ctx.setPickFocus(false); else if (S.poseMode) ctx.setPoseMode(false); }
   else if (e.code === 'KeyB') ctx.jumpToBest();
-  else if (e.code === 'KeyG') { settings.view.guides = settings.view.guides === 'none' ? 'thirds' : 'none'; ctx.changed(); }
+  else if (e.code === 'KeyG') ctx.toggleGuides();
   else if (e.code === 'KeyD') ctx.setPickFocus(!S.pickFocus);
   else {
     const tool = TOOLS[S.mode].find((x) => 'Key' + x.key === e.code);

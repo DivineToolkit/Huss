@@ -28,6 +28,15 @@ export function layout() {
   }
   overlay.width = Math.round(w * dpr); overlay.height = Math.round(h * dpr);
   ctx.overlayDirty = true;
+  placeReadout();
+}
+
+/** The size and format readout sits on the picture's own bottom edge, 8 under it, as wide as the picture. */
+function placeReadout() {
+  const ro = $('readout');
+  if (!ro || frameEl.hidden) return;
+  const x = frameEl.offsetLeft, y = frameEl.offsetTop + frameEl.offsetHeight + 8;
+  Object.assign(ro.style, { left: x + 'px', top: y + 'px', width: frameEl.offsetWidth + 'px', right: 'auto', bottom: 'auto' });
 }
 ctx.layout = layout;
 new ResizeObserver(layout).observe($('viewport'));
@@ -262,3 +271,20 @@ ctx.updateReadout = () => {
   $('ro-left').textContent = S.loaded ? `${w} × ${h}` + (S.mode === 'video' ? '' : ` · ${Math.round(settings.camera.focal)} mm`) : '';
   $('ro-right').textContent = !S.loaded ? '' : S.mode === 'video' ? `${String(settings.video.format).toUpperCase()} · ${settings.video.fps} fps` : 'PNG · transparent';
 };
+
+/* ------------------------------------------------------------ guides (the floating bar's button, or G) */
+
+export function toggleGuides() {
+  settings.view.guides = settings.view.guides === 'none' ? 'thirds' : 'none';
+  ctx.changed();
+}
+ctx.toggleGuides = toggleGuides;
+$('btn-guides')?.addEventListener('click', toggleGuides);
+ui.onRefresh(() => {
+  const b = $('btn-guides');
+  if (!b) return;
+  const on = settings.view?.guides && settings.view.guides !== 'none';
+  b.classList.toggle('on', !!on);
+  b.setAttribute('aria-pressed', on ? 'true' : 'false');
+  b.disabled = !S.loaded;
+});
