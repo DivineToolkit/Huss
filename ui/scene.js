@@ -54,7 +54,7 @@ export function mountScenePanel(left, right, ctx) {
   const gameNow = () => (S.game === 'deadlock' ? 'deadlock' : 'league');
   const isMap = (id) => id && id !== 'none' && !id.startsWith('studio/');
   // the map is up in Video, and while the thumbnail's map picker borrows it
-  const live = () => S.mode === 'video' || st.borrowed;
+  const live = () => S.mode === 'video' || !!st.borrowed; // a real false: an `on` left out of the JSON reads as on
 
   // progress of map loading
   // (after the textures reach 100% the map is still being built: say so instead of sitting on "100%")
@@ -147,7 +147,7 @@ export function mountScenePanel(left, right, ctx) {
       if ((v.background || 'none') !== id) { again = true; return; } // another one was picked while this one loaded
     }
     // the mode now, not when the load began: Video may have been left meanwhile
-    await e.setBackground(JSON.stringify({ ...v, on: live() && id !== 'none' && st.loaded === id }));
+    await e.setBackground(JSON.stringify({ ...v, on: !!(live() && id !== 'none' && st.loaded === id) }));
     drawMinimap();
     ui.refreshAll();
   }
