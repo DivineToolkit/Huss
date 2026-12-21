@@ -66,10 +66,13 @@ export function openPose3D(ctx, opts = {}) {
   const head = ui.el('h2', {}, [ui.el('span', { text: opts.title || 'Pose the character' })]);
   top.append(head);
   const live = new Set();
+  // which framing is lit: none while the shot's own camera shows (it was framed by hand), or when the 3D view's
+  // framing is not one of these four (the wide one); the shot's camera only moves when one is pressed
+  let framing = v ? null : S.framing;
   ui.collect(live, () => {
     ui.buttons(top, FRAMINGS.map(([kind, label]) => ({
-      label, title: kind, isOn: () => S.framing === kind,
-      onClick: () => { ctx.frameShot(kind); live.forEach((f) => f()); },
+      label, title: kind, isOn: () => framing === kind,
+      onClick: () => { ctx.frameShot(kind); framing = kind; live.forEach((f) => f()); },
     })), { seg: true });
     // where in the animation the pose is taken (the timeline is not shown in Thumbnail mode)
     const dur = () => S.clips?.[S.clipIndex]?.duration || 0;
@@ -86,9 +89,12 @@ export function openPose3D(ctx, opts = {}) {
   live.forEach((f) => f());
   L.pose?.prepend(top);
 
-  // under the picture: how to move the camera
+  // on the picture's bottom edge: how to move the camera (it fades once the view is first moved)
   const hint = ui.el('div', { class: 'tp-hint' }, [ui.el('span', { text: 'Drag to turn  ·  Right-drag to move  ·  Scroll to zoom' })]);
-  $('viewport').append(hint);
+  $('frame').append(hint);
+  const quiet = () => hint.classList.add('done');
+  $('frame').addEventListener('pointerdown', quiet, { once: true });
+  $('frame').addEventListener('wheel', quiet, { once: true, passive: true });
 
   // the export bar: Use this view / Cancel
   const bar = $('export-bar-thumb');
@@ -150,7 +156,7 @@ export function openPose3D(ctx, opts = {}) {
       S.framing = before.framing; S.angle = before.angle;
     } else if (opts.look) engine.setSettings(before.settings);
     document.body.classList.remove('thumb-posing');
-    top.remove(); hint.remove(); live.clear(); onPose = null;
+    top.remove(); hint.remove(); $('frame').removeEventListener('pointerdown', quiet); $('frame').removeEventListener('wheel', quiet); live.clear(); onPose = null;
     bar.replaceChildren(...kept);
     const thumb = S.mode === 'thumbnail';
     $('thumb-host').hidden = !thumb;

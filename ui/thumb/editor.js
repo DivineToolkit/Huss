@@ -108,9 +108,9 @@ export async function openThumbnailEditor(host, opts = {}) {
       exportBar = opts.panes.bar;
       exportBar.replaceChildren();
       ui.buttons(exportBar, [{ label: 'Save to Footages', primary: true, icon: 'folder', onClick: () => saveToFootages(), title: "Save to Footages\nSaves Thumbnail.png in the skin's Footages folder (Ctrl E)" }]);
+      // rendering the character again lives with the character (its layer's Pose buttons), not here
       ui.buttons(exportBar, [
         { label: 'Export PNG…', onClick: () => exportPng(), title: 'Export PNG\nSaves the thumbnail as a 1920 × 1080 PNG where you pick' },
-        { label: 'Render character', onClick: () => rerender(), title: 'Render character\nRenders the character again with the pose, camera and look of the 3D view' },
       ]);
     }
     host.append(root_);
@@ -264,8 +264,11 @@ export async function openThumbnailEditor(host, opts = {}) {
   async function previews() {
     if (drag || inflight || T.closed) { clearTimeout(previewTimer); previewTimer = setTimeout(previews, 400); return; }
     try {
+      const darkAt = { ...(T.edits.__dark || {}) };
       const out = await invoke('thumb_previews', { game, edits: T.edits, accent: T.accent });
       for (const p of out) T.previews.set(p.id, p.png);
+      const dk = out.find((p) => p.id === '__dark');
+      if (dk) measureDark(dk.png, darkAt);
       paintPreviews();
     } catch { /* the list keeps its old previews */ }
   }
@@ -342,9 +345,47 @@ export async function openThumbnailEditor(host, opts = {}) {
     return [((ev.clientX - r.left) / r.width) * FRAME_W, ((ev.clientY - r.top) / r.height) * FRAME_H];
   }
   const selBox = () => {
-    const L = T.selected && T.selected !== '__dark' ? info(T.selected) : null;
+    if (T.selected === '__dark') return darkBox();
+    const L = T.selected ? info(T.selected) : null;
     return L && !L.hidden && L.bounds && PLACED(L.kind) ? L.bounds : null;
   };
+  /* The dark shape has no box from Rust: it is measured from its list tile (the whole frame, white where it
+     darkens), then moved and sized with its settings as they are now, so it follows a drag at once. */
+  let darkSeen = null; // { box, at: the __dark settings the tile was made with }
+  function measureDark(png, at) {
+    if (darkSeen?.png === png) { darkSeen.at = at; return; }
+    const img = new Image();
+    img.onload = () => {
+      if (T.closed) return;
+      const tw = img.width, th = img.height, c = el('canvas', { width: tw, height: th }), g = c.getContext('2d');
+      g.drawImage(img, 0, 0);
+      const a = g.getImageData(0, 0, tw, th).data;
+      // the tile holds the frame letterboxed: only its whole pixels inside the frame are read (the half-covered
+      // edge rows stay white)
+      const k = Math.min(tw / FRAME_W, th / FRAME_H), ox = (tw - FRAME_W * k) / 2, oy = (th - FRAME_H * k) / 2;
+      const [cx0, cy0, cx1, cy1] = [Math.ceil(ox), Math.ceil(oy), Math.floor(tw - ox) - 1, Math.floor(th - oy) - 1];
+      const at_ = (x, y) => a[(y * tw + x) * 4 + 3];
+      let top = 0;
+      for (let y = cy0; y <= cy1; y++) for (let x = cx0; x <= cx1; x++) top = Math.max(top, at_(x, y));
+      // where it is at least a third as dark as its darkest
+      let x0 = tw, y0 = th, x1 = -1, y1 = -1;
+      for (let y = cy0; y <= cy1; y++) for (let x = cx0; x <= cx1; x++) if (top && at_(x, y) >= top / 3) { x0 = Math.min(x0, x); y0 = Math.min(y0, y); x1 = Math.max(x1, x); y1 = Math.max(y1, y); }
+      const box = x1 < 0 ? null : { x: (x0 - ox) / k, y: (y0 - oy) / k, w: (x1 + 1 - x0) / k, h: (y1 + 1 - y0) / k };
+      darkSeen = { png, box, at };
+      paintOverlay();
+    };
+    img.src = png;
+  }
+  function darkBox() {
+    if (!darkSeen?.box || info('__dark')?.hidden || T.edits.__dark?.hidden) return null;
+    // the shape is scaled about the frame's middle, then moved (editor.rs dark_mask)
+    const was = darkSeen.at, now = T.edits.__dark || {};
+    const s0 = was.scale ?? 1, s1 = now.scale ?? 1;
+    const map = (p, off0, off1, half) => (s1 * ((p - off0 - half * (1 - s0)) / s0)) + off1 + half * (1 - s1);
+    const b = darkSeen.box;
+    const x = map(b.x, was.x || 0, now.x || 0, FRAME_W / 2), y = map(b.y, was.y || 0, now.y || 0, FRAME_H / 2);
+    return { x, y, w: b.w * s1 / s0, h: b.h * s1 / s0 };
+  }
   function handleAt(x, y) {
     const b = selBox();
     if (!b) return null;
@@ -495,10 +536,26 @@ export async function openThumbnailEditor(host, opts = {}) {
   const rows = new Map();
   let listKey = '', templateOpen = false;
   const LABELS = { curves: 'Colour curves', balance: 'Colour balance', fill: 'Side fade' };
+  // the template's two "BG" layers by what they are: the picture (a map or your own) and the dark one under it,
+  // which shows where the dark shape cuts the picture away
+  const RENAME = { Background: 'Background picture', Backdrop: 'Dark backdrop' };
+  // "Side Fade" -> "Side fade" (names typed in Photoshop); all-caps words stay
+  const sentence = (s) => String(s).replace(/(\s)([A-Z])([a-z]+)/g, (m, sp, a, b) => sp + a.toLowerCase() + b);
   function labelOf(L) {
-    if (L.id === '__dark') return 'Shape behind the character';
+    const base = baseLabel(L);
+    if (L.section) return base;
+    // the template's own layers with the same name are told apart by number, top to bottom as listed
+    const same = T.layers.filter((l) => !l.section && !['group', 'adjust-unsupported'].includes(l.kind) && baseLabel(l) === base).reverse();
+    return same.length > 1 ? `${base} ${same.findIndex((l) => l.id === L.id) + 1}` : base;
+  }
+  function baseLabel(L) {
+    if (L.id === '__dark') return 'Dark shape';
+    // the template's titles by their part, not their words (both say the champion's name the first time)
+    if (L.id === T.tpl?.title) return 'Title';
+    if (L.id === T.tpl?.sub) return 'Subtitle';
     if (L.section) return L.label;
-    return LABELS[L.kind] && /[^\x00-\x7f]/.test(L.name) ? LABELS[L.kind] : L.label || L.name;
+    const name = LABELS[L.kind] && /[^\x00-\x7f]/.test(L.name) ? LABELS[L.kind] : L.label || L.name;
+    return RENAME[name] || sentence(name);
   }
   function sections() {
     const ls = T.layers;
@@ -523,8 +580,16 @@ export async function openThumbnailEditor(host, opts = {}) {
       ]);
       rows.set(null, { row: global });
       list.replaceChildren(el('div', { class: 'ht-sect' }, [global]), ...secs.map((s) => {
-        const cap = el('div', { class: 'ht-cap' + (s.fold ? ' fold' + (templateOpen ? ' open' : '') : ''), text: '' }, [s.fold ? svg('chevron') : null, s.cap, el('span', { class: 'ht-n', text: String(s.rows.length) })]);
-        if (s.fold) cap.addEventListener('click', () => { templateOpen = !templateOpen; listKey = ''; fillList(); });
+        // the count as the app's chips; a folding section has the app's arrow at the right end
+        const cap = el('div', { class: 'ht-cap' + (s.fold ? ' fold' + (templateOpen ? ' open' : '') : '') },
+          [el('span', { class: 'ht-ct', text: s.cap }), el('span', { class: 'ht-n', text: String(s.rows.length) }), s.fold ? svg('chevron-down') : null]);
+        if (s.fold) {
+          Object.assign(cap, { role: 'button', tabIndex: 0, title: templateOpen ? 'Hide the template\'s own layers' : 'Show the template\'s own layers' });
+          cap.setAttribute('aria-expanded', String(templateOpen));
+          const flip = (keys) => { templateOpen = !templateOpen; listKey = ''; fillList(); if (keys) list.querySelector('.ht-cap.fold')?.focus(); };
+          cap.addEventListener('click', () => flip(false));
+          cap.addEventListener('keydown', (ev) => { if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); flip(true); } });
+        }
         const kids = s.fold && !templateOpen ? [] : s.rows.map(rowOf);
         return el('div', { class: 'ht-sect' }, [cap, ...kids]);
       }));
@@ -557,7 +622,8 @@ export async function openThumbnailEditor(host, opts = {}) {
     else if (L.id === '__dark') pv.append(svg('shape'));
     const nm = el('span', { class: 'ht-nm', text: labelOf(L) });
     const pose = isRender(L.id) && opts.ctx ? iconBtn('pose', 'Pose in 3D', (ev) => { ev.stopPropagation(); poseIn3D(); }, 'sm') : null;
-    const row = el('div', { class: 'ht-row', role: 'button', tabindex: '0', title: labelOf(L) }, [pv, nm, pose, eye]);
+    const tip = L.id === '__dark' ? 'Dark shape\nDarkens the background behind the character' : labelOf(L);
+    const row = el('div', { class: 'ht-row', role: 'button', tabindex: '0', title: tip }, [pv, nm, pose, eye]);
     row.addEventListener('click', () => select(L.id));
     row.addEventListener('keydown', (ev) => { if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); select(L.id); } });
     rows.set(L.id, { row, nm, eye, pv, L });
@@ -748,7 +814,7 @@ export async function openThumbnailEditor(host, opts = {}) {
   }
   function build() {
     const id = T.selected;
-    const L = id === '__dark' ? { id, kind: 'dark', label: 'Shape behind the character' } : info(id) || (extraDef(id) ? { id, kind: 'custom', section: 'Added', label: 'Added' } : null);
+    const L = id === '__dark' ? { id, kind: 'dark', label: 'Dark shape' } : info(id) || (extraDef(id) ? { id, kind: 'custom', section: 'Added', label: 'Added' } : null);
     if (!L) { globalProps(); return; }
     const def = extraDef(id), M = modelOf(id), e = edit(id);
     head(labelOf(L), def
@@ -809,7 +875,7 @@ export async function openThumbnailEditor(host, opts = {}) {
       el('button', { type: 'button', class: 'ht-dot tpl', style: `--c:${designHex()}`, title: "The template's pink", 'aria-label': "The template's pink", onclick: () => pickC(null) }),
     ]);
     live.add(() => { for (const b of dots.children) b.classList.toggle('on', b.dataset.c ? T.accent === b.dataset.c : !T.accent); });
-    g.append(el('div', { class: 'ctl box ht-swrow', title: T.swatches.length ? null : 'From the skin\nRender the character to get colours from it' }, [el('span', { class: 'lbl', text: 'From the skin' }), dots]));
+    g.append(el('div', { class: 'ctl box ht-swrow', title: T.swatches.length ? 'From the skin\nColours taken from the character, and the template\'s pink' : 'From the skin\nRender the character to get colours from it' }, [el('span', { class: 'lbl', text: 'From the skin' }), dots]));
   }
   function finishGroup() {
     const g = group(props, 'Finish');
@@ -894,7 +960,7 @@ export async function openThumbnailEditor(host, opts = {}) {
   function poseGroup() {
     const p = group(props, 'Pose');
     ui.buttons(p, [
-      opts.ctx ? { label: 'Pose in 3D', primary: true, icon: 'pose', onClick: () => poseIn3D(), title: 'Pose in 3D\nShows the character in the 3D view, right here. Pick a pose, turn and zoom the camera, then use the view' } : null,
+      opts.ctx ? { label: 'Pose in 3D', icon: 'pose', onClick: () => poseIn3D(), title: 'Pose in 3D\nShows the character in the 3D view, right here. Pick a pose, turn and zoom the camera, then use the view' } : null,
       { label: 'Render again', icon: 'refresh', onClick: () => rerender(), title: 'Render again\nUses the pose, camera and look set up in the 3D view' },
     ].filter(Boolean));
   }

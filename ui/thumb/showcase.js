@@ -160,7 +160,7 @@ export async function openShowcase(host, ctx, panes = {}, opts = {}) {
     l.translate(wd.x, wd.y);
     l.rotate(wd.angle * Math.PI / 180);
     l.fillText(wd.text, 0, 0);
-    const tw = l.measureText(wd.text).width;
+    const m = l.measureText(wd.text);
     l.restore();
     const st = canvas();
     stripes(st.getContext('2d'), W, H, D.look.stripes, mix(D.look.stripes, 0.56));
@@ -170,7 +170,9 @@ export async function openShowcase(host, ctx, panes = {}, opts = {}) {
     g.filter = 'blur(1.3px)';
     g.drawImage(L, 0, 0);
     g.restore();
-    boxes.word = { x: wd.x, y: wd.y, w: tw, h: wd.size * 0.86, angle: wd.angle };
+    // the letters' own extent (u0, v0 from the word's turned origin), not the font's line
+    const u0 = -m.actualBoundingBoxLeft, v0 = -m.actualBoundingBoxAscent;
+    boxes.word = { x: wd.x, y: wd.y, u0, v0, w: m.actualBoundingBoxRight - u0, h: m.actualBoundingBoxDescent - v0, angle: wd.angle };
   }
 
   function drawBackground(g) {
@@ -405,12 +407,29 @@ export async function openShowcase(host, ctx, panes = {}, opts = {}) {
     if (!b || b.w <= 0 || b.h <= 0) return null;
     if (id === 'word') {
       const a = (b.angle * Math.PI) / 180, c = Math.cos(a), s = Math.sin(a);
-      const at = (u, v) => [b.x + u * c - v * s, b.y + u * s + v * c];
+      const at = (u, v) => [b.x + (b.u0 + u) * c - (b.v0 + v) * s, b.y + (b.u0 + u) * s + (b.v0 + v) * c];
       return [at(0, 0), at(b.w, 0), at(b.w, b.h), at(0, b.h)];
     }
     const x0 = Math.max(b.x, 0), y0 = Math.max(b.y, 0), x1 = Math.min(b.x + b.w, W), y1 = Math.min(b.y + b.h, H);
     if (x1 <= x0 || y1 <= y0) return null;
     return [[x0, y0], [x1, y0], [x1, y1], [x0, y1]];
+  }
+  /** A polygon cut to a rectangle (Sutherland-Hodgman): what of the big word's turned box is on the picture. */
+  function clipTo(q, x0, y0, x1, y1) {
+    const edges = [[(p) => p[0] >= x0, (a, b) => [x0, a[1] + (b[1] - a[1]) * (x0 - a[0]) / (b[0] - a[0])]],
+      [(p) => p[0] <= x1, (a, b) => [x1, a[1] + (b[1] - a[1]) * (x1 - a[0]) / (b[0] - a[0])]],
+      [(p) => p[1] >= y0, (a, b) => [a[0] + (b[0] - a[0]) * (y0 - a[1]) / (b[1] - a[1]), y0]],
+      [(p) => p[1] <= y1, (a, b) => [a[0] + (b[0] - a[0]) * (y1 - a[1]) / (b[1] - a[1]), y1]]];
+    for (const [inside, cut] of edges) {
+      const out = [];
+      q.forEach((p, i) => {
+        const prev = q[(i + q.length - 1) % q.length];
+        if (inside(p)) { if (!inside(prev)) out.push(cut(prev, p)); out.push(p); } else if (inside(prev)) out.push(cut(prev, p));
+      });
+      q = out;
+      if (!q.length) break;
+    }
+    return q.length > 2 ? q : null;
   }
   function handleAt(x, y) {
     if (!selected || selected === 'look' || !posOf(selected)?.show) return -1;
@@ -516,21 +535,25 @@ export async function openShowcase(host, ctx, panes = {}, opts = {}) {
     octx.save();
     octx.scale(k, k);
     const path = (q) => { octx.beginPath(); q.forEach(([x, y], i) => (i ? octx.lineTo(x, y) : octx.moveTo(x, y))); octx.closePath(); };
+    // the big word is far bigger than the picture: its turned box is drawn cut to the part between the bands
+    // (half a line in, so the edges along the picture's sides show whole)
+    const shown = (id, q, lw) => (id === 'word' && q ? clipTo(q, lw / 2, BAND_TOP + lw / 2, W - lw / 2, H - BAND_BOTTOM - lw / 2) : q);
     // what the pointer is over
     if (hover && hover !== selected && (hover !== 'word' || hoverFromList) && !drag) {
-      const q = outline(hover);
+      const q = shown(hover, outline(hover), dpr * px);
       if (q) { path(q); octx.lineWidth = dpr * px; octx.strokeStyle = 'rgba(255,255,255,.55)'; octx.stroke(); }
     }
     // the picked layer: its outline and four handles
     const q = selected && selected !== 'look' && posOf(selected)?.show ? outline(selected) : null;
-    if (q) {
-      path(q);
+    const qs = shown(selected, q, 1.5 * dpr * px);
+    if (qs) {
+      path(qs);
       octx.lineWidth = 1.5 * dpr * px; octx.strokeStyle = '#0485f7'; octx.stroke();
       if (!drag || drag.kind === 'scale') {
         const s = 8 * dpr * px;
         for (let [cx, cy] of q) {
-          // kept whole inside the picture
-          if (selected !== 'word') { cx = Math.min(W - s / 2, Math.max(s / 2, cx)); cy = Math.min(H - s / 2, Math.max(s / 2, cy)); }
+          // kept whole inside the picture; the big word's corners only where they are on it
+          if (selected === 'word') { if (cx < 0 || cx > W || cy < BAND_TOP || cy > H - BAND_BOTTOM) continue; } else { cx = Math.min(W - s / 2, Math.max(s / 2, cx)); cy = Math.min(H - s / 2, Math.max(s / 2, cy)); }
           octx.fillStyle = '#fcfcfc'; octx.fillRect(cx - s / 2, cy - s / 2, s, s);
           octx.lineWidth = 1.5 * dpr * px; octx.strokeStyle = '#0485f7'; octx.strokeRect(cx - s / 2, cy - s / 2, s, s);
         }
@@ -623,12 +646,12 @@ export async function openShowcase(host, ctx, panes = {}, opts = {}) {
   function fillList() {
     rows.clear();
     list.replaceChildren(...SECTIONS.map(([cap, ids]) => ui.el('div', { class: 'ht-sect' }, [
-      cap ? ui.el('div', { class: 'ht-cap' }, [cap, ui.el('span', { class: 'ht-n', text: String(ids.length) })]) : null,
+      cap ? ui.el('div', { class: 'ht-cap' }, [ui.el('span', { class: 'ht-ct', text: cap }), ui.el('span', { class: 'ht-n', text: String(ids.length) })]) : null,
       ...ids.map(rowOf),
     ])));
     paintPreviews();
     markBusy();
-    for (const [id, r] of rows) r.row.classList.toggle('on', selected === id);
+    for (const [id, r] of rows) r.row.classList.toggle('on', (selected || 'look') === id);
   }
   function rowOf(id) {
     const L = LAYERS.find((l) => l.id === id);
@@ -710,7 +733,7 @@ export async function openShowcase(host, ctx, panes = {}, opts = {}) {
   function select(id) {
     if (selected !== id) endInline(true);
     selected = id;
-    for (const [k, r] of rows) r.row.classList.toggle('on', k === id);
+    for (const [k, r] of rows) r.row.classList.toggle('on', k === (id || 'look'));
     fillProps();
     paintOverlay();
   }
@@ -735,7 +758,8 @@ export async function openShowcase(host, ctx, panes = {}, opts = {}) {
     ui.collect(live, () => {
       const id = selected || 'look';
       const L = LAYERS.find((l) => l.id === id);
-      ui.header(props, L.label);
+      // the whole style's reset sits in the heading, as every panel's Reset does
+      ui.header(props, L.label, id === 'look' ? { action: ui.el('button', { type: 'button', text: 'Start over', title: 'Start over\nEvery setting of this style back to how it starts. The poses stay', onclick: () => startOver() }) } : {});
       if (id === 'title') {
         const g = ui.group(props, 'Text');
         words(g, 'Words', D.title, 'text');
@@ -759,8 +783,8 @@ export async function openShowcase(host, ctx, panes = {}, opts = {}) {
         const s = D.shots[id];
         const g = ui.group(props, 'Pose');
         ui.buttons(g, [
-          { label: 'Pose in 3D', primary: true, icon: 'pose', onClick: () => poseIn3D(id), title: 'Pose in 3D\nShows this shot in the 3D view, right here. Pick a pose, turn and zoom the camera, then use the view (or double-click the shot)' },
-          { label: 'Render again', icon: 'refresh', onClick: () => renderShots([id]), title: 'Render again\nRenders this shot again with the current look and quality' },
+          { label: 'Pose in 3D', icon: 'pose', onClick: () => poseIn3D(id), title: 'Pose in 3D\nShows this shot in the 3D view, right here. Pick a pose, turn and zoom the camera, then use the view (or double-click the shot)' },
+          { label: 'Render again', icon: 'refresh', onClick: () => renderShots([id]), title: 'Render again\nRenders this shot again with its pose, the current look and quality' },
         ]);
         ui.note(g, s.view ? 'This shot keeps its own pose and camera.' : 'Starts from the pose in the 3D view.');
         const l = ui.group(props, 'Light');
@@ -807,8 +831,7 @@ export async function openShowcase(host, ctx, panes = {}, opts = {}) {
           ui.slider(l, 'Height', D.look, 'keyEl', { min: -30, max: 89, step: 1, unit: '°', ...relight });
           ui.slider(l, 'Strength', D.look, 'key', { min: 0, max: 4, step: 0.01, ...ui.pct, ...relight });
         }
-        ui.buttons(l, [{ label: 'Render both again', icon: 'refresh', onClick: () => renderShots(['close', 'small']) }]);
-        ui.buttons(props, [{ label: 'Start over', icon: 'rotate-ccw', onClick: () => startOver(), title: 'Start over\nEvery setting of this style back to how it starts' }]);
+        ui.buttons(l, [{ label: 'Render both again', icon: 'refresh', onClick: () => renderShots(['close', 'small']), title: 'Render both again\nRenders the close-up and the second shot again with their poses, this light and the current quality' }]);
       }
     });
   }
@@ -1055,9 +1078,9 @@ export async function openShowcase(host, ctx, panes = {}, opts = {}) {
   if (bar) {
     bar.replaceChildren();
     ui.buttons(bar, [{ label: 'Save to Footages', primary: true, icon: 'folder', onClick: () => saveToFootages(), title: "Save to Footages\nSaves Thumbnail.png in the skin's Footages folder (Ctrl E)" }]);
+    // rendering the shots again lives with them: each shot's panel, and Colours and light for both
     ui.buttons(bar, [
       { label: 'Export PNG…', onClick: () => exportPng(), title: 'Export PNG\nSaves the thumbnail as a 1920 × 1080 PNG where you pick' },
-      { label: 'Render character', onClick: () => renderShots(['close', 'small']), title: 'Render character\nRenders both shots again with their poses and the current quality' },
     ]);
   }
 
