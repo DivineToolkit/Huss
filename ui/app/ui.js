@@ -412,6 +412,19 @@ function toastHost() {
     host.addEventListener('mouseenter', () => { stackOpen = true; host.classList.add('open'); for (const t of host.children) t.pause?.(); layoutToasts(); });
     host.addEventListener('mouseleave', () => { stackOpen = false; host.classList.remove('open'); for (const t of host.children) t.resume?.(); layoutToasts(); });
   }
+  // with a dialog open the stack would sit under its veil (and inside the inert #main): it moves over the veil,
+  // and back to its place in the window once no dialog is open
+  const veil = document.querySelector('.vveil:not([hidden]):not(.closing), .wn-veil:not([hidden])');
+  if (veil && !host.anchor) {
+    host.anchor = document.createComment('toasts');
+    host.before(host.anchor);
+    document.body.append(host);
+    host.classList.add('over-veil');
+  } else if (!veil && host.anchor) {
+    host.anchor.replaceWith(host);
+    host.anchor = null;
+    host.classList.remove('over-veil');
+  }
   return host;
 }
 function layoutToasts() {

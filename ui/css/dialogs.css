@@ -204,3 +204,6 @@ body.empty #busy .busy-bar { display: block; position: static; flex: 0 0 100%; h
 
 /* a list that scrolls shows a thin bar, so it reads as more below */
 .pop:not(.cpick) { scrollbar-width: thin; scrollbar-color: rgb(255 255 255 / .16) transparent; }
+
+/* toasts raised while a dialog is open show over its veil (ui.js toastHost) */
+#toasts.over-veil { position: fixed; bottom: 24px; z-index: 70; }
