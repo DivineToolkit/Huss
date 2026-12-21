@@ -542,6 +542,13 @@ export async function openThumbnailEditor(host, opts = {}) {
   // "Side Fade" -> "Side fade" (names typed in Photoshop); all-caps words stay
   const sentence = (s) => String(s).replace(/(\s)([A-Z])([a-z]+)/g, (m, sp, a, b) => sp + a.toLowerCase() + b);
   function labelOf(L) {
+    const base = baseLabel(L);
+    if (L.section) return base;
+    // the template's own layers with the same name are told apart by number, top to bottom as listed
+    const same = T.layers.filter((l) => !l.section && !['group', 'adjust-unsupported'].includes(l.kind) && baseLabel(l) === base).reverse();
+    return same.length > 1 ? `${base} ${same.findIndex((l) => l.id === L.id) + 1}` : base;
+  }
+  function baseLabel(L) {
     if (L.id === '__dark') return 'Dark shape';
     // the template's titles by their part, not their words (both say the champion's name the first time)
     if (L.id === T.tpl?.title) return 'Title';
