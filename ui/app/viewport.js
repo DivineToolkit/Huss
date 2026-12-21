@@ -154,7 +154,7 @@ ctx.setPickFocus = setPickFocus;
 function showHint() {
   const h = $('hint');
   const text = S.pickFocus ? 'Click the spot that should be sharp  ·  Esc to cancel'
-    : S.poseMode ? (S.selectedBone >= 0 ? 'Drag to turn the joint, with Shift to roll it  ·  Right-drag moves the camera' : 'Click a dot to pick a joint') : '';
+    : S.poseMode ? (S.selectedBone >= 0 ? 'Drag to turn the joint, with Shift to roll it  ·  Right-drag moves the camera' : 'Click a dot to pick a joint, then drag to turn it') : '';
   h.hidden = !text; h.replaceChildren(ui.el('span', { text }));
 }
 
@@ -176,8 +176,9 @@ function boneAt(p, cv = overlay) {
 export function selectBone(i) {
   S.selectedBone = i;
   if (i >= 0) ctx.engine.beginTweak(i);
+  // the panel names the picked joint; how to pick one is said once, on the picture (showHint)
   const n = $('bone-name');
-  if (n) n.textContent = i >= 0 ? 'Selected: ' + ctx.engine.boneName(i) : 'Click a dot, then drag to turn that joint.';
+  if (n) { n.hidden = i < 0; n.textContent = i >= 0 ? 'Selected: ' + ctx.engine.boneName(i) : ''; }
   ctx.overlayDirty = true;
   showHint();
 }
@@ -186,6 +187,7 @@ export function setPoseMode(on) {
   S.poseMode = on;
   if (on) { S.playing = false; ctx.syncTimeline?.(); } else selectBone(-1);
   $('btn-pose')?.classList.toggle('on', on);
+  $('btn-pose')?.setAttribute('aria-pressed', String(on));
   overlay.classList.toggle('joints', on);
   ctx.overlayDirty = true;
   showHint();
@@ -251,7 +253,9 @@ ctx.on('pose', () => { ctx.overlayDirty = true; });
 
 /* ------------------------------------------------------------ framing (bar above the picture) */
 
-export const FRAMINGS = [['Full body', 'Full'], ['Thumbnail', 'Thumbnail'], ['Waist up', 'Waist'], ['Bust', 'Bust'], ['Close-up', 'Face']];
+// [the engine's name for it, the button's]. 'Thumbnail' stays the engine's (and the saved) name; the button says Wide,
+// so it is not mistaken for Thumbnail mode
+export const FRAMINGS = [['Full body', 'Full'], ['Thumbnail', 'Wide'], ['Waist up', 'Waist'], ['Bust', 'Bust'], ['Close-up', 'Face']];
 export function frameShot(kind, resetAngle = false) {
   if (!S.loaded) return;
   S.framing = kind;

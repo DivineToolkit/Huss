@@ -49,11 +49,12 @@ export function buildPoseTiles() {
     const canvas = ui.el('canvas', { width: POSE_W, height: POSE_H });
     a.index = i;
     a.ctx = canvas.getContext('2d');
+    // the star and the length sit on the picture's bottom corners, so the whole name has the row (two lines at most)
     a.star = ui.el('span', { class: 'star', title: 'One of the best', hidden: true }, [icon('star', 12)]);
-    a.len = ui.el('small', { text: a.duration.toFixed(1) + ' s' });
+    a.len = ui.el('small', { class: 'dur', text: a.duration.toFixed(1) + ' s' });
     a.tile = ui.el('button', { class: 'tile', type: 'button', title: prettyName(a.name) + '\n' + a.name, onclick: () => selectAnimation(i) }, [
-      ui.el('span', { class: 'img' }, [canvas]),
-      ui.el('span', { class: 'n' }, [a.star, ui.el('span', { text: prettyName(a.name) }), a.len]),
+      ui.el('span', { class: 'img' }, [canvas, a.star, a.len]),
+      ui.el('span', { class: 'n' }, [ui.el('span', { text: prettyName(a.name) })]),
     ]);
     grid.append(a.tile);
   });

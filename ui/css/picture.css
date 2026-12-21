@@ -53,10 +53,28 @@ body.empty #readout { display: none; }
 .exportbar .ctl.box.pick .select-trigger { max-width: 70%; }
 #export-bar .btns:last-child > button { background: var(--bg-2); color: var(--text-2); font-weight: 500; }
 #export-bar .btns:last-child > button:hover:not(:disabled) { background: var(--bg-3); color: var(--text); }
+/* three across: 8 each side leaves "Turntable…" its whole width in a 292 panel */
+#export-bar .btns:last-child > button { padding: 0 8px; }
+#export-bar .ex-pair { display: flex; flex-direction: column; gap: var(--row-gap); }
+#export-bar .ex-pair > * { margin: 0 !important; } /* as .exportbar > * (the panel rows have margins of their own) */
+/* a short window (1280 × 800): size and quality side by side, as Video's bar has them, so the bar is a row shorter.
+   The values say what they are; the quality one gets its word back. */
+@media (max-height: 900px) {
+  #export-bar .ex-pair { flex-direction: row; }
+  #export-bar .ex-pair > .ctl.box.pick { flex: 1 1 0; min-width: 0; padding: 0; }
+  #export-bar .ex-pair .lbl { display: none; }
+  #export-bar .ex-pair .select-trigger { flex: 1 1 auto; width: 100%; max-width: none; height: var(--row); margin: 0; padding: 0 6px 0 12px; border-radius: var(--r); }
+  #export-bar .ex-pair > .ctl.box.pick:last-child .select-value::after { content: " quality"; }
+}
+
+/* ------------------------------------------------------------ right panel */
+/* Edge light: the white presets that differ only in direction sit in their own row under the colour swatches */
+#right .btns.edge-dirs > button { padding: 0 8px; font-size: 12px; }
 
 /* ------------------------------------------------------------ shell: narrower side panels on small windows */
 /* full width from 1500 px up; on a 1280 window the picture keeps ~100 px more */
-#main { grid-template-columns: clamp(264px, 20vw, 300px) minmax(0, 1fr) clamp(292px, 22vw, 330px); }
+/* the left one never under 276: its five tool tabs need 32 each and the chosen one's name */
+#main { grid-template-columns: clamp(276px, 20vw, 300px) minmax(0, 1fr) clamp(292px, 22vw, 330px); }
 /* the best frame's 2px mark is easier to hit with 5px of grab room each side */
 #best-mark { cursor: pointer; }
 #best-mark::after { content: ""; position: absolute; top: 0; bottom: 0; left: -5px; right: -5px; }

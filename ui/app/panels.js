@@ -15,14 +15,14 @@ export const TOOLS = {
   picture: [
     { value: 'pose', label: 'Pose', key: 'P' },
     { value: 'camera', label: 'Camera', key: 'C' },
-    { value: 'light', label: 'Lighting', key: 'L' },
+    { value: 'light', label: 'Lighting', short: 'Light', key: 'L' },
     { value: 'look', label: 'Colour', key: 'K' },
     { value: 'finish', label: 'Effects', key: 'F' },
   ],
   video: [
-    { value: 'pose', label: 'Animation', key: 'P' },
+    { value: 'pose', label: 'Animation', short: 'Motion', key: 'P' },
     { value: 'scene', label: 'Map', key: 'N' },
-    { value: 'shot', label: 'Camera path', key: 'C' },
+    { value: 'shot', label: 'Camera path', short: 'Camera', key: 'C' },
     { value: 'look', label: 'Colour', key: 'K' },
     { value: 'finish', label: 'Effects', key: 'F' },
   ],
@@ -47,7 +47,7 @@ const FINISH_INFO = {
 const previews = { look: new Map(), camera: new Map(), light: new Map(), finish: new Map() };
 const stale = { look: true, camera: true, light: true, finish: true };
 let previewTimer = 0, previewBusy = false;
-function previewCanvas(tool, name, w = 160, h = 200) {
+function previewCanvas(tool, name, w = 176, h = 208) {
   const c = ui.el('canvas', { width: w, height: h });
   previews[tool].set(name, c.getContext('2d'));
   return c;
@@ -104,6 +104,7 @@ function buildToolTabs() {
   host.replaceChildren();
   for (const t of TOOLS[S.mode]) {
     const b = ui.el('button', { type: 'button', 'data-v': t.value, title: `${t.label} (${t.key})`, 'aria-label': t.label }, [icon(t.value, 16), ui.el('span', { class: 'lbl', text: t.label })]);
+    b.tool = t;
     b.addEventListener('click', () => showTool(t.value));
     host.append(b);
   }
@@ -118,17 +119,30 @@ function buildToolTabs() {
 }
 
 /** Exact pixel widths, so the change animates smoothly: the chosen button is as wide as its icon and name,
- *  the others share the rest with their icon centred. */
+ *  the others share the rest with their icon centred, never narrower than a 32px square. When the name does not
+ *  fit beside them (a narrow window), the chosen one says its short name ("Camera path" becomes "Camera"). */
 function layoutToolTabs(host) {
   const btns = [...host.querySelectorAll('button')];
   const cs = getComputedStyle(host);
   const W = host.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
   if (!btns.length || W <= 0) return;
-  const GAP = 6, ICON = 16, PAD_ON = 12;
+  const GAP = 6, ICON = 16, PAD_ON = 12, MIN = 32;
   const on = btns.find((b) => b.dataset.v === S.tool);
-  const onW = on ? Math.ceil(PAD_ON + ICON + 6 + on.querySelector('.lbl').scrollWidth + PAD_ON + 2) : 0;
-  // whole pixels only (soft edges otherwise): the leftover pixels go one each to the first chips
   const n = btns.length - (on ? 1 : 0);
+  const room = Math.floor(W) - GAP * (btns.length - 1) - MIN * n; // the most the chosen one may take
+  // the text's own width with its fraction (scrollWidth rounds it down, and a cut pixel shows as an ellipsis)
+  const range = document.createRange();
+  const textW = (lbl) => { range.selectNodeContents(lbl); return range.getBoundingClientRect().width; };
+  const widthOf = (lbl) => Math.ceil(PAD_ON + ICON + 6 + textW(lbl) + PAD_ON + 2); // + its 1px borders
+  for (const b of btns) { const l = b.querySelector('.lbl'); if (l.textContent !== b.tool.label) l.textContent = b.tool.label; }
+  let onW = 0;
+  if (on) {
+    const lbl = on.querySelector('.lbl');
+    onW = widthOf(lbl);
+    if (onW > room && on.tool.short) { lbl.textContent = on.tool.short; onW = widthOf(lbl); }
+    onW = Math.min(onW, Math.max(room, MIN));
+  }
+  // whole pixels only (soft edges otherwise): the leftover pixels go one each to the first chips
   const free = Math.floor(W) - GAP * (btns.length - 1) - onW;
   const base = Math.floor(free / n);
   let extra = free - base * n;
@@ -250,6 +264,15 @@ export function buildModeSwitch() {
 
 /* ------------------------------------------------------------ panels */
 
+/** A picker's tiles are previews of the open skin: with none open, a note in their place (as the Pose list has)
+ *  and no count beside the heading. */
+function untilSkin(head, grid, what) {
+  const count = head.el.querySelector('small');
+  const note = ui.el('div', { class: 'note', text: `Open a skin to see its ${what}.` });
+  grid.after(note);
+  ui.onRefresh(() => { grid.hidden = !S.loaded; note.hidden = S.loaded; if (count) count.hidden = !S.loaded; });
+}
+
 function pane(host, id, store) {
   const p = ui.el('div', { class: 'pane', 'data-tool': id, hidden: true });
   host.append(p);
@@ -300,7 +323,7 @@ export function buildPanel() {
     { label: 'Edit on picture', onClick: () => ctx.setPoseMode(!S.poseMode), ref: (b) => { b.id = 'btn-pose'; }, isOn: () => S.poseMode, title: 'Shows the joints as dots on the character' },
     { label: 'Reset joint', onClick: () => { const i = S.selectedBone; if (S.loaded && i >= 0) { ctx.engine.clearTweak(i); ctx.engine.beginTweak(i); ctx.emit('pose'); } }, title: 'Undoes the changes to the selected joint', ref: (b) => { ui.onRefresh(() => { b.disabled = !S.poseMode || S.selectedBone < 0; }); } },
   ]);
-  g.append(ui.el('div', { id: 'bone-name', class: 'note', text: 'Click a dot, then drag to turn that joint.' }));
+  g.append(ui.el('div', { id: 'bone-name', class: 'note', hidden: true })); // the picked joint (viewport.js selectBone)
   const model = ui.more(R.pose, 'Model');
   model.open = true;
   ui.slider(model, 'Smooth bends', s.model, 'smooth', { min: 0, max: 1, step: 0.01, ...ui.pct, onChange: () => { ctx.changed(); ctx.engine?.repose(); }, title: 'Repairs creases at hips, chest and armpits when joints bend' });
@@ -312,10 +335,11 @@ export function buildPanel() {
   model.append(ui.el('div', { id: 'parts-list', class: 'parts' }));
 
   /* ===== Camera ===== */
-  // framing (how much of the character the picture shows) lives with the camera
-  L.camera.append(ui.el('div', { class: 'sub-h', text: 'Framing' }), $('frame-seg'));
-  ui.header(L.camera, 'Angle', { count: Object.keys(TABLES.angles).length });
-  ui.tiles(L.camera, Object.keys(TABLES.angles).map((name) => ({ name, desc: ANGLE_INFO[name], media: previewCanvas('camera', name) })), { onPick: (n) => ctx.setAngle(n), isActive: (n) => S.angle === n });
+  // framing (how much of the character the picture shows) lives with the camera, under the same kind of heading
+  ui.header(L.camera, 'Framing');
+  L.camera.append($('frame-seg'));
+  const angleHead = ui.header(L.camera, 'Angle', { count: Object.keys(TABLES.angles).length });
+  untilSkin(angleHead, ui.tiles(L.camera, Object.keys(TABLES.angles).map((name) => ({ name, desc: ANGLE_INFO[name], media: previewCanvas('camera', name) })), { onPick: (n) => ctx.setAngle(n), isActive: (n) => S.angle === n }), 'angles');
   const camHead = ui.header(R.camera, 'Camera');
   ui.onRefresh(() => camHead.setTitle(S.angle || 'Custom angle'));
   g = ui.group(R.camera, 'Lens');
@@ -331,16 +355,15 @@ export function buildPanel() {
   ui.showWhen(ui.buttons(g, [{ label: 'Pick the sharp point', onClick: () => ctx.setPickFocus(!S.pickFocus), isOn: () => S.pickFocus, title: 'Or double-click the character (D)' }]), blurOn);
 
   /* ===== Lighting ===== */
-  ui.header(L.light, 'Lighting', { count: Object.keys(TABLES.lighting).length });
-  ui.tiles(L.light, Object.keys(TABLES.lighting).map((name) => ({ name, desc: LIGHT_INFO[name], media: previewCanvas('light', name) })), {
+  untilSkin(ui.header(L.light, 'Lighting', { count: Object.keys(TABLES.lighting).length }), ui.tiles(L.light, Object.keys(TABLES.lighting).map((name) => ({ name, desc: LIGHT_INFO[name], media: previewCanvas('light', name) })), {
     onPick: (name) => { applyPreset(s.light, TABLES.lighting[name]); ctx.changed(); },
     isActive: (name) => isPreset(s.light, TABLES.lighting[name]),
-  });
+  }), 'lighting');
   const lightHead = ui.header(R.light, 'Lighting', { action: ui.el('button', { type: 'button', text: 'Reset', title: 'Reset the light', onclick: () => { merge(s.light, clone(DEFAULTS.light)); merge(s.highlights, clone(DEFAULTS.highlights)); ctx.changed(); } }) });
   ui.onRefresh(() => lightHead.setTitle(Object.keys(TABLES.lighting).find((n) => isPreset(s.light, TABLES.lighting[n])) || 'Custom light'));
   ui.showWhen(ui.note(R.light, 'The map lights the character. Change it in Map.'), () => S.mode === 'video' && s.video.sceneLight && s.video.background !== 'none');
   g = ui.group(R.light, 'Main light');
-  ui.slider(g, 'Lighting', s.light, 'relight', { min: 0, max: 1, step: 0.01, ...ui.pct, ...on, title: '0 keeps the flat painted texture from the game, 100 lights the model fully' });
+  ui.slider(g, '3D lighting', s.light, 'relight', { min: 0, max: 1, step: 0.01, ...ui.pct, ...on, title: '0 keeps the flat painted texture from the game, 100 lights the model fully' });
   ui.slider(g, 'Strength', s.light, 'key', { min: 0, max: 4, step: 0.01, ...ui.pct, ...on });
   ui.slider(g, 'Side', s.light, 'keyAz', { min: -180, max: 180, step: 1, unit: '°', ...on });
   ui.slider(g, 'Height', s.light, 'keyEl', { min: -30, max: 89, step: 1, unit: '°', ...on });
@@ -352,8 +375,11 @@ export function buildPanel() {
   ui.showWhen(ui.slider(g, 'Shadow softness', s.light, 'shadowSoft', { min: 0, max: 1, step: 0.01, ...ui.pct, ...on }), () => !!s.light.shadows);
   ui.toggle(g, 'Move with the camera', s.light, 'follow', on);
   g = ui.group(R.light, 'Edge light');
+  // the colour presets as swatches; the three white ones that differ only in where the light comes from get a row of
+  // their own, so a direction is not read as one more colour
+  const DIRECTIONS = { 'Halo': 'Strong white light on both edges', 'One side': 'White light along one edge', 'From above': 'White light along the top' };
   const sw = ui.el('div', { class: 'swatches' });
-  for (const name of Object.keys(TABLES.highlights).slice(0, 18)) {
+  for (const name of Object.keys(TABLES.highlights).filter((n) => !(n in DIRECTIONS))) {
     const h = TABLES.highlights[name];
     // one dot: split diagonally when the preset has two colours, an empty ring for None
     const [a, b2] = [h.colorA, h.colorB];
@@ -365,6 +391,8 @@ export function buildPanel() {
     sw.append(b);
   }
   g.append(sw);
+  const dirs = Object.keys(DIRECTIONS).filter((n) => TABLES.highlights[n]);
+  if (dirs.length) ui.buttons(g, dirs.map((name) => ({ label: name, title: DIRECTIONS[name], onClick: () => { applyPreset(s.highlights, TABLES.highlights[name]); ctx.changed(); }, isOn: () => isPreset(s.highlights, TABLES.highlights[name]) }))).classList.add('edge-dirs');
   ui.slider(g, 'Strength', s.highlights, 'amount', { min: 0, max: 2.5, step: 0.01, ...ui.pct, ...on });
   ui.slider(g, 'Width', s.highlights, 'width', { min: 0, max: 1, step: 0.01, ...ui.pct, ...on });
   ui.slider(g, 'Shine', s.highlights, 'shine', { min: 0, max: 1, step: 0.01, ...ui.pct, ...on, title: 'Glossy reflections of the main light' });
@@ -381,12 +409,10 @@ export function buildPanel() {
   ui.slider(m, 'Edge 2 angle', s.highlights, 'angleB', { min: 0, max: 360, step: 1, unit: '°', ...on });
 
   /* ===== Color (looks) ===== */
-  ui.header(L.look, 'Colour', { count: Object.keys(TABLES.looks).length });
-  ui.tiles(L.look, Object.keys(TABLES.looks).map((name) => ({ name, media: previewCanvas('look', name, 176, 176) })), {
+  untilSkin(ui.header(L.look, 'Colour', { count: Object.keys(TABLES.looks).length }), ui.tiles(L.look, Object.keys(TABLES.looks).map((name) => ({ name, media: previewCanvas('look', name) })), {
     onPick: (name) => { applyLook(s, name); ctx.changed(); },
     isActive: (name) => isLook(s, name),
-    cls: 'square',
-  });
+  }), 'colour looks');
   const lookHead = ui.header(R.look, 'Colour', { action: ui.el('button', { type: 'button', text: 'Reset', title: 'Reset the colour', onclick: () => { merge(s.grade, clone(DEFAULTS.grade)); ctx.changed(); } }) });
   ui.onRefresh(() => lookHead.setTitle(Object.keys(TABLES.looks).find((n) => isLook(s, n)) || 'Custom look'));
   ui.showWhen(ui.note(R.look, 'In videos this colours the scene too.'), () => S.mode === 'video');
@@ -405,13 +431,12 @@ export function buildPanel() {
   ui.color(m, 'Bright areas', s.grade, 'highlightTint', on);
 
   /* ===== Effects ===== */
-  ui.header(L.finish, 'Effects', { count: Object.keys(TABLES.effects).length });
-  ui.tiles(L.finish, Object.keys(TABLES.effects).map((name) => ({ name, desc: FINISH_INFO[name], media: previewCanvas('finish', name) })), {
+  untilSkin(ui.header(L.finish, 'Effects', { count: Object.keys(TABLES.effects).length }), ui.tiles(L.finish, Object.keys(TABLES.effects).map((name) => ({ name, desc: FINISH_INFO[name], media: previewCanvas('finish', name) })), {
     onPick: (name) => { applyPreset(s.fx, TABLES.effects[name]); ctx.changed(); },
     isActive: (name) => isPreset(s.fx, TABLES.effects[name]),
-  });
-  const finishHead = ui.header(R.finish, 'Effects', { action: ui.el('button', { type: 'button', text: 'Reset', title: 'Reset the finish', onclick: () => { merge(s.fx, clone(DEFAULTS.fx)); ctx.changed(); } }) });
-  ui.onRefresh(() => finishHead.setTitle(Object.keys(TABLES.effects).find((n) => isPreset(s.fx, TABLES.effects[n])) || 'Custom finish'));
+  }), 'effects');
+  const finishHead = ui.header(R.finish, 'Effects', { action: ui.el('button', { type: 'button', text: 'Reset', title: 'Reset the effects', onclick: () => { merge(s.fx, clone(DEFAULTS.fx)); ctx.changed(); } }) });
+  ui.onRefresh(() => finishHead.setTitle(Object.keys(TABLES.effects).find((n) => isPreset(s.fx, TABLES.effects[n])) || 'Custom effects'));
   ui.showWhen(ui.note(R.finish, 'Whole frame effects cover the scene too.'), () => S.mode === 'video');
   g = ui.group(R.finish, 'Fine-tune');
   ui.slider(g, 'Soft glow', s.fx, 'bloom', { min: 0, max: 1.5, step: 0.01, ...ui.pct, ...on, title: 'Bright areas bleed softly into their surroundings' });
@@ -447,11 +472,14 @@ export function buildPanel() {
   // what the PNG will be (size, quality, trim) as labelled boxes, then the main action, then the other exports
   const bar = $('export-bar');
   const quiet = () => { saveSettings(s); pushQuiet(); };
-  ui.select(bar, 'Size', s.export, 'size', [
+  // size and quality: one under the other, or side by side when the window is short (picture.css)
+  const pair = ui.el('div', { class: 'ex-pair' });
+  bar.append(pair);
+  ui.select(pair, 'Size', s.export, 'size', [
     ['1920x1080', '1920 × 1080', 'HD'], ['2560x1440', '2560 × 1440', '2K'], ['3840x2160', '3840 × 2160', '4K'], ['1280x720', '1280 × 720'], '-',
     ['1080x1080', '1080 × 1080', 'Square'], ['2160x2160', '2160 × 2160', 'Square'], ['1080x1350', '1080 × 1350', '4:5'], ['1080x1920', '1080 × 1920', 'Story'],
   ], { onChange: () => { ctx.layout(); quiet(); ctx.touchPreviews(); ctx.updateReadout(); }, title: 'Picture size' });
-  ui.select(bar, 'Quality', s.export, 'samples', [[128, 'Draft', 'Fast'], [512, 'High'], [1536, 'Best', 'Slow']], { onChange: quiet, title: 'How clean the light is. Higher takes longer' });
+  ui.select(pair, 'Quality', s.export, 'samples', [[128, 'Draft', 'Fast'], [512, 'High'], [1536, 'Best', 'Slow']], { onChange: quiet, title: 'How clean the light is. Higher takes longer' });
   ui.toggle(bar, 'Trim empty space', s.export, 'trim', { onChange: quiet, title: 'Crops the PNG tightly around the character' });
   // the main action alone on its row, the two others share the row under it
   ui.buttons(bar, [
