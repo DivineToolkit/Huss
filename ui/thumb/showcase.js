@@ -528,7 +528,9 @@ export async function openShowcase(host, ctx, panes = {}, opts = {}) {
       octx.lineWidth = 1.5 * dpr * px; octx.strokeStyle = '#0485f7'; octx.stroke();
       if (!drag || drag.kind === 'scale') {
         const s = 8 * dpr * px;
-        for (const [cx, cy] of q) {
+        for (let [cx, cy] of q) {
+          // kept whole inside the picture
+          if (selected !== 'word') { cx = Math.min(W - s / 2, Math.max(s / 2, cx)); cy = Math.min(H - s / 2, Math.max(s / 2, cy)); }
           octx.fillStyle = '#fcfcfc'; octx.fillRect(cx - s / 2, cy - s / 2, s, s);
           octx.lineWidth = 1.5 * dpr * px; octx.strokeStyle = '#0485f7'; octx.strokeRect(cx - s / 2, cy - s / 2, s, s);
         }

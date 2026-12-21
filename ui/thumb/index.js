@@ -50,7 +50,7 @@ function sketchShowcase(g, w, h) {
 }
 
 /* ---------- the cards ---------- */
-const snaps = new Map(); // style -> data URL, for the session (also kept in the settings)
+const snaps = new Map(); // game.style -> data URL, for the session (also kept in the settings)
 
 export async function openThumbnailEditor(host, ctx, panes = {}) {
   const S = ctx.state;
@@ -64,13 +64,15 @@ export async function openThumbnailEditor(host, ctx, panes = {}) {
   let samples;
   try { samples = Number(ctx.settings?.export?.samples) || undefined; } catch { samples = undefined; }
 
+  const game = S.game === 'deadlock' ? 'deadlock' : 'league';
+  const sk = (id) => game + '.' + id;
   let style = 'template';
   try { style = (await ctx.invoke('settings_get', { key: 'thumb.style' })) || 'template'; } catch { /* default */ }
   if (!STYLES.some((s) => s.id === style)) style = 'template';
   if (ctx.showcasePending) style = 'showcase';
   for (const s of STYLES) {
-    if (snaps.has(s.id)) continue;
-    try { const u = await ctx.invoke('settings_get', { key: 'thumb.snap.' + s.id }); if (typeof u === 'string' && u.startsWith('data:image/')) snaps.set(s.id, u); } catch { /* none yet */ }
+    if (snaps.has(sk(s.id))) continue;
+    try { const u = await ctx.invoke('settings_get', { key: 'thumb.snap.' + game + '.' + s.id }); if (typeof u === 'string' && u.startsWith('data:image/')) snaps.set(sk(s.id), u); } catch { /* none yet */ }
   }
 
   // the style cards, over the Layers title
@@ -91,7 +93,7 @@ export async function openThumbnailEditor(host, ctx, panes = {}) {
     for (const [id, { card, img, st }] of cards) {
       card.classList.toggle('on', id === style);
       card.setAttribute('aria-checked', String(id === style));
-      let src = snaps.get(id);
+      let src = snaps.get(sk(id));
       if (!src) {
         const c = ui.el('canvas', { width: PV_W, height: PV_H });
         st.sketch(c.getContext('2d'), PV_W, PV_H);
@@ -106,8 +108,8 @@ export async function openThumbnailEditor(host, ctx, panes = {}) {
     const c = ed?.snapshot?.(PV_W, PV_H);
     if (!c) return;
     const url = c.toDataURL('image/jpeg', 0.82);
-    snaps.set(which, url);
-    ctx.invoke('settings_set', { key: 'thumb.snap.' + which, value: url }).catch(() => {});
+    snaps.set(sk(which), url);
+    ctx.invoke('settings_set', { key: 'thumb.snap.' + game + '.' + which, value: url }).catch(() => {});
     paintCards();
   }
 

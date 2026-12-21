@@ -34,7 +34,7 @@
 #left .pane > .tp-head > h2 { display: flex; align-items: center; height: var(--row, 32px); margin: 12px 0 2px; padding: 0; font-size: 14px; font-weight: 600; }
 .tp-head .seg { display: flex; width: 100%; }
 .tp-head .seg > button { flex: 1 1 0; padding: 0 6px; font-size: 12.5px; }
-body.thumb-posing #left .pane[data-tool=pose] > .find { margin-top: 14px; }
+body.thumb-posing #left .pane[data-tool=pose] > .find { margin-top: 20px; }
 /* while posing: no joint editing and no model switches (they belong to Picture mode) */
 body.thumb-posing #right .pane[data-tool=pose] > details,
 body.thumb-posing #right .pane[data-tool=pose] > .group:has(#btn-pose) { display: none; }

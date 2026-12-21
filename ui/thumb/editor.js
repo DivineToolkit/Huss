@@ -444,7 +444,8 @@ export async function openThumbnailEditor(host, opts = {}) {
     octx.lineWidth = 1.5 * dpr;
     octx.strokeRect(x, y, w, h);
     const s = 8 * dpr;
-    for (const [cx, cy] of [[x, y], [x + w, y], [x + w, y + h], [x, y + h]]) {
+    for (let [cx, cy] of [[x, y], [x + w, y], [x + w, y + h], [x, y + h]]) {
+      cx = Math.min(W - s / 2, Math.max(s / 2, cx)); cy = Math.min(H - s / 2, Math.max(s / 2, cy)); // kept whole inside the picture
       octx.fillStyle = '#fcfcfc';
       octx.fillRect(cx - s / 2, cy - s / 2, s, s);
       octx.strokeRect(cx - s / 2, cy - s / 2, s, s);
