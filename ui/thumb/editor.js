@@ -536,10 +536,19 @@ export async function openThumbnailEditor(host, opts = {}) {
   const rows = new Map();
   let listKey = '', templateOpen = false;
   const LABELS = { curves: 'Colour curves', balance: 'Colour balance', fill: 'Side fade' };
+  // the template's two "BG" layers by what they are: the picture (a map or your own) and the dark one under it,
+  // which shows where the dark shape cuts the picture away
+  const RENAME = { Background: 'Background picture', Backdrop: 'Dark backdrop' };
+  // "Side Fade" -> "Side fade" (names typed in Photoshop); all-caps words stay
+  const sentence = (s) => String(s).replace(/(\s)([A-Z])([a-z]+)/g, (m, sp, a, b) => sp + a.toLowerCase() + b);
   function labelOf(L) {
-    if (L.id === '__dark') return 'Shape behind the character';
+    if (L.id === '__dark') return 'Dark shape';
+    // the template's titles by their part, not their words (both say the champion's name the first time)
+    if (L.id === T.tpl?.title) return 'Title';
+    if (L.id === T.tpl?.sub) return 'Subtitle';
     if (L.section) return L.label;
-    return LABELS[L.kind] && /[^\x00-\x7f]/.test(L.name) ? LABELS[L.kind] : L.label || L.name;
+    const name = LABELS[L.kind] && /[^\x00-\x7f]/.test(L.name) ? LABELS[L.kind] : L.label || L.name;
+    return RENAME[name] || sentence(name);
   }
   function sections() {
     const ls = T.layers;
@@ -598,7 +607,8 @@ export async function openThumbnailEditor(host, opts = {}) {
     else if (L.id === '__dark') pv.append(svg('shape'));
     const nm = el('span', { class: 'ht-nm', text: labelOf(L) });
     const pose = isRender(L.id) && opts.ctx ? iconBtn('pose', 'Pose in 3D', (ev) => { ev.stopPropagation(); poseIn3D(); }, 'sm') : null;
-    const row = el('div', { class: 'ht-row', role: 'button', tabindex: '0', title: labelOf(L) }, [pv, nm, pose, eye]);
+    const tip = L.id === '__dark' ? 'Dark shape\nDarkens the background behind the character' : labelOf(L);
+    const row = el('div', { class: 'ht-row', role: 'button', tabindex: '0', title: tip }, [pv, nm, pose, eye]);
     row.addEventListener('click', () => select(L.id));
     row.addEventListener('keydown', (ev) => { if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); select(L.id); } });
     rows.set(L.id, { row, nm, eye, pv, L });
@@ -789,7 +799,7 @@ export async function openThumbnailEditor(host, opts = {}) {
   }
   function build() {
     const id = T.selected;
-    const L = id === '__dark' ? { id, kind: 'dark', label: 'Shape behind the character' } : info(id) || (extraDef(id) ? { id, kind: 'custom', section: 'Added', label: 'Added' } : null);
+    const L = id === '__dark' ? { id, kind: 'dark', label: 'Dark shape' } : info(id) || (extraDef(id) ? { id, kind: 'custom', section: 'Added', label: 'Added' } : null);
     if (!L) { globalProps(); return; }
     const def = extraDef(id), M = modelOf(id), e = edit(id);
     head(labelOf(L), def
@@ -850,7 +860,7 @@ export async function openThumbnailEditor(host, opts = {}) {
       el('button', { type: 'button', class: 'ht-dot tpl', style: `--c:${designHex()}`, title: "The template's pink", 'aria-label': "The template's pink", onclick: () => pickC(null) }),
     ]);
     live.add(() => { for (const b of dots.children) b.classList.toggle('on', b.dataset.c ? T.accent === b.dataset.c : !T.accent); });
-    g.append(el('div', { class: 'ctl box ht-swrow', title: T.swatches.length ? null : 'From the skin\nRender the character to get colours from it' }, [el('span', { class: 'lbl', text: 'From the skin' }), dots]));
+    g.append(el('div', { class: 'ctl box ht-swrow', title: T.swatches.length ? 'From the skin\nColours taken from the character, and the template\'s pink' : 'From the skin\nRender the character to get colours from it' }, [el('span', { class: 'lbl', text: 'From the skin' }), dots]));
   }
   function finishGroup() {
     const g = group(props, 'Finish');
