@@ -252,7 +252,9 @@ ctx.on('pose', () => { ctx.overlayDirty = true; });
 
 /* ------------------------------------------------------------ framing (bar above the picture) */
 
-export const FRAMINGS = [['Full body', 'Full'], ['Thumbnail', 'Thumbnail'], ['Waist up', 'Waist'], ['Bust', 'Bust'], ['Close-up', 'Face']];
+// [the engine's name for it, the button's]. 'Thumbnail' stays the engine's (and the saved) name; the button says Wide,
+// so it is not mistaken for Thumbnail mode
+export const FRAMINGS = [['Full body', 'Full'], ['Thumbnail', 'Wide'], ['Waist up', 'Waist'], ['Bust', 'Bust'], ['Close-up', 'Face']];
 export function frameShot(kind, resetAngle = false) {
   if (!S.loaded) return;
   S.framing = kind;

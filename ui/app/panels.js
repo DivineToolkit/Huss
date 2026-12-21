@@ -264,6 +264,15 @@ export function buildModeSwitch() {
 
 /* ------------------------------------------------------------ panels */
 
+/** A picker's tiles are previews of the open skin: with none open, a note in their place (as the Pose list has)
+ *  and no count beside the heading. */
+function untilSkin(head, grid, what) {
+  const count = head.el.querySelector('small');
+  const note = ui.el('div', { class: 'note', text: `Open a skin to see its ${what}.` });
+  grid.after(note);
+  ui.onRefresh(() => { grid.hidden = !S.loaded; note.hidden = S.loaded; if (count) count.hidden = !S.loaded; });
+}
+
 function pane(host, id, store) {
   const p = ui.el('div', { class: 'pane', 'data-tool': id, hidden: true });
   host.append(p);
@@ -326,10 +335,11 @@ export function buildPanel() {
   model.append(ui.el('div', { id: 'parts-list', class: 'parts' }));
 
   /* ===== Camera ===== */
-  // framing (how much of the character the picture shows) lives with the camera
-  L.camera.append(ui.el('div', { class: 'sub-h', text: 'Framing' }), $('frame-seg'));
-  ui.header(L.camera, 'Angle', { count: Object.keys(TABLES.angles).length });
-  ui.tiles(L.camera, Object.keys(TABLES.angles).map((name) => ({ name, desc: ANGLE_INFO[name], media: previewCanvas('camera', name) })), { onPick: (n) => ctx.setAngle(n), isActive: (n) => S.angle === n });
+  // framing (how much of the character the picture shows) lives with the camera, under the same kind of heading
+  ui.header(L.camera, 'Framing');
+  L.camera.append($('frame-seg'));
+  const angleHead = ui.header(L.camera, 'Angle', { count: Object.keys(TABLES.angles).length });
+  untilSkin(angleHead, ui.tiles(L.camera, Object.keys(TABLES.angles).map((name) => ({ name, desc: ANGLE_INFO[name], media: previewCanvas('camera', name) })), { onPick: (n) => ctx.setAngle(n), isActive: (n) => S.angle === n }), 'angles');
   const camHead = ui.header(R.camera, 'Camera');
   ui.onRefresh(() => camHead.setTitle(S.angle || 'Custom angle'));
   g = ui.group(R.camera, 'Lens');
@@ -345,16 +355,15 @@ export function buildPanel() {
   ui.showWhen(ui.buttons(g, [{ label: 'Pick the sharp point', onClick: () => ctx.setPickFocus(!S.pickFocus), isOn: () => S.pickFocus, title: 'Or double-click the character (D)' }]), blurOn);
 
   /* ===== Lighting ===== */
-  ui.header(L.light, 'Lighting', { count: Object.keys(TABLES.lighting).length });
-  ui.tiles(L.light, Object.keys(TABLES.lighting).map((name) => ({ name, desc: LIGHT_INFO[name], media: previewCanvas('light', name) })), {
+  untilSkin(ui.header(L.light, 'Lighting', { count: Object.keys(TABLES.lighting).length }), ui.tiles(L.light, Object.keys(TABLES.lighting).map((name) => ({ name, desc: LIGHT_INFO[name], media: previewCanvas('light', name) })), {
     onPick: (name) => { applyPreset(s.light, TABLES.lighting[name]); ctx.changed(); },
     isActive: (name) => isPreset(s.light, TABLES.lighting[name]),
-  });
+  }), 'lighting');
   const lightHead = ui.header(R.light, 'Lighting', { action: ui.el('button', { type: 'button', text: 'Reset', title: 'Reset the light', onclick: () => { merge(s.light, clone(DEFAULTS.light)); merge(s.highlights, clone(DEFAULTS.highlights)); ctx.changed(); } }) });
   ui.onRefresh(() => lightHead.setTitle(Object.keys(TABLES.lighting).find((n) => isPreset(s.light, TABLES.lighting[n])) || 'Custom light'));
   ui.showWhen(ui.note(R.light, 'The map lights the character. Change it in Map.'), () => S.mode === 'video' && s.video.sceneLight && s.video.background !== 'none');
   g = ui.group(R.light, 'Main light');
-  ui.slider(g, 'Lighting', s.light, 'relight', { min: 0, max: 1, step: 0.01, ...ui.pct, ...on, title: '0 keeps the flat painted texture from the game, 100 lights the model fully' });
+  ui.slider(g, '3D lighting', s.light, 'relight', { min: 0, max: 1, step: 0.01, ...ui.pct, ...on, title: '0 keeps the flat painted texture from the game, 100 lights the model fully' });
   ui.slider(g, 'Strength', s.light, 'key', { min: 0, max: 4, step: 0.01, ...ui.pct, ...on });
   ui.slider(g, 'Side', s.light, 'keyAz', { min: -180, max: 180, step: 1, unit: '°', ...on });
   ui.slider(g, 'Height', s.light, 'keyEl', { min: -30, max: 89, step: 1, unit: '°', ...on });
@@ -366,8 +375,11 @@ export function buildPanel() {
   ui.showWhen(ui.slider(g, 'Shadow softness', s.light, 'shadowSoft', { min: 0, max: 1, step: 0.01, ...ui.pct, ...on }), () => !!s.light.shadows);
   ui.toggle(g, 'Move with the camera', s.light, 'follow', on);
   g = ui.group(R.light, 'Edge light');
+  // the colour presets as swatches; the three white ones that differ only in where the light comes from get a row of
+  // their own, so a direction is not read as one more colour
+  const DIRECTIONS = { 'Halo': 'Strong white light on both edges', 'One side': 'White light along one edge', 'From above': 'White light along the top' };
   const sw = ui.el('div', { class: 'swatches' });
-  for (const name of Object.keys(TABLES.highlights).slice(0, 18)) {
+  for (const name of Object.keys(TABLES.highlights).filter((n) => !(n in DIRECTIONS))) {
     const h = TABLES.highlights[name];
     // one dot: split diagonally when the preset has two colours, an empty ring for None
     const [a, b2] = [h.colorA, h.colorB];
@@ -379,6 +391,8 @@ export function buildPanel() {
     sw.append(b);
   }
   g.append(sw);
+  const dirs = Object.keys(DIRECTIONS).filter((n) => TABLES.highlights[n]);
+  if (dirs.length) ui.buttons(g, dirs.map((name) => ({ label: name, title: DIRECTIONS[name], onClick: () => { applyPreset(s.highlights, TABLES.highlights[name]); ctx.changed(); }, isOn: () => isPreset(s.highlights, TABLES.highlights[name]) }))).classList.add('edge-dirs');
   ui.slider(g, 'Strength', s.highlights, 'amount', { min: 0, max: 2.5, step: 0.01, ...ui.pct, ...on });
   ui.slider(g, 'Width', s.highlights, 'width', { min: 0, max: 1, step: 0.01, ...ui.pct, ...on });
   ui.slider(g, 'Shine', s.highlights, 'shine', { min: 0, max: 1, step: 0.01, ...ui.pct, ...on, title: 'Glossy reflections of the main light' });
@@ -395,12 +409,10 @@ export function buildPanel() {
   ui.slider(m, 'Edge 2 angle', s.highlights, 'angleB', { min: 0, max: 360, step: 1, unit: '°', ...on });
 
   /* ===== Color (looks) ===== */
-  ui.header(L.look, 'Colour', { count: Object.keys(TABLES.looks).length });
-  ui.tiles(L.look, Object.keys(TABLES.looks).map((name) => ({ name, media: previewCanvas('look', name, 176, 176) })), {
+  untilSkin(ui.header(L.look, 'Colour', { count: Object.keys(TABLES.looks).length }), ui.tiles(L.look, Object.keys(TABLES.looks).map((name) => ({ name, media: previewCanvas('look', name) })), {
     onPick: (name) => { applyLook(s, name); ctx.changed(); },
     isActive: (name) => isLook(s, name),
-    cls: 'square',
-  });
+  }), 'colour looks');
   const lookHead = ui.header(R.look, 'Colour', { action: ui.el('button', { type: 'button', text: 'Reset', title: 'Reset the colour', onclick: () => { merge(s.grade, clone(DEFAULTS.grade)); ctx.changed(); } }) });
   ui.onRefresh(() => lookHead.setTitle(Object.keys(TABLES.looks).find((n) => isLook(s, n)) || 'Custom look'));
   ui.showWhen(ui.note(R.look, 'In videos this colours the scene too.'), () => S.mode === 'video');
@@ -419,13 +431,12 @@ export function buildPanel() {
   ui.color(m, 'Bright areas', s.grade, 'highlightTint', on);
 
   /* ===== Effects ===== */
-  ui.header(L.finish, 'Effects', { count: Object.keys(TABLES.effects).length });
-  ui.tiles(L.finish, Object.keys(TABLES.effects).map((name) => ({ name, desc: FINISH_INFO[name], media: previewCanvas('finish', name) })), {
+  untilSkin(ui.header(L.finish, 'Effects', { count: Object.keys(TABLES.effects).length }), ui.tiles(L.finish, Object.keys(TABLES.effects).map((name) => ({ name, desc: FINISH_INFO[name], media: previewCanvas('finish', name) })), {
     onPick: (name) => { applyPreset(s.fx, TABLES.effects[name]); ctx.changed(); },
     isActive: (name) => isPreset(s.fx, TABLES.effects[name]),
-  });
-  const finishHead = ui.header(R.finish, 'Effects', { action: ui.el('button', { type: 'button', text: 'Reset', title: 'Reset the finish', onclick: () => { merge(s.fx, clone(DEFAULTS.fx)); ctx.changed(); } }) });
-  ui.onRefresh(() => finishHead.setTitle(Object.keys(TABLES.effects).find((n) => isPreset(s.fx, TABLES.effects[n])) || 'Custom finish'));
+  }), 'effects');
+  const finishHead = ui.header(R.finish, 'Effects', { action: ui.el('button', { type: 'button', text: 'Reset', title: 'Reset the effects', onclick: () => { merge(s.fx, clone(DEFAULTS.fx)); ctx.changed(); } }) });
+  ui.onRefresh(() => finishHead.setTitle(Object.keys(TABLES.effects).find((n) => isPreset(s.fx, TABLES.effects[n])) || 'Custom effects'));
   ui.showWhen(ui.note(R.finish, 'Whole frame effects cover the scene too.'), () => S.mode === 'video');
   g = ui.group(R.finish, 'Fine-tune');
   ui.slider(g, 'Soft glow', s.fx, 'bloom', { min: 0, max: 1.5, step: 0.01, ...ui.pct, ...on, title: 'Bright areas bleed softly into their surroundings' });
