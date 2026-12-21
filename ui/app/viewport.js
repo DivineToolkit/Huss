@@ -154,7 +154,7 @@ ctx.setPickFocus = setPickFocus;
 function showHint() {
   const h = $('hint');
   const text = S.pickFocus ? 'Click the spot that should be sharp  ·  Esc to cancel'
-    : S.poseMode ? (S.selectedBone >= 0 ? 'Drag to turn the joint, with Shift to roll it  ·  Right-drag moves the camera' : 'Click a dot to pick a joint') : '';
+    : S.poseMode ? (S.selectedBone >= 0 ? 'Drag to turn the joint, with Shift to roll it  ·  Right-drag moves the camera' : 'Click a dot to pick a joint, then drag to turn it') : '';
   h.hidden = !text; h.replaceChildren(ui.el('span', { text }));
 }
 
@@ -176,8 +176,9 @@ function boneAt(p, cv = overlay) {
 export function selectBone(i) {
   S.selectedBone = i;
   if (i >= 0) ctx.engine.beginTweak(i);
+  // the panel names the picked joint; how to pick one is said once, on the picture (showHint)
   const n = $('bone-name');
-  if (n) n.textContent = i >= 0 ? 'Selected: ' + ctx.engine.boneName(i) : 'Click a dot, then drag to turn that joint.';
+  if (n) { n.hidden = i < 0; n.textContent = i >= 0 ? 'Selected: ' + ctx.engine.boneName(i) : ''; }
   ctx.overlayDirty = true;
   showHint();
 }

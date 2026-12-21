@@ -323,7 +323,7 @@ export function buildPanel() {
     { label: 'Edit on picture', onClick: () => ctx.setPoseMode(!S.poseMode), ref: (b) => { b.id = 'btn-pose'; }, isOn: () => S.poseMode, title: 'Shows the joints as dots on the character' },
     { label: 'Reset joint', onClick: () => { const i = S.selectedBone; if (S.loaded && i >= 0) { ctx.engine.clearTweak(i); ctx.engine.beginTweak(i); ctx.emit('pose'); } }, title: 'Undoes the changes to the selected joint', ref: (b) => { ui.onRefresh(() => { b.disabled = !S.poseMode || S.selectedBone < 0; }); } },
   ]);
-  g.append(ui.el('div', { id: 'bone-name', class: 'note', text: 'Click a dot, then drag to turn that joint.' }));
+  g.append(ui.el('div', { id: 'bone-name', class: 'note', hidden: true })); // the picked joint (viewport.js selectBone)
   const model = ui.more(R.pose, 'Model');
   model.open = true;
   ui.slider(model, 'Smooth bends', s.model, 'smooth', { min: 0, max: 1, step: 0.01, ...ui.pct, onChange: () => { ctx.changed(); ctx.engine?.repose(); }, title: 'Repairs creases at hips, chest and armpits when joints bend' });
