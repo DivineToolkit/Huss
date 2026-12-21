@@ -326,10 +326,10 @@ body .ht-btn.wide { justify-content: flex-start; }
 #model-row:not([hidden]) + #form-row { margin-top: -2px; }
 
 #tools { display: flex; gap: 6px; padding: 10px 12px 0; }
-#tools button { flex: none; justify-content: flex-start; height: 34px; min-height: 34px; padding: 0 12px 0 9px; gap: 0; color: var(--icon); overflow: hidden;
+#tools button { flex: none; justify-content: flex-start; height: var(--row); min-height: var(--row); padding: 0 12px 0 9px; gap: 0; color: var(--icon); overflow: hidden;
   transition: width .32s var(--ease), padding-left .32s var(--ease), background-color .2s, color .2s; }
 #tools button:hover:not(:disabled) { color: var(--text); }
-#tools button .lbl { margin-left: 6px; white-space: nowrap; opacity: 0; transition: opacity .12s; }
+#tools button .lbl { min-width: 0; margin-left: 6px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; opacity: 0; transition: opacity .12s; }
 #tools button.on { background: var(--text); color: var(--win); box-shadow: none; }
 #tools button.on:hover:not(:disabled) { background: var(--text); color: var(--win); }
 #tools button.on .lbl { opacity: 1; transition: opacity .22s .1s; }
@@ -495,7 +495,7 @@ input.switch:focus-visible { outline: 2px solid var(--accent); outline-offset: 2
 
 /* ------------------------------------------------------------ chrome: left panel, timeline, floating bar, status bar */
 /* left panel: the same 12 inset as the right (the scrollbar gutter is the right inset) */
-#tools { padding: 8px var(--inset) 0; }
+#tools { padding: 12px var(--inset) 0; } /* 12 under the skin card, 12 above what scrolls: the tabs sit evenly between */
 #left .body { margin-top: 12px; padding: 0 0 12px var(--inset); } /* what scrolls stops 12 under the tools */
 #left .pane > :first-child, #left .pane > .count:first-child, #left .pane > h2:first-child { margin-top: 0; }
 #left .pane > .sub-h:first-child { padding-top: 0; }

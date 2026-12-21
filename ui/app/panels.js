@@ -15,14 +15,14 @@ export const TOOLS = {
   picture: [
     { value: 'pose', label: 'Pose', key: 'P' },
     { value: 'camera', label: 'Camera', key: 'C' },
-    { value: 'light', label: 'Lighting', key: 'L' },
+    { value: 'light', label: 'Lighting', short: 'Light', key: 'L' },
     { value: 'look', label: 'Colour', key: 'K' },
     { value: 'finish', label: 'Effects', key: 'F' },
   ],
   video: [
-    { value: 'pose', label: 'Animation', key: 'P' },
+    { value: 'pose', label: 'Animation', short: 'Motion', key: 'P' },
     { value: 'scene', label: 'Map', key: 'N' },
-    { value: 'shot', label: 'Camera path', key: 'C' },
+    { value: 'shot', label: 'Camera path', short: 'Camera', key: 'C' },
     { value: 'look', label: 'Colour', key: 'K' },
     { value: 'finish', label: 'Effects', key: 'F' },
   ],
@@ -104,6 +104,7 @@ function buildToolTabs() {
   host.replaceChildren();
   for (const t of TOOLS[S.mode]) {
     const b = ui.el('button', { type: 'button', 'data-v': t.value, title: `${t.label} (${t.key})`, 'aria-label': t.label }, [icon(t.value, 16), ui.el('span', { class: 'lbl', text: t.label })]);
+    b.tool = t;
     b.addEventListener('click', () => showTool(t.value));
     host.append(b);
   }
@@ -118,17 +119,30 @@ function buildToolTabs() {
 }
 
 /** Exact pixel widths, so the change animates smoothly: the chosen button is as wide as its icon and name,
- *  the others share the rest with their icon centred. */
+ *  the others share the rest with their icon centred, never narrower than a 32px square. When the name does not
+ *  fit beside them (a narrow window), the chosen one says its short name ("Camera path" becomes "Camera"). */
 function layoutToolTabs(host) {
   const btns = [...host.querySelectorAll('button')];
   const cs = getComputedStyle(host);
   const W = host.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
   if (!btns.length || W <= 0) return;
-  const GAP = 6, ICON = 16, PAD_ON = 12;
+  const GAP = 6, ICON = 16, PAD_ON = 12, MIN = 32;
   const on = btns.find((b) => b.dataset.v === S.tool);
-  const onW = on ? Math.ceil(PAD_ON + ICON + 6 + on.querySelector('.lbl').scrollWidth + PAD_ON + 2) : 0;
-  // whole pixels only (soft edges otherwise): the leftover pixels go one each to the first chips
   const n = btns.length - (on ? 1 : 0);
+  const room = Math.floor(W) - GAP * (btns.length - 1) - MIN * n; // the most the chosen one may take
+  // the text's own width with its fraction (scrollWidth rounds it down, and a cut pixel shows as an ellipsis)
+  const range = document.createRange();
+  const textW = (lbl) => { range.selectNodeContents(lbl); return range.getBoundingClientRect().width; };
+  const widthOf = (lbl) => Math.ceil(PAD_ON + ICON + 6 + textW(lbl) + PAD_ON + 2); // + its 1px borders
+  for (const b of btns) { const l = b.querySelector('.lbl'); if (l.textContent !== b.tool.label) l.textContent = b.tool.label; }
+  let onW = 0;
+  if (on) {
+    const lbl = on.querySelector('.lbl');
+    onW = widthOf(lbl);
+    if (onW > room && on.tool.short) { lbl.textContent = on.tool.short; onW = widthOf(lbl); }
+    onW = Math.min(onW, Math.max(room, MIN));
+  }
+  // whole pixels only (soft edges otherwise): the leftover pixels go one each to the first chips
   const free = Math.floor(W) - GAP * (btns.length - 1) - onW;
   const base = Math.floor(free / n);
   let extra = free - base * n;
