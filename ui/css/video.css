@@ -60,3 +60,11 @@ body.rendering .vsafe { display: none; }
 #right .vmini:hover .vmini-tip, #right .vmini.loading .vmini-tip { opacity: 0; }
 /* the map select ends the group's first row like any other box */
 #right .mapsel > .ctl.box { margin-top: 0; }
+
+/* ------------------------------------------------------------ render progress (export bar, Turntable) */
+.vprogress .fill { transition: width .25s linear; }
+.vprogress .fill::after { content: ""; position: absolute; top: 0; right: 0; bottom: 0; width: 2px; background: var(--accent); }
+.vprogress .val { color: var(--text-2) !important; font-weight: 400 !important; }
+/* starting or finishing: no share to show yet, a sheen runs over the box instead */
+.vprogress.busy::after { content: ""; position: absolute; inset: 0; background: linear-gradient(100deg, transparent 30%, rgb(255 255 255 / .06) 50%, transparent 70%) 0 0 / 220% 100%; animation: vsheen 1.4s linear infinite; }
+.vprogress.busy .fill::after { display: none; }

@@ -607,7 +607,7 @@ export function mountVideo(ctx, { motion, shotLeft, shotRight, exportBar }) {
   exportBar.append(r1, r2);
   sel(r1, 'size', 'Video size', [['1920x1080', '1920 × 1080', 'HD'], ['2560x1440', '2560 × 1440', '2K'], ['3840x2160', '3840 × 2160', '4K'], ['1280x720', '1280 × 720'], '-', ['1080x1920', '1080 × 1920', 'Story'], ['1080x1080', '1080 × 1080', 'Square']], () => ctx.layout?.());
   sel(r1, 'fps', 'Frame rate', [[60, '60 fps', 'Smooth'], [30, '30 fps'], [24, '24 fps', 'Film']]);
-  sel(r2, 'quality', 'Quality\nHow clean the light is. Higher takes longer', [[8, 'Draft', 'Fast'], [24, 'High'], [64, 'Best', 'Slow']]);
+  sel(r2, 'quality', 'Quality\nHow clean the light is. Higher takes longer', [[8, 'Draft quality', 'Fast'], [24, 'High quality'], [64, 'Best quality', 'Slow']]);
   sel(r2, 'format', 'Format\nMP4 keeps the scene, MOV has a transparent background', [['mp4', 'MP4', 'With scene'], ['mov', 'MOV', 'Transparent']]);
   // the same shape as Picture's bar: the main action alone on its row, the other one under it
   const exportRow = ui.buttons(exportBar, [{ label: 'Export video', primary: true, icon: 'clapperboard', onClick: () => exportVideo(), ref: (b) => { b.id = 'btn-export-video'; }, title: 'Renders the move as a video file (Ctrl E)' }]);
@@ -649,8 +649,11 @@ export function mountVideo(ctx, { motion, shotLeft, shotRight, exportBar }) {
       if (p.resumed) { ctx.toast(`Carrying on from frame ${p.resumed + 1} of ${p.frames}.`); return; }
       if (st.abort.signal.aborted) return;
       const f = p.fraction ?? null, pct = f == null ? '' : Math.floor(f * 100) + '%';
-      pText.textContent = p.frame ? `${p.part ? p.part + ' · frame' : 'Frame'} ${p.frame} of ${p.frames}` : p.text;
-      pVal.textContent = p.secondsLeft != null ? left(p.secondsLeft) : pct;
+      // the share done on the left, the time left (or the frame, until there is an estimate) on the right; the frame
+      // number itself is in the timeline
+      pText.textContent = p.frame ? `${p.part || 'Rendering'} ${pct}` : p.text;
+      pVal.textContent = p.secondsLeft != null ? left(p.secondsLeft) : p.frame ? `${p.frame} / ${p.frames}` : '';
+      progress.classList.toggle('busy', !p.frame); // starting or finishing: no share to show, a sheen instead
       pFill.style.width = (f ?? 0) * 100 + '%';
       if (f == null) progress.removeAttribute('aria-valuenow'); else progress.setAttribute('aria-valuenow', String(Math.floor(f * 100)));
       ctx.busy(p.frame ? `Rendering ${pct}` : p.text);
