@@ -264,8 +264,11 @@ export async function openThumbnailEditor(host, opts = {}) {
   async function previews() {
     if (drag || inflight || T.closed) { clearTimeout(previewTimer); previewTimer = setTimeout(previews, 400); return; }
     try {
+      const darkAt = { ...(T.edits.__dark || {}) };
       const out = await invoke('thumb_previews', { game, edits: T.edits, accent: T.accent });
       for (const p of out) T.previews.set(p.id, p.png);
+      const dk = out.find((p) => p.id === '__dark');
+      if (dk) measureDark(dk.png, darkAt);
       paintPreviews();
     } catch { /* the list keeps its old previews */ }
   }
@@ -342,9 +345,47 @@ export async function openThumbnailEditor(host, opts = {}) {
     return [((ev.clientX - r.left) / r.width) * FRAME_W, ((ev.clientY - r.top) / r.height) * FRAME_H];
   }
   const selBox = () => {
-    const L = T.selected && T.selected !== '__dark' ? info(T.selected) : null;
+    if (T.selected === '__dark') return darkBox();
+    const L = T.selected ? info(T.selected) : null;
     return L && !L.hidden && L.bounds && PLACED(L.kind) ? L.bounds : null;
   };
+  /* The dark shape has no box from Rust: it is measured from its list tile (the whole frame, white where it
+     darkens), then moved and sized with its settings as they are now, so it follows a drag at once. */
+  let darkSeen = null; // { box, at: the __dark settings the tile was made with }
+  function measureDark(png, at) {
+    if (darkSeen?.png === png) { darkSeen.at = at; return; }
+    const img = new Image();
+    img.onload = () => {
+      if (T.closed) return;
+      const tw = img.width, th = img.height, c = el('canvas', { width: tw, height: th }), g = c.getContext('2d');
+      g.drawImage(img, 0, 0);
+      const a = g.getImageData(0, 0, tw, th).data;
+      // the tile holds the frame letterboxed: only its whole pixels inside the frame are read (the half-covered
+      // edge rows stay white)
+      const k = Math.min(tw / FRAME_W, th / FRAME_H), ox = (tw - FRAME_W * k) / 2, oy = (th - FRAME_H * k) / 2;
+      const [cx0, cy0, cx1, cy1] = [Math.ceil(ox), Math.ceil(oy), Math.floor(tw - ox) - 1, Math.floor(th - oy) - 1];
+      const at_ = (x, y) => a[(y * tw + x) * 4 + 3];
+      let top = 0;
+      for (let y = cy0; y <= cy1; y++) for (let x = cx0; x <= cx1; x++) top = Math.max(top, at_(x, y));
+      // where it is at least a third as dark as its darkest
+      let x0 = tw, y0 = th, x1 = -1, y1 = -1;
+      for (let y = cy0; y <= cy1; y++) for (let x = cx0; x <= cx1; x++) if (top && at_(x, y) >= top / 3) { x0 = Math.min(x0, x); y0 = Math.min(y0, y); x1 = Math.max(x1, x); y1 = Math.max(y1, y); }
+      const box = x1 < 0 ? null : { x: (x0 - ox) / k, y: (y0 - oy) / k, w: (x1 + 1 - x0) / k, h: (y1 + 1 - y0) / k };
+      darkSeen = { png, box, at };
+      paintOverlay();
+    };
+    img.src = png;
+  }
+  function darkBox() {
+    if (!darkSeen?.box || info('__dark')?.hidden || T.edits.__dark?.hidden) return null;
+    // the shape is scaled about the frame's middle, then moved (editor.rs dark_mask)
+    const was = darkSeen.at, now = T.edits.__dark || {};
+    const s0 = was.scale ?? 1, s1 = now.scale ?? 1;
+    const map = (p, off0, off1, half) => (s1 * ((p - off0 - half * (1 - s0)) / s0)) + off1 + half * (1 - s1);
+    const b = darkSeen.box;
+    const x = map(b.x, was.x || 0, now.x || 0, FRAME_W / 2), y = map(b.y, was.y || 0, now.y || 0, FRAME_H / 2);
+    return { x, y, w: b.w * s1 / s0, h: b.h * s1 / s0 };
+  }
   function handleAt(x, y) {
     const b = selBox();
     if (!b) return null;
