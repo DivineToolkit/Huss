@@ -583,8 +583,17 @@ export function mountVideo(ctx, { motion, shotLeft, shotRight, exportBar }) {
   });
 
   /* ----- Camera path: its settings on the right ----- */
-  const head = ui.header(shotRight, v.shot || 'Camera path');
-  ui.onRefresh(() => head.setTitle(v.shot || 'Camera path'));
+  // Reset puts the move's framing back as it was designed (turn, side, distance, height, pull back); the turned
+  // character's map turn is undone with it, so the scene behind is as the scene had it
+  const tuned = () => (v.face || 0) !== 0 || (v.side || 0) !== 0 || (v.zoom ?? 1) !== 1 || (v.lift || 0) !== 0 || (v.reveal || 0) !== 0;
+  const resetBtn = ui.el('button', { type: 'button', text: 'Reset', title: 'Reset the framing\nPuts the turn, side, distance and height back as the move was designed', onclick: () => {
+    const wrap = (a) => ((a + 540) % 360) - 180;
+    if (v.face) { v.turn = wrap((v.turn || 0) + v.face); v.side = wrap((v.side || 0) + v.face); }
+    Object.assign(v, { face: 0, side: 0, zoom: 1, lift: 0, reveal: 0 });
+    ui.refreshAll(); changed();
+  } });
+  const head = ui.header(shotRight, v.shot || 'Camera path', { action: resetBtn });
+  ui.onRefresh(() => { head.setTitle(v.shot || 'Camera path'); resetBtn.disabled = !tuned(); });
   g = ui.group(shotRight, 'Timing and focus');
   ui.slider(g, 'Length', v, 'length', { min: 2, max: 15, step: 0.05, unit: ' s', onChange: changed, title: 'How long the whole move takes' });
   ui.slider(g, 'Lens blur', v, 'blur', { min: 0, max: 2.5, step: 0.01, unit: '×', onChange: changed, title: 'Lens blur\nHow strongly this camera move\'s lens blurs what is behind the character; the character always stays sharp. Background blur under Map sets how far the map itself goes out of focus' });
