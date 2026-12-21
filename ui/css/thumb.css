@@ -42,3 +42,6 @@ body.thumb-posing #right .pane[data-tool=pose] > .group:has(#btn-pose) { display
 /* the shot's edges, so the crop shows against the dark around it */
 body.thumb-posing #frame { box-shadow: 0 0 0 1px rgb(255 255 255 / .1); }
 .tp-head .ctl { margin: 0; }
+/* colour dots keep their colour when picked or hovered (the app's button.on would grey them) */
+#right .ht-dot, #right .ht-dot:hover:not(:disabled), #right .ht-dot.on { background: var(--c); }
+#right .ht-dot:hover:not(:disabled):not(.on) { box-shadow: inset 0 0 0 1px rgb(255 255 255 / .4); }

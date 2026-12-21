@@ -725,6 +725,9 @@ export async function openShowcase(host, ctx, panes = {}, opts = {}) {
     g.append(ui.el('label', { class: 'ctl box text' }, [ui.el('span', { class: 'lbl', text: label }), input]));
   }
   const upd = { onChange: () => { redraw(); changedSoon(); } };
+  // colour pairs for the Colours and light panel: [name, fire, stripes]
+  const THEMES = [['Ember', '#ff5a2a', '#631e10'], ['Gold', '#ffb43a', '#5e3a0c'], ['Rose', '#ff4f8b', '#5c1030'], ['Violet', '#a86bff', '#33145e'], ['Ice', '#4fb6ff', '#0f325a'], ['Toxic', '#8cff4f', '#1d4a12']];
+  let themeTimer = 0;
   function fillProps() {
     if (!props) return;
     live.clear();
@@ -778,6 +781,20 @@ export async function openShowcase(host, ctx, panes = {}, opts = {}) {
         ui.color(s, 'Stripes', D.look, 'stripes', upd);
       } else {
         const g = ui.group(props, 'Colours');
+        // a pair of colours in one click: the glow and the stripes that go with it
+        const dots = ui.el('span', { class: 'ht-dots' }, THEMES.map(([name, fire, stripes]) => {
+          const b = ui.el('button', { type: 'button', class: 'ht-dot', style: `--c:linear-gradient(135deg, ${fire} 50%, ${stripes} 50%)`, title: name, 'aria-label': name });
+          b.addEventListener('click', () => {
+            if (D.look.fire === fire && D.look.stripes === stripes) return;
+            D.look.fire = fire; D.look.stripes = stripes;
+            changed();
+            // the warm studio light puts the glow's colour in the character's rims: render them with the new one
+            if (D.look.studio) { clearTimeout(themeTimer); themeTimer = setTimeout(() => renderShots(['close', 'small']), 600); }
+          });
+          live.add(() => b.classList.toggle('on', D.look.fire === fire && D.look.stripes === stripes));
+          return b;
+        }));
+        g.append(ui.el('div', { class: 'ctl box ht-swrow' }, [ui.el('span', { class: 'lbl', text: 'Themes' }), dots]));
         ui.color(g, 'Fire', D.look, 'fire', { ...upd, title: 'The glow, the embers and the rim light on the characters' });
         ui.color(g, 'Stripes', D.look, 'stripes', { ...upd, title: 'The big word in the back' });
         ui.toggle(g, 'Embers', D.look, 'embers', upd);
@@ -1083,7 +1100,7 @@ export async function openShowcase(host, ctx, panes = {}, opts = {}) {
       if (closed) return;
       pose?.close();
       endInline(true);
-      clearTimeout(pvTimer);
+      clearTimeout(pvTimer); clearTimeout(themeTimer);
       save();
       closed = true;
       ro.disconnect();
