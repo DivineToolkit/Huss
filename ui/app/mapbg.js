@@ -3,8 +3,8 @@
 // It works on settings.video, the same scene Video uses, and borrows Video's map while it is open.
 
 const DEG = Math.PI / 180;
-const DL_MAPS = [['deadlock/new_player_basics', 'Tutorial map'], ['deadlock/hero_testing', 'Sandbox map']];
-const STUDIOS = { select: 'Select', amber: 'Amber', sapphire: 'Sapphire', occult: 'Occult', ember: 'Ember', smoke: 'Smoke' };
+// the minimap's margin inside its 512 px canvas: room for the view cone of a spot by the map's edge
+const EDGE = 36, INNER = 512 - 2 * EDGE;
 const KEEP = ['scene', 'background', 'mood', 'sun', 'turn', 'side', 'face', 'spotX', 'spotZ', 'placedOn'];
 
 /** Resolves with the background picture at W x H ({ width, height, pixels }), or null when it was closed. */
@@ -56,7 +56,7 @@ export async function pickMapBackground(ctx, W, H) {
     sceneSel();
     const strip = ui.el('div', { class: 'vstrip', role: 'radiogroup', 'aria-label': 'Scenes' });
     for (const s of scenes()) {
-      const card = ui.el('button', { type: 'button', class: 'vcard', role: 'radio', title: s.name + ' · ' + s.mood }, [
+      const card = ui.el('button', { type: 'button', class: 'vcard', role: 'radio', title: s.name + ' · ' + (sc.moodLabel?.(s.mood) || s.mood) }, [
         ui.el('span', { class: 'img' }, [ui.el('img', { src: 'scenes/' + s.id + '.png', alt: '', loading: 'lazy' })]),
         ui.el('span', { class: 'n', text: s.name }),
       ]);
@@ -72,11 +72,9 @@ export async function pickMapBackground(ctx, W, H) {
     /* ----- the side: map and time of day, then where you stand ----- */
     const right = ui.el('div', { class: 'vcol' });
     const g1 = ui.group(right, 'Map');
-    const maps = game === 'deadlock' ? [...DL_MAPS, ...Object.entries(STUDIOS).map(([k, l]) => ['studio/' + k, l + ' studio'])] : (sc.maps || []).map((m) => [m.id, m.label]);
-    if (!maps.some(([id]) => id === v.background)) maps.push([v.background, v.background]);
-    ui.select(g1, 'Map', v, 'background', maps, { onChange: () => { v.scene = ''; refresh(); moved(); } });
-    const moods = e.constructor?.backgroundTables?.().moods || [];
-    ui.select(g1, 'Time of day', v, 'mood', moods.map((m) => [m, m]), { onChange: () => { v.scene = ''; refresh(); moved(); } });
+    // the same Backdrop and Mood dropdowns as Video's Map panel (ui/scene.js)
+    sc.backdropSelect(g1, () => { v.scene = ''; refresh(); moved(); });
+    sc.moodSelect(g1, () => { v.scene = ''; refresh(); moved(); });
     ui.slider(g1, 'Blur', v, 'bgBlur', { min: 0, max: 2.5, step: 0.01, ...ui.pct, onChange: () => moved(), title: 'How far out of focus the map is. 0 keeps it sharp' });
     const g3 = ui.group(right, 'Where you stand');
     const mini = ui.el('canvas', { class: 'mapmini', width: 512, height: 512, title: 'Click to stand there' });
@@ -118,21 +116,21 @@ export async function pickMapBackground(ctx, W, H) {
       const id = v.background;
       g3.hidden = !sc.isMap(id);
       if (g3.hidden) return;
-      if (miniFor !== id) { miniWell.classList.add('loading'); miniPic = await e.renderMinimap(512).catch(() => null); miniFor = id; }
+      if (miniFor !== id) { miniWell.classList.add('loading'); miniPic = await e.renderMinimap(INNER).catch(() => null); miniFor = id; }
       miniWell.classList.remove('loading');
       const g = mini.getContext('2d');
       g.setTransform(1, 0, 0, 1, 0, 0);
       g.clearRect(0, 0, 512, 512);
-      if (miniPic) g.putImageData(new ImageData(new Uint8ClampedArray(miniPic.pixels.buffer, miniPic.pixels.byteOffset, miniPic.pixels.byteLength), 512, 512), 0, 0);
+      if (miniPic) g.putImageData(new ImageData(new Uint8ClampedArray(miniPic.pixels.buffer, miniPic.pixels.byteOffset, miniPic.pixels.byteLength), miniPic.width, miniPic.height), EDGE, EDGE);
       const p = e.minimapFromSpot(v.spotX, v.spotZ);
       if (!p) return;
       // where the camera looks, as a short line from the spot
       const [fx, fz] = forward(), c = Math.cos(v.turn * DEG), s = Math.sin(v.turn * DEG);
       const q = e.minimapFromSpot(v.spotX + (fx * c - fz * s) * 600, v.spotZ + (fx * s + fz * c) * 600);
-      const x = p[0] * 512, y = p[1] * 512;
+      const x = EDGE + p[0] * INNER, y = EDGE + p[1] * INNER;
       g.lineCap = 'round';
       if (q) {
-        const a = Math.atan2(q[1] * 512 - y, q[0] * 512 - x);
+        const a = Math.atan2(EDGE + q[1] * INNER - y, EDGE + q[0] * INNER - x);
         g.beginPath(); g.moveTo(x, y); g.arc(x, y, 70, a - 0.45, a + 0.45); g.closePath();
         g.fillStyle = 'rgb(255 255 255 / .28)'; g.fill();
         g.lineWidth = 2; g.strokeStyle = 'rgb(255 255 255 / .9)'; g.stroke();
@@ -154,7 +152,8 @@ export async function pickMapBackground(ctx, W, H) {
     }
     mini.addEventListener('click', (ev) => {
       const r = mini.getBoundingClientRect();
-      const spot = e.spotFromMinimap((ev.clientX - r.left) / r.width, (ev.clientY - r.top) / r.height);
+      const k = r.width / 512, fx = (ev.clientX - r.left - EDGE * k) / (INNER * k), fy = (ev.clientY - r.top - EDGE * k) / (INNER * k);
+      const spot = fx >= 0 && fx <= 1 && fy >= 0 && fy <= 1 ? e.spotFromMinimap(fx, fy) : null;
       if (!spot || !stand(spot[0], spot[1])) { ctx.toast('There is no ground there.'); return; }
       refresh(); moved();
     });

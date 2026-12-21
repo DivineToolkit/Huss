@@ -463,7 +463,7 @@ export async function waitForAfterEffects(ctx, seconds, signal) {
 
 const NO_FFMPEG = 'ffmpeg is not installed, so videos cannot be saved yet. Install it with: winget install ffmpeg';
 const MOVE_W = 192, MOVE_H = 120, MOVE_FRAMES = 8;
-/** name -> { canvas, g, frames: ImageData[], timer } */
+/** name -> { canvas, g, frames: ImageData[], timer, drawn: its tile has a picture } */
 const moves = new Map();
 const movesState = { stale: true, busy: false, timer: 0 };
 
@@ -486,22 +486,38 @@ async function renderMovePreviews(ctx) {
   movesState.stale = false;
   movesState.busy = true;
   const all = shots(ctx);
+  const list = [...moves].filter(([name]) => all[name]);
+  const last = MOVE_FRAMES - 1;
+  const frame = async (name, i) => {
+    const pic = await ctx.engine.videoRenderMove(name, (all[name].duration * i) / last, st.time, MOVE_W, MOVE_H, 2).catch(() => null);
+    return pic ? new ImageData(new Uint8ClampedArray(pic.pixels.buffer, pic.pixels.byteOffset, pic.pixels.byteLength), pic.width, pic.height) : null;
+  };
+  // something changed or playback started: the frames being drawn are old already
+  const old = () => movesState.stale || st.exporting || st.playing || S.mode !== 'video' || !ctx.engine.videoOn();
   try {
-    for (const [name, m] of moves) {
-      const s = all[name];
-      if (!s) continue;
+    // first every tile's end frame, the picture it rests on, so none waits behind the others' flipbooks
+    const got = new Map();
+    for (const [name, m] of list) {
+      if (old()) { movesState.stale = true; return; }
+      const end = await frame(name, last);
+      got.set(name, end);
+      if (!end) continue;
+      if (!m.timer) m.g.putImageData(end, 0, 0); // not under a flipbook that is playing
+      m.drawn = true;
+      m.canvas.closest('.tile')?.classList.remove('waiting');
+    }
+    // then the frames on the way, for the flipbook on hover
+    for (const [name, m] of list) {
       const frames = [];
-      for (let i = 0; i < MOVE_FRAMES; i++) {
-        // something changed or playback started: these frames are old already
-        if (movesState.stale || st.exporting || st.playing || S.mode !== 'video' || !ctx.engine.videoOn()) { movesState.stale = true; return; }
-        const t = (s.duration * i) / (MOVE_FRAMES - 1);
-        const pic = await ctx.engine.videoRenderMove(name, t, st.time, MOVE_W, MOVE_H, 2).catch(() => null);
-        if (pic) frames.push(new ImageData(new Uint8ClampedArray(pic.pixels.buffer, pic.pixels.byteOffset, pic.pixels.byteLength), pic.width, pic.height));
+      for (let i = 0; i < last; i++) {
+        if (old()) { movesState.stale = true; return; }
+        const f = await frame(name, i);
+        if (f) frames.push(f);
       }
+      const end = got.get(name);
+      if (end) frames.push(end);
       m.frames = frames;
-      m.canvas.closest('.tile')?.classList.toggle('waiting', !frames.length);
-      clearInterval(m.timer);
-      if (frames.length) m.g.putImageData(frames[frames.length - 1], 0, 0);
+      if (!m.timer && frames.length) m.g.putImageData(frames[frames.length - 1], 0, 0);
     }
   } finally {
     movesState.busy = false;
@@ -539,7 +555,7 @@ export function mountVideo(ctx, { motion, shotLeft, shotRight, exportBar }) {
   // each tile shows where the move ends; hovering plays the move as a little flipbook (video.js renderMovePreviews)
   for (const name of Object.keys(all)) {
     const canvas = ui.el('canvas', { width: MOVE_W, height: MOVE_H });
-    moves.set(name, { canvas, g: canvas.getContext('2d'), frames: [], timer: 0 });
+    moves.set(name, { canvas, g: canvas.getContext('2d'), frames: [], timer: 0, drawn: false });
   }
   const shotGrid = ui.tiles(shotLeft, Object.keys(all).map((name) => ({ name, desc: `${all[name].hint || ''}${all[name].hint ? '. ' : ''}${MOVE_INFO[name] || ''}`, media: moves.get(name).canvas })), {
     // a pick plays the move once from the start, so what it does shows straight away (the Outro stands still: no play)
@@ -564,7 +580,7 @@ export function mountVideo(ctx, { motion, shotLeft, shotRight, exportBar }) {
     tile.setAttribute('aria-label', `${name}, ${MOVE_INFO[name] || ''}`);
     ui.onRefresh(() => {
       len.textContent = secs(v.shot === name ? v.length : all[name].duration);
-      tile.classList.toggle('waiting', !m.frames.length);
+      tile.classList.toggle('waiting', !m.drawn);
     });
     tile.addEventListener('pointerenter', () => {
       if (m.frames.length < 2) return;
@@ -575,7 +591,7 @@ export function mountVideo(ctx, { motion, shotLeft, shotRight, exportBar }) {
       m.timer = setInterval(() => { m.g.putImageData(m.frames[k], 0, 0); run.style.width = ((k + 1) / n) * 100 + '%'; k = (k + 1) % n; }, 110);
     });
     tile.addEventListener('pointerleave', () => {
-      clearInterval(m.timer);
+      clearInterval(m.timer); m.timer = 0;
       tile.classList.remove('flip');
       run.style.width = '0';
       if (m.frames.length) m.g.putImageData(m.frames[m.frames.length - 1], 0, 0);
@@ -615,14 +631,13 @@ export function mountVideo(ctx, { motion, shotLeft, shotRight, exportBar }) {
   ui.toggle(fine, 'Motion blur', v, 'motionBlur', { onChange: changed, title: 'Fast camera moves smear a little, as on film. Shows in the exported video' });
 
   /* ----- export bar ----- */
-  // the same shape as the picture's bar: two fields to a row, each one's name in its tip
-  const sel = (host, key, tip, opts, after) => { const s = ui.select(host, null, v, key, opts, { onChange: () => { changed(); after?.(); } }); s.title = tip; return s; };
-  const r1 = ui.el('div', { class: 'row' }), r2 = ui.el('div', { class: 'row' });
-  exportBar.append(r1, r2);
-  sel(r1, 'size', 'Video size', [['1920x1080', '1920 × 1080', 'HD'], ['2560x1440', '2560 × 1440', '2K'], ['3840x2160', '3840 × 2160', '4K'], ['1280x720', '1280 × 720'], '-', ['1080x1920', '1080 × 1920', 'Story'], ['1080x1080', '1080 × 1080', 'Square']], () => ctx.layout?.());
-  sel(r1, 'fps', 'Frame rate', [[60, '60 fps', 'Smooth'], [30, '30 fps'], [24, '24 fps', 'Film']]);
-  sel(r2, 'quality', 'Quality\nHow clean the light is. Higher takes longer', [[8, 'Draft quality', 'Fast'], [24, 'High quality'], [64, 'Best quality', 'Slow']]);
-  sel(r2, 'format', 'Format\nMP4 keeps the scene, MOV has a transparent background', [['mp4', 'MP4', 'With scene'], ['mov', 'MOV', 'Transparent']]);
+  // labelled boxes as in Picture's bar: the name at the left, the value at the right, one to a row (two to a row cut
+  // the values off at the panel's width)
+  const sel = (host, label, key, tip, opts, after) => ui.select(host, label, v, key, opts, { onChange: () => { changed(); after?.(); }, title: tip });
+  sel(exportBar, 'Size', 'size', 'Video size', [['1920x1080', '1920 × 1080', 'HD'], ['2560x1440', '2560 × 1440', '2K'], ['3840x2160', '3840 × 2160', '4K'], ['1280x720', '1280 × 720'], '-', ['1080x1920', '1080 × 1920', 'Story'], ['1080x1080', '1080 × 1080', 'Square']], () => ctx.layout?.());
+  sel(exportBar, 'Frame rate', 'fps', 'Frame rate', [[60, '60 fps', 'Smooth'], [30, '30 fps'], [24, '24 fps', 'Film']]);
+  sel(exportBar, 'Quality', 'quality', 'Quality\nHow clean the light is. Higher takes longer', [[8, 'Draft', 'Fast'], [24, 'High'], [64, 'Best', 'Slow']]);
+  sel(exportBar, 'Format', 'format', 'Format\nMP4 keeps the scene, MOV has a transparent background', [['mp4', 'MP4', 'With scene'], ['mov', 'MOV', 'Transparent']]);
   // the same shape as Picture's bar: the main action alone on its row, the other one under it
   const exportRow = ui.buttons(exportBar, [{ label: 'Export video', primary: true, icon: 'clapperboard', onClick: () => exportVideo(), ref: (b) => { b.id = 'btn-export-video'; }, title: 'Renders the move as a video file (Ctrl E)' }]);
   const aeRow = ui.buttons(exportBar, [{ label: 'Send to After Effects', icon: 'send', onClick: () => openAeDialog(ctx), ref: (b) => { b.id = 'btn-ae'; }, title: "Renders the videos and loads them into your After Effects project" }]);

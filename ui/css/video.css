@@ -28,8 +28,9 @@ body.rendering .vsafe { display: none; }
 /* the flipbook's place in the move, while the pointer is on the tile */
 #left .vmoves .tile .vrun { position: absolute; left: 0; bottom: 0; width: 0; height: 2px; background: var(--text); opacity: 0; transition: opacity .15s; }
 #left .vmoves .tile.flip .vrun { opacity: .8; }
-/* before its frames are drawn: a calm sheen instead of an empty black box */
-#left .vmoves .tile.waiting .img::after { content: ""; position: absolute; inset: 0; background: linear-gradient(100deg, transparent 30%, rgb(255 255 255 / .05) 50%, transparent 70%) 0 0 / 220% 100%; animation: vsheen 1.4s linear infinite; }
+/* until its first frame is drawn: the same quiet sheen as the pose and animation tiles, not an empty black box */
+#left .vmoves .tile.waiting .img::after { content: ""; position: absolute; inset: 0; background: linear-gradient(100deg, var(--bg) 30%, #141416 50%, var(--bg) 70%) 0 0 / 300% 100%; animation: vtile-wait 1.4s linear infinite; }
+@keyframes vtile-wait { from { background-position: 100% 0; } to { background-position: -50% 0; } }
 @keyframes vsheen { from { background-position: 120% 0; } to { background-position: -120% 0; } }
 @media (prefers-reduced-motion: reduce) { #left .vmoves .tile.waiting .img::after { animation: none; } }
 
@@ -55,11 +56,15 @@ body.rendering .vsafe { display: none; }
 #right .vmini-state .spin { width: 16px; height: 16px; }
 #right .vmini.loading .vmini-state { display: flex; }
 #right .vmini.loading .minimap { cursor: default; pointer-events: none; }
-/* the hint sits on the well, bottom left, and steps back while the pointer is over the map */
-#right .vmini-tip { position: absolute; left: 8px; bottom: 8px; height: 24px; padding: 0 8px; border-radius: 6px; background: rgb(6 6 7 / .72); color: var(--text-2); font: 400 12px/24px "Segoe UI", system-ui, sans-serif; pointer-events: none; transition: opacity .2s; }
-#right .vmini:hover .vmini-tip, #right .vmini.loading .vmini-tip { opacity: 0; }
+/* how to use it: a quiet line under the map, in line with the boxes' labels */
+#right .vmini-tip { margin: 0; padding: 0 12px; color: var(--text-3); font-size: 12px; line-height: 16px; }
+#right .vmini-tip[hidden] { display: none; }
 /* the map select ends the group's first row like any other box */
 #right .mapsel > .ctl.box { margin-top: 0; }
+
+/* headings inside the Backdrop list (scene.js fitList): small caps, like the panels' group names */
+.pop .pop-option.vpop-head { height: 28px; align-items: flex-end; padding-bottom: 6px; opacity: 1; color: var(--text-3); font: 600 11px/16px "Segoe UI", system-ui, sans-serif; letter-spacing: .05em; text-transform: uppercase; cursor: default; }
+.pop .pop-option.vpop-head:first-child { height: 24px; }
 
 /* ------------------------------------------------------------ render progress (export bar, Turntable) */
 .vprogress .fill { transition: width .25s linear; }
@@ -72,8 +77,9 @@ body.rendering .vsafe { display: none; }
 /* ------------------------------------------------------------ Turntable dialog */
 /* the preview on top, then how it moves (left) and what comes out (right); the body scrolls on short windows */
 .vsheet.vturn { width: 600px; }
-.vturn .vturn-stage { position: relative; display: grid; place-items: center; height: 232px; margin: 0 0 20px; border-radius: var(--r); background: var(--win); overflow: hidden; }
-.vturn .vturn-stage canvas { display: block; height: 100%; width: auto; max-width: 100%; background: var(--vturn-back, #000); opacity: 0; transition: opacity .3s; }
+/* the box is the export's own shape (turntable.js sets its aspect and width), so the picture fills it */
+.vturn .vturn-stage { position: relative; margin: 0 auto 20px; border-radius: var(--r); background: var(--win); overflow: hidden; }
+.vturn .vturn-stage canvas { display: block; width: 100%; height: 100%; background: var(--vturn-back, #000); opacity: 0; transition: opacity .3s; }
 .vturn .vturn-stage.see canvas { background: repeating-conic-gradient(#232326 0 25%, #1b1b1e 0 50%) 0 0 / 16px 16px; }
 .vturn .vturn-stage:has(canvas) canvas { opacity: 1; }
 .vturn .vturn-state { position: absolute; left: 8px; bottom: 8px; display: flex; align-items: center; gap: 8px; height: 24px; padding: 0 8px; border-radius: 6px; background: rgb(6 6 7 / .72); color: var(--text-2); font-size: 12px; line-height: 16px; }

@@ -7,7 +7,7 @@ import { settings, getKey, setKey } from './settings.js';
 const S = ctx.state;
 const FPS = 30;
 const KEY = 'turntable';
-const opts = { seconds: 6, dir: 'left', format: 'mp4', back: 'black', idle: false, quality: 48 };
+const opts = { seconds: 6, dir: 'left', format: 'mp4', back: 'black', idle: false, quality: 48, frame: 'body' };
 const BACKS = { black: [0, 0, 0], grey: [38, 38, 41], white: [255, 255, 255], green: [0, 177, 64] };
 const clean = (t) => String(t || '').split('/').pop().replace(/[^a-z0-9]+/gi, '-').replace(/^-|-$/g, '').toLowerCase();
 
@@ -46,6 +46,21 @@ function choice(ui, host, label, key, items, onPick) {
   return g;
 }
 
+/* ------------------------------------------------------------ the camera it goes round with */
+
+/**
+ * Where the turn starts: the picture's own camera, or (Whole body, the default) the same direction framed so the
+ * whole character fits. The picture's camera is left as it was.
+ */
+function startCamera() {
+  const engine = ctx.engine, cam = engine.camera();
+  if (opts.frame === 'picture' || !engine.frameOnPose) return cam;
+  try {
+    engine.frameOnPose('Full body', false);
+    return engine.camera();
+  } catch (e) { console.info('turntable framing:', e); return cam; } finally { engine.setCamera(...cam.eye, ...cam.target); }
+}
+
 /* ------------------------------------------------------------ the preview: a few light frames going round */
 
 const PREVIEW_FRAMES = 24;
@@ -54,8 +69,8 @@ const PREVIEW_FRAMES = 24;
  * each run. stop() ends it early; done resolves when the camera is back.
  */
 function renderPreview(w, h, onFrame) {
-  const engine = ctx.engine, cam = engine.camera();
-  const [ex, ey, ez] = cam.eye, [tx, ty, tz] = cam.target, dx = ex - tx, dz = ez - tz;
+  const engine = ctx.engine, cam = engine.camera(), from = startCamera();
+  const [ex, ey, ez] = from.eye, [tx, ty, tz] = from.target, dx = ex - tx, dz = ez - tz;
   let stopped = false;
   const done = (async () => {
     try {
@@ -66,7 +81,7 @@ function renderPreview(w, h, onFrame) {
         if (stopped) break;
         onFrame(f, new ImageData(new Uint8ClampedArray(pic.pixels.buffer, pic.pixels.byteOffset, pic.pixels.byteLength), pic.width, pic.height));
       }
-    } catch (e) { console.info('turntable preview:', e); } finally { engine.setCamera(ex, ey, ez, tx, ty, tz); ctx.touchPreviews?.(); }
+    } catch (e) { console.info('turntable preview:', e); } finally { engine.setCamera(...cam.eye, ...cam.target); ctx.touchPreviews?.(); }
   })();
   return { stop() { stopped = true; return done; }, done };
 }
@@ -85,15 +100,19 @@ export async function openTurntable() {
     onClose: () => { abort?.abort(); clearInterval(timer); preview?.stop(); },
   });
 
-  /* ----- the preview, in the export's shape, on the background it will have ----- */
+  /* ----- the preview: the export's own shape (the box is that shape too), on the background it will have ----- */
   const [ew, eh] = ctx.exportSize();
-  const pw = 360, ph = Math.max(2, Math.round(pw * eh / ew / 2) * 2);
+  // at most STAGE_H tall and the dialog's width wide; drawn a little under the box's size to stay quick
+  const STAGE_H = 324;
+  const pw = Math.max(2, Math.round(Math.min(512, STAGE_H * ew / eh) / 2) * 2), ph = Math.max(2, Math.round(pw * eh / ew / 2) * 2);
   const view = ui.el('canvas', { width: pw, height: ph });
-  const loading = ui.el('span', { class: 'vturn-state' }, [ui.el('span', { class: 'spin' }), ui.el('span', { text: 'Drawing the preview' })]);
+  const loadText = ui.el('span', { text: 'Drawing the preview' });
+  const loading = ui.el('span', { class: 'vturn-state' }, [ui.el('span', { class: 'spin' }), loadText]);
   const stage = ui.el('div', { class: 'vturn-stage', 'aria-label': 'Preview' }, [view, loading]);
-  view.style.aspectRatio = `${ew} / ${eh}`;
+  stage.style.aspectRatio = `${ew} / ${eh}`;
+  stage.style.width = `min(100%, ${Math.round(STAGE_H * ew / eh)}px)`;
   d.body.append(stage);
-  const frames = new Array(PREVIEW_FRAMES).fill(null);
+  let frames = new Array(PREVIEW_FRAMES).fill(null);
   const g = view.getContext('2d');
   let k = 0;
   const step = () => {
@@ -123,6 +142,7 @@ export async function openTurntable() {
   };
   choice(ui, cols[0], 'Length', 'seconds', [[4, '4 s'], [6, '6 s'], [8, '8 s'], [12, '12 s']], () => { info(); pace(); });
   choice(ui, cols[0], 'Turn', 'dir', [['left', 'Left'], ['right', 'Right']]);
+  choice(ui, cols[0], 'Framing', 'frame', [['body', 'Whole body'], ['picture', "Picture's camera"]], () => startPreview());
   const idleWrap = ui.el('div', { class: 'group' });
   ui.toggle(idleWrap, 'Play the idle', opts, 'idle', { title: 'Play the idle while it turns\nThe pose moves too. The loop can jump a little where the idle starts over' });
   if (S.clipIndex >= 0) cols[0].append(idleWrap);
@@ -176,20 +196,33 @@ export async function openTurntable() {
   });
   d.show();
 
-  // the preview draws after the dialog is up; it shows the first frame as soon as there is one
-  preview = renderPreview(pw, ph, (f, img) => {
-    frames[f] = img;
-    if (f === 0) g.putImageData(img, 0, 0);
-    if (frames.every(Boolean)) { loading.hidden = true; stage.classList.add('ready'); pace(); }
-  });
+  // the preview draws after the dialog is up; it shows the first frame as soon as there is one. Another framing
+  // draws it again.
+  async function startPreview() {
+    clearInterval(timer);
+    const was = preview;
+    preview = null;
+    await was?.stop();
+    if (abort || !d.sheet.isConnected) return;
+    frames = new Array(PREVIEW_FRAMES).fill(null);
+    k = 0;
+    loading.hidden = false;
+    const run = preview = renderPreview(pw, ph, (f, img) => {
+      if (preview !== run) return;
+      frames[f] = img;
+      if (f === 0) g.putImageData(img, 0, 0);
+      if (frames.every(Boolean)) { loading.hidden = true; stage.classList.add('ready'); pace(); }
+    });
+  }
+  startPreview();
 }
 
 async function render(out, w, h, signal, step) {
   const engine = ctx.engine;
   const frames = opts.seconds * FPS;
-  const cam = engine.camera();
-  const [ex, ey, ez] = cam.eye, [tx, ty, tz] = cam.target;
-  const dx = ex - tx, dz = ez - tz;
+  const cam = engine.camera(), from = startCamera();
+  const [, ey] = from.eye, [tx, ty, tz] = from.target;
+  const dx = from.eye[0] - tx, dz = from.eye[2] - tz;
   const keep = { time: S.time, playing: S.playing };
   const clip = S.clipIndex >= 0 ? S.clips[S.clipIndex] : null;
   const sign = opts.dir === 'left' ? 1 : -1;
@@ -223,7 +256,7 @@ async function render(out, w, h, signal, step) {
     return end.cancelled ? null : end.path;
   } finally {
     if (id) ctx.invoke('video_end', { id, cancel: true }).catch(() => {});
-    engine.setCamera(ex, ey, ez, tx, ty, tz);
+    engine.setCamera(...cam.eye, ...cam.target);
     if (clip) engine.setTime(keep.time);
     S.playing = keep.playing;
     S.exporting = false;
