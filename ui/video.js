@@ -542,7 +542,12 @@ export function mountVideo(ctx, { motion, shotLeft, shotRight, exportBar }) {
     moves.set(name, { canvas, g: canvas.getContext('2d'), frames: [], timer: 0 });
   }
   const shotGrid = ui.tiles(shotLeft, Object.keys(all).map((name) => ({ name, desc: `${all[name].hint || ''}${all[name].hint ? '. ' : ''}${MOVE_INFO[name] || ''}`, media: moves.get(name).canvas })), {
-    onPick: (name) => { if (!st.exporting) chooseShot(ctx, name).then(() => setFrame(ctx, 0)); },
+    // a pick plays the move once from the start, so what it does shows straight away (the Outro stands still: no play)
+    onPick: (name) => {
+      if (st.exporting) return;
+      st.playing = false;
+      chooseShot(ctx, name).then(() => { setFrame(ctx, 0); if (!all[name].outro) { st.playing = true; ctx.syncTimeline?.(); } });
+    },
     isActive: (name) => v.shot === name,
     cls: 'vmove-tile',
   });
