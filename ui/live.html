@@ -8,6 +8,7 @@
        It is one of the app's panels in its own window: the colours, boxes and spacing come from styles.css
        (#right is its side panel), only what is this window's own is here. -->
   <link rel="stylesheet" href="styles.css">
+  <link rel="stylesheet" href="css/dialogs.css">
   <style>
     body { display: flex; flex-direction: column; background: var(--bg-1); user-select: none; }
     .bar { flex: none; display: flex; align-items: center; gap: 6px; padding: 12px 12px 0; }
@@ -44,7 +45,7 @@
     button#log-btn.icon.on { background: var(--bg-4); color: var(--text); }
     body.on .setup { display: none; }
     body:not(.on) .needs { opacity: .5; }
-    #toasts { position: fixed; left: 12px; right: 12px; bottom: 12px; align-items: stretch; max-width: none; }
+    #toasts { position: fixed; left: 12px; right: 12px; bottom: 12px; width: auto; max-width: none; translate: none; }
   </style>
 </head>
 <body>

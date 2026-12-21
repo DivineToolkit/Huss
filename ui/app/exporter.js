@@ -3,6 +3,8 @@
 // with pick_export_folder). Name: <model label>_<animation>_<WxH>.png, cleaned to [a-z0-9-].
 import { ctx, $, nextFrame } from './core.js';
 import { settings } from './settings.js';
+import * as ui from './ui.js';
+import { busyStop } from './widgets.js';
 
 const S = ctx.state;
 const clean = (t) => String(t || '').split('/').pop().replace(/[^a-z0-9]+/gi, '-').replace(/^-|-$/g, '').toLowerCase();
@@ -47,32 +49,48 @@ export async function exportPicture() {
 }
 ctx.exportPicture = exportPicture;
 
-/** Every pose shown in the list (search and filter apply), each at its best frame, into one folder. */
+/** Every pose shown in the list (search and filter apply), each at its best frame, into one folder. Asks first
+ *  (it can be many), and the busy card has Stop: the picture being rendered finishes, the rest are skipped. */
 export async function exportBatch() {
   if (!S.loaded || S.exporting) return;
   const list = S.clips.filter((c) => c.shown !== false);
   if (!list.length) { ctx.toast('No pose is shown in the list. Clear the search first.'); return; }
+  const [w, h] = ctx.exportSize();
+  const filtered = list.length < S.clips.length;
+  const go = await ui.confirm({
+    title: `Export ${list.length} pose${list.length === 1 ? '' : 's'}`,
+    text: `Each pose at its best frame, ${w} × ${h}, as PNG files in a folder you pick next.`,
+    detail: filtered ? `Only the poses shown in the list. ${S.clips.length - list.length} more are hidden by the search or the filter.` : null,
+    ok: 'Choose folder…', icon: 'folder-open',
+  });
+  if (!go) return;
   const dir = await ctx.invoke('pick_export_folder').catch((e) => { ctx.toast(String(e), 'error'); return null; });
   if (!dir) return;
   const keep = { index: S.clipIndex, time: S.time };
   exporting(true);
-  let done = 0;
+  let done = 0, stopped = false;
   const written = [];
   try {
     for (const c of list) {
+      if (stopped) break;
       S.clipIndex = c.index;
       S.time = c.best ?? c.duration / 2;
       ctx.engine.setClip(c.index, S.time);
       await nextFrame();
-      const res = await renderPng((p) => ctx.busy(`Pose ${done + 1} of ${list.length} · ${Math.round(p * 100)}%`));
+      ctx.busy(`Pose ${done + 1} of ${list.length} · 0%`);
+      busyStop(() => { stopped = true; });
+      const res = await renderPng((p) => ctx.busy(`Pose ${done + 1} of ${list.length} · ${Math.round(((done + p) / list.length) * 100)}%`));
       written.push(await raw('write_png', res.png, { 'x-dir': dir, 'x-name': res.name }));
       done++;
     }
-    ctx.toast(`Saved ${done} picture${done === 1 ? '' : 's'}`, '', { label: 'Show in folder', run: () => ctx.invoke('show_file', { path: written[0] }) });
+    const n = `${done} picture${done === 1 ? '' : 's'}`;
+    if (done) ctx.toast(stopped ? `Stopped. Saved ${n} of ${list.length}.` : `Saved ${n}`, '', { label: 'Show in folder', run: () => ctx.invoke('show_file', { path: written[0] }) });
+    else ctx.toast('Stopped. No picture was saved.');
   } catch (err) {
     console.error(err);
     ctx.toast(`Export stopped after ${done} picture${done === 1 ? '' : 's'}: ${err.message || err}`, 'error');
   } finally {
+    busyStop(null);
     exporting(false);
     ctx.busy(null);
     ctx.selectAnimation(keep.index, keep.time);

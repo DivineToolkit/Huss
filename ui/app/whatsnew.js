@@ -4,6 +4,7 @@
 import { ctx, $ } from './core.js';
 import { getKey, setKey } from './settings.js';
 import * as ui from './ui.js';
+import { icon } from './icons.js';
 
 const SEEN = 'lastSeenVersion';
 
@@ -28,23 +29,50 @@ export async function setupWhatsNew(version) {
   if (!version) return null;
   const rel = log.find((r) => r.version === version) || log.find((r) => r.version === base(version)) || log[0] || { version, items: [] };
 
-  const list = ui.el('ul', { class: 'wn-items' }, (rel.items || []).map((t) => ui.el('li', { text: t })));
+  const items = (r) => ui.el('ul', { class: 'wn-items' }, (r.items || []).map((t) => ui.el('li', { text: t })));
+  // the versions before this one, from the same notes: read here, no browser needed
+  const older = log.filter((r) => r !== rel && newer(rel.version, r.version) && r.items?.length);
+  const releases = ui.el('button', { type: 'button', class: 'wn-link', 'data-icon': 'arrow', text: 'All releases on GitHub', title: 'Opens the releases page in your browser' });
+  releases.addEventListener('click', () => { const url = 'https://github.com/DivineToolkit/Huss/releases'; Promise.resolve(ctx.tauri?.opener?.openUrl(url)).catch(() => window.open(url, '_blank')); });
+  const history = ui.el('div', { class: 'wn-history', hidden: true }, [
+    ...older.map((r) => ui.el('section', {}, [
+      ui.el('h3', {}, [ui.el('span', { text: 'Huss ' + base(r.version) }), longDate(r.date) ? ui.el('small', { text: longDate(r.date) }) : null]),
+      items(r),
+    ])),
+    releases,
+  ]);
+  const scroller = ui.el('div', { class: 'wn-body' }, [items(rel), history]);
   const done = ui.el('button', { type: 'button', class: 'primary', text: 'Got it' });
-  const earlier = ui.el('button', { type: 'button', text: 'Earlier versions', title: 'Opens the releases page in your browser' });
-  earlier.addEventListener('click', () => { const url = 'https://github.com/oldeeey/Huss/releases'; Promise.resolve(ctx.tauri?.opener?.openUrl(url)).catch(() => window.open(url, '_blank')); });
+  const earlier = ui.el('button', { type: 'button', text: 'Earlier versions', 'aria-expanded': 'false' });
+  earlier.addEventListener('click', () => {
+    const on = history.hidden;
+    history.hidden = !on;
+    earlier.textContent = on ? 'Hide earlier versions' : 'Earlier versions';
+    earlier.setAttribute('aria-expanded', String(on));
+    if (on) history.scrollIntoView({ block: 'start', behavior: 'smooth' });
+    else scroller.scrollTop = 0;
+  });
+  const cross = ui.el('button', { type: 'button', class: 'icon', 'aria-label': 'Close', title: 'Close (Esc)' }, [icon('x', 16)]);
   const sheet = ui.el('div', { class: 'wn-sheet', role: 'dialog', 'aria-label': "What's new" }, [
     ui.el('div', { class: 'wn-head' }, [
-      ui.el('b', { text: "What's new in Huss " + base(rel.version) }),
-      longDate(rel.date) ? ui.el('small', { text: longDate(rel.date) }) : null,
+      ui.el('div', { class: 'wn-title' }, [
+        ui.el('b', { text: "What's new in Huss " + base(rel.version) }),
+        longDate(rel.date) ? ui.el('small', { text: longDate(rel.date) }) : null,
+      ]),
+      cross,
     ]),
-    list,
+    scroller,
     ui.el('div', { class: 'wn-foot' }, [
-      earlier, done,
+      older.length ? earlier : releases, ui.el('span', { class: 'grow' }), done,
     ]),
   ]);
   const { open: show, hide } = ui.dialog(sheet, done);
-  const open = () => { show(); list.scrollTop = 0; setKey(SEEN, version); };
+  const open = () => {
+    history.hidden = true; earlier.textContent = 'Earlier versions'; earlier.setAttribute('aria-expanded', 'false');
+    show(); scroller.scrollTop = 0; setKey(SEEN, version);
+  };
   done.addEventListener('click', hide);
+  cross.addEventListener('click', hide);
 
   // the version shows on the skin card; What's new is in the skin menu
   ctx.appVersion = version;

@@ -93,6 +93,18 @@ function open(input) {
   }
   const commit = () => { if (changed) { changed = false; input.dispatchEvent(new Event('change', { bubbles: true })); } };
 
+  // the keyboard works too: arrows move the handle a step, Shift a big step
+  sv.tabIndex = 0; sv.setAttribute('role', 'slider'); sv.setAttribute('aria-label', 'Saturation and brightness');
+  hue.tabIndex = 0; hue.setAttribute('role', 'slider'); hue.setAttribute('aria-label', 'Hue');
+  const nudge = (e, fn) => {
+    const d = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, 1], ArrowDown: [0, -1] }[e.key];
+    if (!d) return;
+    e.preventDefault(); e.stopPropagation();
+    fn(d[0] * (e.shiftKey ? 0.1 : 0.01), d[1] * (e.shiftKey ? 0.1 : 0.01));
+    paint(true); commit();
+  };
+  sv.addEventListener('keydown', (e) => nudge(e, (dx, dy) => { hsv = { ...hsv, s: clamp(hsv.s + dx, 0, 1), v: clamp(hsv.v + dy, 0, 1) }; }));
+  hue.addEventListener('keydown', (e) => nudge(e, (dx, dy) => { hsv = { ...hsv, h: clamp(hsv.h + (dx || dy) * 360, 0, 359.9) }; }));
   drag(sv, (x, y) => { hsv = { ...hsv, s: x, v: 1 - y }; paint(true); }, commit);
   drag(hue, (x) => { hsv = { ...hsv, h: Math.min(x * 360, 359.9) }; paint(true); }, commit);
   hex.addEventListener('input', () => { const c = parseHex(hex.value); if (c) { const k = hexToHsv(c); hsv = k.s === 0 ? { ...k, h: hsv.h } : k; paint(true); } });

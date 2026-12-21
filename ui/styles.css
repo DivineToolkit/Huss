@@ -290,14 +290,6 @@ select.native-select { display: none !important; }
 .pop-option-tick { flex: none; color: var(--text-2); }
 .pop-sep { height: 1px; margin: 4px 8px; background: rgb(255 255 255 / .07); }
 
-.tip { --tip-top: #18181a; --tip-bottom: #262629; position: fixed; z-index: 300; display: flex; flex-direction: column; align-items: center; max-width: min(360px, calc(100vw - 16px)); padding: 7px 12px 8px; border-radius: 10px; background: linear-gradient(to bottom in oklab, var(--tip-top), var(--tip-bottom)); text-align: center; pointer-events: none; animation: pop-in-above .14s var(--ease); }
-.tip-below { background: linear-gradient(to top in oklab, var(--tip-top), var(--tip-bottom)); animation-name: pop-in; }
-.tip::after { content: ""; position: absolute; bottom: -7px; left: var(--tip-arrow, 50%); width: 20px; height: 8px; background: var(--tip-bottom); translate: -50% 0;
-  --tip-point: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 8'%3E%3Cpath d='M0 0C5.5 0 7 7.6 10 7.6S14.5 0 20 0Z'/%3E%3C/svg%3E");
-  -webkit-mask: var(--tip-point) center / 100% 100% no-repeat; mask: var(--tip-point) center / 100% 100% no-repeat; }
-.tip-below::after { top: -7px; bottom: auto; rotate: 180deg; }
-.tip-label { color: color-mix(in srgb, #0485f7 38%, #ffffff); font-size: 12px; font-weight: 500; line-height: 16px; }
-.tip-text { color: #fff; white-space: pre-line; overflow-wrap: anywhere; text-wrap: balance; font-size: 12.5px; font-weight: 500; line-height: 18px; }
 
 /* things built on <button> that are not buttons */
 .tile, .select-trigger { font-weight: 400; min-height: 0; }

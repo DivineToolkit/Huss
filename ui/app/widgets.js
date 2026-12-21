@@ -4,7 +4,7 @@
 import { icon } from './icons.js';
 import { initColorPicker } from './colorpick.js';
 
-const GAP = 6, EDGE = 8, TIP_GAP = 10, TIP_DELAY = 250;
+const GAP = 6, EDGE = 8, TIP_GAP = 9, TIP_DELAY = 350;
 
 /* ------------------------------------------------------------ dropdowns */
 
@@ -32,11 +32,12 @@ function place(anchor, pop, matchWidth = true) {
   pop.style.minWidth = min + 'px';
   const width = Math.min(Math.max(min, pop.offsetWidth), innerWidth - 2 * EDGE);
   const below = innerHeight - a.bottom - GAP - EDGE, over = a.top - GAP - EDGE;
-  pop.style.maxHeight = '280px';
-  const flip = below < Math.min(280, pop.scrollHeight) && over > below; // up when the whole list does not fit under it
+  const CAP = pop.childElementCount > 12 ? 400 : 280; // a long list gets more room
+  pop.style.maxHeight = CAP + 'px';
+  const flip = below < Math.min(CAP, pop.scrollHeight) && over > below; // up when the whole list does not fit under it
   pop.style.left = Math.min(Math.max(box ? box.right - width : a.left, EDGE), innerWidth - width - EDGE) + 'px';
-  if (flip) { pop.style.top = ''; pop.style.bottom = (innerHeight - (box || a).top + GAP) + 'px'; pop.style.maxHeight = Math.min(280, over) + 'px'; }
-  else { pop.style.bottom = ''; pop.style.top = ((box || a).bottom + GAP) + 'px'; pop.style.maxHeight = Math.min(280, below) + 'px'; }
+  if (flip) { pop.style.top = ''; pop.style.bottom = (innerHeight - (box || a).top + GAP) + 'px'; pop.style.maxHeight = Math.min(CAP, over) + 'px'; }
+  else { pop.style.bottom = ''; pop.style.top = ((box || a).bottom + GAP) + 'px'; pop.style.maxHeight = Math.min(CAP, below) + 'px'; }
   pop.classList.toggle('pop-above', flip);
 }
 
@@ -88,13 +89,18 @@ function openList(sel) {
   }
   pop.addEventListener('mousedown', (e) => e.preventDefault()); // keep focus on the trigger
   document.body.append(pop);
-  const onScroll = (e) => { if (e?.target && pop.contains(e.target)) return; place(trig, pop); };
+  const onScroll = (e) => {
+    if (e?.target && pop.contains(e.target)) return;
+    const a = trig.getBoundingClientRect();
+    if (!a.width || a.bottom < 0 || a.top > innerHeight) { closeOpen(); return; } // its box scrolled away
+    place(trig, pop);
+  };
   const onPress = (e) => { if (!pop.contains(e.target) && !(trig.closest('.ctl.pick:not(.part)') || trig).contains(e.target)) closeOpen(); };
   open = { sel, trig, pop, rows, active: -1, onScroll, onPress };
   place(trig, pop);
-  trig.focus({ preventScroll: true }); // the keys go to it however it was opened
   trig.classList.add('open');
-  trig.setAttribute('aria-expanded', 'true');
+  trig.setAttribute('aria-expanded', 'true'); // before the focus: an open list shows no tooltip
+  trig.focus({ preventScroll: true }); // the keys go to it however it was opened
   setActive(Math.max(0, rows.findIndex((r) => r._i === sel.selectedIndex)));
   addEventListener('scroll', onScroll, true);
   addEventListener('resize', onScroll);
@@ -168,41 +174,60 @@ export function enhanceSelect(sel) {
 
 /* ------------------------------------------------------------ tooltips */
 
-let tipEl = null, tipFor = null, tipTimer = 0;
+let tipEl = null, tipFor = null, tipTimer = 0, warmUntil = 0;
+const WARM_MS = 500; // moving from one tip to the next within this shows the next at once
 
 function hideTip() {
   clearTimeout(tipTimer);
-  tipEl?.remove(); tipEl = null;
+  if (tipEl) { tipEl.remove(); tipEl = null; warmUntil = performance.now() + WARM_MS; }
 }
 
-function showTip(el) {
+// "Undo (Ctrl Z)" -> ["Undo", ["Ctrl", "Z"]]: a shortcut at the end of a title shows as key caps
+const KEY = /^(?:Ctrl|Shift|Alt|Space|Esc|Enter|Tab|Del|Delete|Home|End|Left|Right|Up|Down|PgUp|PgDn|F\d{1,2}|[A-Z0-9]|[[\]+\-=,./])$/;
+function splitKeys(line) {
+  const m = /^(.+?)\s*\(([^()]{1,24})\)$/.exec(line);
+  if (!m) return [line, null];
+  const keys = m[2].split(/\s+|\+/).filter(Boolean);
+  if (!keys.length || !keys.every((k) => KEY.test(k))) return [line, null];
+  return [m[1], keys];
+}
+
+const span = (cls, text) => Object.assign(document.createElement('span'), { className: cls, textContent: text });
+
+function showTip(el, instant = false) {
   hideTip();
   const text = el.dataset.tip;
-  if (!text || !el.isConnected) return;
+  if (!text || !el.isConnected || el.getAttribute('aria-expanded') === 'true') return;
   const t = document.createElement('div');
-  t.className = 'tip';
+  t.className = 'htip' + (instant ? ' instant' : '');
   t.setAttribute('role', 'tooltip');
   const [first, ...rest] = text.split('\n');
-  if (rest.length && first.length < 40) {
-    t.append(Object.assign(document.createElement('span'), { className: 'tip-label', textContent: first }));
-    t.append(Object.assign(document.createElement('span'), { className: 'tip-text', textContent: rest.join('\n') }));
-  } else t.append(Object.assign(document.createElement('span'), { className: 'tip-text', textContent: text }));
+  const [title, keys] = splitKeys(first);
+  if (rest.length || keys) {
+    const row = document.createElement('div');
+    row.className = 'htip-row';
+    row.append(span('htip-title', title));
+    if (keys) { const k = document.createElement('kbd'); for (const key of keys) k.append(span('', key)); row.append(k); }
+    t.append(row);
+    if (rest.length) t.append(span('htip-text', rest.join('\n')));
+  } else { t.classList.add('solo'); t.append(span('htip-text', text)); }
   document.body.append(t);
+  // above the item, or under it without room above; never past the window's edges
   const a = el.getBoundingClientRect(), w = t.offsetWidth, h = t.offsetHeight;
-  const below = a.top - h - TIP_GAP < EDGE;
+  const below = a.top - h - TIP_GAP < EDGE && innerHeight - a.bottom - TIP_GAP - h >= EDGE;
   const cx = a.left + a.width / 2;
   const left = Math.min(Math.max(cx - w / 2, EDGE), innerWidth - w - EDGE);
   t.style.left = left + 'px';
-  t.style.top = (below ? a.bottom + TIP_GAP : a.top - h - TIP_GAP) + 'px';
+  t.style.top = Math.max(EDGE, Math.min(innerHeight - h - EDGE, below ? a.bottom + TIP_GAP : a.top - h - TIP_GAP)) + 'px';
   t.style.setProperty('--tip-arrow', Math.min(Math.max(cx - left, 14), w - 14) + 'px');
-  if (below) t.classList.add('tip-below');
+  if (below) t.classList.add('below');
   tipEl = t;
 }
 
 /** The innermost item with a tip under the pointer; a title= turns into data-tip so the browser's own box never shows. */
 function tipTarget(node) {
   const el = node?.closest?.('[title], [data-tip]');
-  if (!el || el.closest('.pop, .tip')) return null;
+  if (!el || el.closest('.pop, .htip')) return null;
   if (el.hasAttribute('title')) {
     const t = el.getAttribute('title');
     el.removeAttribute('title');
@@ -217,16 +242,58 @@ function watchTips() {
     if (el === tipFor) return;
     tipFor = el;
     hideTip();
-    if (el && el.getAttribute('aria-expanded') !== 'true') tipTimer = setTimeout(() => { if (tipFor === el) showTip(el); }, TIP_DELAY);
+    if (!el || el.getAttribute('aria-expanded') === 'true') return;
+    // straight from one tip to the next: no wait
+    if (performance.now() < warmUntil) { showTip(el, true); return; }
+    tipTimer = setTimeout(() => { if (tipFor === el) showTip(el); }, TIP_DELAY);
   }, { passive: true });
-  const reset = () => { hideTip(); };
+  const reset = () => { hideTip(); warmUntil = 0; }; // a click or a scroll starts the wait over
   document.addEventListener('pointerdown', reset, true);
   document.addEventListener('wheel', reset, { passive: true, capture: true });
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape') hideTip(); }, true);
   document.documentElement.addEventListener('mouseleave', () => { tipFor = null; hideTip(); });
   // keyboard focus shows the tip too
   document.addEventListener('focusin', (e) => { if (e.target.matches?.(':focus-visible')) { const el = tipTarget(e.target); if (el === e.target) { tipFor = el; showTip(el); } } });
-  document.addEventListener('focusout', () => { hideTip(); });
+  document.addEventListener('focusout', () => { hideTip(); warmUntil = 0; });
+}
+
+/* ------------------------------------------------------------ the busy card
+   ctx.busy(text) only writes #busy-text: here it is read back. A percent in it ("Rendering 42%") becomes a bar and a
+   number at the right; the words show without it. busyStop(fn) adds a Stop button while fn can end the work. */
+
+let busyParts = null;
+function initBusy() {
+  const box = document.getElementById('busy'), src = document.getElementById('busy-text');
+  if (!box || !src || busyParts) return;
+  const label = span('busy-label', ''), pct = span('busy-pct', '');
+  const stop = Object.assign(document.createElement('button'), { type: 'button', className: 'busy-stop', textContent: 'Stop', hidden: true });
+  const bar = document.createElement('div'); bar.className = 'busy-bar'; bar.append(document.createElement('i'));
+  box.append(label, pct, stop, bar);
+  busyParts = { box, src, label, pct, stop, bar, run: null };
+  stop.addEventListener('click', () => { const run = busyParts.run; if (!run) return; stop.disabled = true; stop.textContent = 'Stopping'; run(); });
+  const read = () => {
+    const text = src.textContent || '';
+    const m = /^(.*?)(?:\s*[·:]?\s*)(\d{1,3})%\s*$/.exec(text);
+    const p = m ? Math.min(100, Number(m[2])) : null;
+    label.textContent = m ? m[1].replace(/\s*[·:]\s*$/, '') || 'Working' : text;
+    pct.textContent = p == null ? '' : p + '%';
+    box.classList.toggle('has-p', p != null);
+    box.style.setProperty('--p', p == null ? 0 : p / 100);
+    box.setAttribute('aria-valuenow', p == null ? '' : String(p));
+  };
+  new MutationObserver(read).observe(src, { childList: true, characterData: true, subtree: true });
+  new MutationObserver(() => { if (box.hidden) busyStop(null); }).observe(box, { attributes: true, attributeFilter: ['hidden'] });
+  read();
+}
+
+/** While `fn` is set, the busy card has a Stop button that calls it (once). null takes it away. */
+export function busyStop(fn) {
+  if (!busyParts) initBusy();
+  if (!busyParts) return;
+  busyParts.run = fn || null;
+  busyParts.stop.hidden = !fn;
+  busyParts.stop.disabled = false;
+  busyParts.stop.textContent = 'Stop';
 }
 
 /* ------------------------------------------------------------ start */
@@ -252,6 +319,7 @@ export function initWidgets() {
     }
   }).observe(document.body, { childList: true, subtree: true });
   watchTips();
+  initBusy();
 }
 
 /** A search field in Yaqut's style: magnifier, the input, and an optional shortcut key hint. */
