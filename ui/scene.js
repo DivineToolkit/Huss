@@ -11,7 +11,12 @@ export const START_SPOTS = {
 };
 
 const DEADLOCK_GRADE = { tone: 'deadlock', exposure: 0.25, contrast: 1, saturation: 1, temperature: 0, tint: 0, split: 0 };
-const STUDIO_LABELS = { select: 'Select', amber: 'Amber', sapphire: 'Sapphire', occult: 'Occult', ember: 'Ember', smoke: 'Smoke' };
+// the studio ids stay as the engine names them ('select' is the green one); only what shows is named here
+export const STUDIO_LABELS = { select: 'Jade', amber: 'Amber', sapphire: 'Sapphire', occult: 'Occult', ember: 'Ember', smoke: 'Smoke' };
+export const DEADLOCK_MAPS = [['deadlock/new_player_basics', 'Tutorial map'], ['deadlock/hero_testing', 'Sandbox map']];
+/** The moods keep their engine names in the settings; one of them reads as a place, so it shows by another name. */
+const MOOD_LABELS = { 'Cool street': 'Cool daylight' };
+export const moodLabel = (m) => MOOD_LABELS[m] || m;
 
 /** video.js SCENES: whole scenes (map, place, direction, mood, sun) in one click. */
 export const SCENES = [
@@ -38,9 +43,46 @@ export const SCENES = [
 
 const DEG = Math.PI / 180;
 const ACCENT = '#0485f7';
+/** The minimap's margin inside its well (page px): room for the view cone of a spot by the map's edge. */
+const MINI_EDGE = 20;
 /** Deadlock scene units per game inch (0.0254 m x 75). Scene x = game y * k, scene z = game x * k. */
 const DL_UNIT = 0.0254 * 75;
 const gameSpot = (x, z) => [z / DL_UNIT, x / DL_UNIT];
+
+/**
+ * The shared dropdown (ui/app/widgets.js) caps every list at 280 px, which cut these lists part way through a row.
+ * Once the list is open this lets it run to its whole length when the window has the room, or else end on a whole
+ * row; `heads` ([option value, text]) become small headings in it, which the list's keys and clicks pass over.
+ */
+const LIST_MAX = 440;
+function fitList(row, heads = []) {
+  const sel = row.querySelector('select');
+  for (const [at, text] of heads) {
+    const o = sel.querySelector(`option[value="${at}"]`);
+    if (o) o.before(Object.assign(document.createElement('option'), { disabled: true, textContent: text, className: 'vhead' }));
+  }
+  const names = new Set(heads.map(([, t]) => t));
+  const fit = () => requestAnimationFrame(() => {
+    const trig = row.querySelector('.select-trigger'), pop = document.querySelector('body > .pop');
+    if (!pop || trig?.getAttribute('aria-expanded') !== 'true') return;
+    for (const r of pop.querySelectorAll('.pop-option.disabled')) if (names.has(r.textContent)) r.classList.add('vpop-head');
+    const box = row.getBoundingClientRect(), above = pop.classList.contains('pop-above');
+    // a long list (League's maps) still scrolls, as tall as the widget's own long lists
+    const want = pop.scrollHeight;
+    const room = Math.min(Math.floor(above ? box.top - 6 - 8 : innerHeight - box.bottom - 6 - 8), want > LIST_MAX ? 400 : LIST_MAX);
+    let h = want;
+    if (want > room) { // the last row that ends inside the room, and the list's own padding under it
+      const top = pop.getBoundingClientRect().top - pop.scrollTop;
+      h = 0;
+      for (const r of pop.children) { const end = r.getBoundingClientRect().bottom - top + 4; if (end <= room) h = end; }
+      h = Math.max(h, 76);
+    }
+    pop.style.maxHeight = h + 'px';
+    pop.querySelector('.active')?.scrollIntoView({ block: 'nearest' });
+  });
+  row.addEventListener('click', fit);
+  row.addEventListener('keydown', fit, true);
+}
 
 export function mountScenePanel(left, right, ctx) {
   const { ui, settings } = ctx;
@@ -205,18 +247,19 @@ export function mountScenePanel(left, right, ctx) {
     // the well stays while its map loads, with the load in it; the pointer's hint only once it can be clicked
     const want = isMap(id) && S.mode === 'video', show = want && st.loaded === id;
     els.placeBox.hidden = id === 'none';
-    els.miniBox.hidden = !want;
+    els.miniBox.hidden = els.mapNote.hidden = !want;
     els.miniBox.classList.toggle('loading', want && !show);
     if (!show) { if (want) { cv.width = cv.width; } return; } // a cleared well under the spinner, not the last map
     // drawn at the screen's own pixels; nothing to draw while the section is folded (the observer calls again)
-    const dpr = window.devicePixelRatio || 1, W = Math.round(cv.clientWidth * dpr);
-    if (!W) return;
+    // the map sits MINI_EDGE in from the well's edges, so the view cone of a spot near the edge is not cut off
+    const dpr = window.devicePixelRatio || 1, W = Math.round(cv.clientWidth * dpr), M = Math.round(MINI_EDGE * dpr), inner = W - 2 * M;
+    if (!W || inner < 16) return;
     let pic = st.minimap;
     if (!pic || pic.id !== id || pic.size !== W) {
       if (st.minimapBusy) return;
       st.minimapBusy = true;
       let px = null;
-      try { px = await e.renderMinimap(W); } catch (err) { console.error(err); } finally { st.minimapBusy = false; }
+      try { px = await e.renderMinimap(inner); } catch (err) { console.error(err); } finally { st.minimapBusy = false; }
       // another map or size meanwhile: draw that one
       if (st.loaded !== id || (v.background || 'none') !== id || Math.round(cv.clientWidth * (window.devicePixelRatio || 1)) !== W) return drawMinimap();
       if (!px) return;
@@ -229,10 +272,10 @@ export function mountScenePanel(left, right, ctx) {
     const g = cv.getContext('2d');
     g.setTransform(1, 0, 0, 1, 0, 0);
     g.clearRect(0, 0, W, W);
-    g.drawImage(pic.canvas, 0, 0, W, W);
+    g.drawImage(pic.canvas, M, M, inner, inner);
     const p = e.minimapFromSpot(v.spotX, v.spotZ);
     if (!p) return;
-    drawMarker(g, p[0] * W / dpr, p[1] * W / dpr, dpr);
+    drawMarker(g, (M + p[0] * inner) / dpr, (M + p[1] * inner) / dpr, dpr);
   }
 
   /** The character on the minimap: a dot with a point where they face, and the part of the map the camera sees behind
@@ -246,7 +289,7 @@ export function mountScenePanel(left, right, ctx) {
     const a = (v.side || 0) * DEG;
     const looks = onMap(-Math.sin(a), -Math.cos(a)), faces = onMap(0, 1);
     const edge = (w) => { g.lineWidth = w; g.strokeStyle = 'rgb(6 6 7 / .75)'; g.stroke(); };
-    g.beginPath(); g.moveTo(0, 0); g.arc(0, 0, 52, looks - 0.42, looks + 0.42); g.closePath();
+    g.beginPath(); g.moveTo(0, 0); g.arc(0, 0, 44, looks - 0.42, looks + 0.42); g.closePath();
     edge(3);
     g.fillStyle = 'rgb(255 255 255 / .3)'; g.fill();
     g.lineWidth = 1; g.strokeStyle = 'rgb(255 255 255 / .9)'; g.stroke();
@@ -260,11 +303,37 @@ export function mountScenePanel(left, right, ctx) {
   }
 
   function placeFromMinimap(ev) {
-    const r = els.minimap.getBoundingClientRect();
-    const spot = ctx.engine.spotFromMinimap((ev.clientX - r.left) / r.width, (ev.clientY - r.top) / r.height);
+    const r = els.minimap.getBoundingClientRect(), m = MINI_EDGE * r.width / els.minimap.clientWidth;
+    const fx = (ev.clientX - r.left - m) / (r.width - 2 * m), fy = (ev.clientY - r.top - m) / (r.height - 2 * m);
+    const spot = fx >= 0 && fx <= 1 && fy >= 0 && fy <= 1 ? ctx.engine.spotFromMinimap(fx, fy) : null;
     if (!spot || ctx.engine.groundAt(spot[0], spot[1]) == null) { ctx.toast('There is no ground there.'); return; }
     Object.assign(v, { spotX: spot[0], spotZ: spot[1], placedOn: v.background, scene: '' });
     changed();
+  }
+
+  /* ----- the two dropdowns this panel shares with the thumbnail's map dialog ----- */
+
+  /** Backdrop: None (only here), the maps, then on Deadlock the studios, each kind under a small heading. */
+  function backdropSelect(host, onChange, { none = true } = {}) {
+    const deadlock = gameNow() === 'deadlock';
+    const maps = deadlock ? DEADLOCK_MAPS : (st.maps || []).map((x) => [x.id, x.label]);
+    const studios = deadlock ? Object.entries(STUDIO_LABELS).map(([key, label]) => ['studio/' + key, label + ' studio']) : [];
+    const options = [...(none ? [['none', 'None (transparent)'], '-'] : []), ...maps, ...(studios.length ? ['-', ...studios] : [])];
+    const bg = v.background || 'none';
+    if (bg !== 'none' && !options.some((o) => o[0] === bg)) options.push([bg, bg]);
+    const row = ui.select(host, 'Backdrop', v, 'background', options, { onChange });
+    const heads = [];
+    if (maps.length) heads.push([options.indexOf(maps[0]), 'Maps']);
+    if (studios.length) heads.push([options.indexOf(studios[0]), 'Studios']);
+    fitList(row, heads);
+    return row;
+  }
+  /** Mood: the sky, its light and haze (the engine's own list). */
+  function moodSelect(host, onChange) {
+    const moods = ctx.engine?.constructor?.backgroundTables?.().moods || SCENES.map((s) => s.mood).filter((m, i, a) => a.indexOf(m) === i);
+    const row = ui.select(host, 'Mood', v, 'mood', moods.map((m) => [m, moodLabel(m)]), { onChange, title: 'Mood\nThe sky, its light and haze. Picking a scene sets its own' });
+    fitList(row);
+    return row;
   }
 
   /* ----- the panels ----- */
@@ -283,7 +352,7 @@ export function mountScenePanel(left, right, ctx) {
   });
   // the scenes in groups by where they are (one game's groups show at a time), each card with its time of day; the
   // card being loaded carries a spinner until its map is up
-  const GROUPS = [['deadlock/', 'Places'], ['studio/', 'Studio'], ['map11/', "Summoner's Rift"], ['map12/', 'Howling Abyss'], ['map30/', 'Arena']];
+  const GROUPS = [['deadlock/', 'Places'], ['studio/', 'Studios'], ['map11/', "Summoner's Rift"], ['map12/', 'Howling Abyss'], ['map30/', 'Arena']];
   const groupOf = (sc) => GROUPS.find(([pre]) => sc.map.startsWith(pre))?.[1] || 'Maps';
   const groups = new Map();
   const grid = ui.el('div', { class: 'vscenes' });
@@ -295,10 +364,10 @@ export function mountScenePanel(left, right, ctx) {
       groups.set(name, { head, tiles });
       grid.append(head, tiles);
     }
-    sc.tile = ui.el('button', { class: 'tile', type: 'button', title: sc.name + ' · ' + sc.mood }, [
+    sc.tile = ui.el('button', { class: 'tile', type: 'button', title: sc.name + ' · ' + moodLabel(sc.mood) }, [
       ui.el('span', { class: 'img' }, [ui.el('img', { src: 'scenes/' + sc.id + '.png', alt: '', loading: 'lazy' }), ui.el('span', { class: 'vload' }, [ui.el('span', { class: 'spin' })])]),
       ui.el('span', { class: 'n' }, [ui.el('span', { text: sc.name })]),
-      ui.el('span', { class: 'desc', text: sc.mood }),
+      ui.el('span', { class: 'desc', text: moodLabel(sc.mood) }),
     ]);
     sc.tile.addEventListener('click', () => applyScene(sc));
     groups.get(name).tiles.append(sc.tile);
@@ -319,10 +388,9 @@ export function mountScenePanel(left, right, ctx) {
 
   const hasMap = () => (v.background || 'none') !== 'none';
 
-  // 1. the time of day and where the sun stands
-  const moodBox = ui.group(right, 'Time of day');
-  const moods = ctx.engine?.constructor?.backgroundTables?.().moods || SCENES.map((s) => s.mood).filter((m, i, a) => a.indexOf(m) === i);
-  ui.buttons(moodBox, moods.map((name) => ({ label: name, isOn: () => v.mood === name, onClick: () => { v.mood = name; v.scene = ''; ui.refreshAll(); changed(); } })));
+  // 1. the mood (the sky, its light and haze) and where the sun stands; the same dropdown as the thumbnail's map dialog
+  const moodBox = ui.group(right, 'Sky and sun');
+  moodSelect(moodBox, () => { v.scene = ''; ui.refreshAll(); changed(); });
   ui.slider(moodBox, 'Sun', v, 'sun', { min: -180, max: 180, step: 1, unit: '°', onChange: () => changed(), title: 'Where the sun stands. 0 shines from the camera, 180 from behind the character' });
   ui.showWhen(moodBox, hasMap);
 
@@ -337,9 +405,10 @@ export function mountScenePanel(left, right, ctx) {
   new ResizeObserver(() => { if (els.minimap.clientWidth) drawMinimap(); }).observe(els.minimap, { box: 'device-pixel-content-box' });
   els.miniText = ui.el('span', { text: 'Loading the map' });
   els.miniState = ui.el('span', { class: 'vmini-state', role: 'status' }, [ui.el('span', { class: 'spin' }), els.miniText]);
-  els.mapNote = ui.el('span', { class: 'vmini-tip', text: 'Click to stand there' });
-  els.miniBox = ui.el('div', { class: 'vmini' }, [els.minimap, els.miniState, els.mapNote]);
-  els.placeBox.append(els.miniBox);
+  els.miniBox = ui.el('div', { class: 'vmini' }, [els.minimap, els.miniState]);
+  // how to use it, under the map rather than on it
+  els.mapNote = ui.el('p', { class: 'vmini-tip', text: 'Click the map to move the character there.' });
+  els.placeBox.append(els.miniBox, els.mapNote);
   ui.slider(els.placeBox, 'Turn the view', v, 'turn', { min: -180, max: 180, step: 1, unit: '°', onChange: () => { v.scene = ''; changed(); }, title: 'Turns the map around the character to choose what is behind them' });
   placeBox.append(els.placeBox);
 
@@ -365,9 +434,6 @@ export function mountScenePanel(left, right, ctx) {
     for (const sc of SCENES) sc.tile.hidden = sceneGame(sc) !== game || (game === 'league' && st.maps !== null && !have.has(sc.map));
     const count = els.sceneHead?.el?.querySelector('small');
     if (count) count.textContent = SCENES.filter((sc) => !sc.tile.hidden).length;
-    const options = [['none', 'None (transparent)'], ...(game === 'deadlock'
-      ? [['deadlock/new_player_basics', 'Tutorial map'], ['deadlock/hero_testing', 'Sandbox map'], ...Object.entries(STUDIO_LABELS).map(([key, label]) => ['studio/' + key, label + ' studio'])]
-      : (st.maps || []).map((x) => [x.id, x.label]))];
     // a map from the other game (picked with another skin) is swapped for this game's first scene
     const bg = v.background || 'none';
     const dlMap = bg.startsWith('deadlock/') || bg.startsWith('studio/');
@@ -376,9 +442,8 @@ export function mountScenePanel(left, right, ctx) {
       if (first) { applyScene(first); return; }
       v.background = 'none'; v.scene = '';
     }
-    if ((v.background || 'none') !== 'none' && !options.some(([id]) => id === v.background)) options.push([v.background, v.background]);
     els.background.replaceChildren();
-    ui.select(els.background, game === 'deadlock' ? 'Backdrop' : 'Map', v, 'background', options, { onChange: () => { v.scene = ''; changed(); } });
+    backdropSelect(els.background, () => { v.scene = ''; changed(); });
     els.gameNote.hidden = st.gameFound !== false || game === 'deadlock';
     ui.refreshAll();
   }
@@ -417,7 +482,9 @@ export function mountScenePanel(left, right, ctx) {
     get loading() { return st.loading; }, get loaded() { return st.loaded; }, get maps() { return st.maps; },
     /** The thumbnail's map picker: the map loads and shows outside Video while `on`. */
     borrow(on) { st.borrowed = !!on; return showBackground(); },
-    isMap, changed,
+    isMap, changed, moodLabel,
+    /** The Backdrop and Mood dropdowns, for the thumbnail's map dialog: (host, onChange) -> the box. */
+    backdropSelect: (host, onChange) => backdropSelect(host, onChange, { none: false }), moodSelect,
   };
   let found = null;
 

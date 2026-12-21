@@ -56,11 +56,15 @@ body.rendering .vsafe { display: none; }
 #right .vmini-state .spin { width: 16px; height: 16px; }
 #right .vmini.loading .vmini-state { display: flex; }
 #right .vmini.loading .minimap { cursor: default; pointer-events: none; }
-/* the hint sits on the well, bottom left, and steps back while the pointer is over the map */
-#right .vmini-tip { position: absolute; left: 8px; bottom: 8px; height: 24px; padding: 0 8px; border-radius: 6px; background: rgb(6 6 7 / .72); color: var(--text-2); font: 400 12px/24px "Segoe UI", system-ui, sans-serif; pointer-events: none; transition: opacity .2s; }
-#right .vmini:hover .vmini-tip, #right .vmini.loading .vmini-tip { opacity: 0; }
+/* how to use it: a quiet line under the map, in line with the boxes' labels */
+#right .vmini-tip { margin: 0; padding: 0 12px; color: var(--text-3); font-size: 12px; line-height: 16px; }
+#right .vmini-tip[hidden] { display: none; }
 /* the map select ends the group's first row like any other box */
 #right .mapsel > .ctl.box { margin-top: 0; }
+
+/* headings inside the Backdrop list (scene.js fitList): small caps, like the panels' group names */
+.pop .pop-option.vpop-head { height: 28px; align-items: flex-end; padding-bottom: 6px; opacity: 1; color: var(--text-3); font: 600 11px/16px "Segoe UI", system-ui, sans-serif; letter-spacing: .05em; text-transform: uppercase; cursor: default; }
+.pop .pop-option.vpop-head:first-child { height: 24px; }
 
 /* ------------------------------------------------------------ render progress (export bar, Turntable) */
 .vprogress .fill { transition: width .25s linear; }
