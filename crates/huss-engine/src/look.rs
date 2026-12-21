@@ -66,6 +66,8 @@ pub struct Look {
     pub rim_a: (Vec3, Vec3, f32), // colour, view-space direction, power
     pub rim_b: (Vec3, Vec3, f32),
     pub roughness: f32,
+    pub game_shine: f32,
+    pub game_edge: f32,
     // lights (three.js physical units: intensity PI lights a white surface to 1.0)
     pub key_color: Vec3,
     pub key_intensity: f32,
@@ -174,6 +176,8 @@ impl Look {
             rim_a: rim(&h.color_a, h.strength_a, h.angle_a),
             rim_b: rim(&h.color_b, h.strength_b, h.angle_b),
             roughness: 1.0 - 0.65 * h.shine,
+            game_shine: h.game_shine,
+            game_edge: h.game_edge,
             key_color: v3(hex_linear(&l.key_color)),
             key_intensity: l.key * PI,
             key_shadow: l.shadows,

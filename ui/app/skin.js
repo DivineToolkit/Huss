@@ -1,8 +1,8 @@
-// Opening skins and loading models (app.js openSkin / loadModel): the backend reads the files (League or Deadlock),
+// Opening skins and loading models (app.js openSkin / loadModel): the backend reads the files (League, Deadlock or ZZZ),
 // the engine gets the packed model and clips, the skin's own settings come back, and the character opens on its
 // calmest idle, framed as a thumbnail, with auto exposure.
 import { ctx, $, skinTitle, prettyName } from './core.js';
-import { settings, useSkinSettings, saveSettings, getKey, setKey } from './settings.js';
+import { settings, useSkinSettings, saveSettings, getKey, setKey, applyLook } from './settings.js';
 import * as ui from './ui.js';
 import { icon } from './icons.js';
 import { buildPoseTiles, selectAnimation, generatePoseThumbs, filterPoseTiles } from './poses.js';
@@ -20,6 +20,8 @@ export async function pickSkin(kind) {
 ctx.pickSkin = pickSkin;
 
 let deadlockStep = '';
+// a ZZZ mod that only changes some parts loads the original character too, fetched once
+ctx.listen('zzz://step', ({ payload }) => { if (payload) ctx.busy(String(payload)); });
 ctx.listen('deadlock://step', ({ payload }) => { deadlockStep = String(payload || ''); if (opening) ctx.busy('Opening skin · ' + deadlockStep); });
 let opening = false;
 
@@ -34,6 +36,18 @@ function openError(path, err) {
   return text;
 }
 
+
+/** A ZZZ skin opens the first time in the game's own look (its shading, outlines and rims come from the game's
+ *  materials): no cinematic light, rims, blur or film finish on top. The user can change it after. */
+async function gameLookOnce(root) {
+  const done = (await getKey('zzzGameLook')) || [];
+  const key = root.toLowerCase();
+  if (done.includes(key)) return;
+  applyLook(settings, 'In game');
+  settings.dof.enabled = false;
+  saveSettings();
+  setKey('zzzGameLook', [...done, key].slice(-500));
+}
 export async function openSkin(path) {
   if (!ctx.engine) return;
   if (opening || S.exporting) { ctx.toast(S.exporting ? 'Wait for the export to finish, then open the skin.' : 'Wait for the other skin to open first.'); return; }
@@ -56,6 +70,7 @@ export async function openSkin(path) {
     Object.assign(S, { game: opened.game, root: opened.root, name: opened.name, models: opened.models });
     await rememberRecent(opened.root, opened.game, opened.models.find((m) => m.champion)?.champion);
     const restored = otherSkin && await useSkinSettings(settings, opened.root);
+    if (otherSkin && opened.game === 'zzz') await gameLookOnce(opened.root);
     buildModelRow();
     await loadModel(opened.models[0].id, { restored, otherSkin });
   } catch (err) {
@@ -103,7 +118,8 @@ export async function loadModel(id, { restored = false, otherSkin = false } = {}
   ctx.busy('Loading ' + label);
   try {
     const bytes = await ctx.invoke('load_model', { id: Number(id) });
-    const clipBytes = await (S.game === 'deadlock' ? ctx.invoke('deadlock_load_animations', { id: Number(id) }) : ctx.invoke('load_animations', { modelId: Number(id) })).catch((e) => { ctx.toast('The animations could not be read: ' + e, 'error'); return null; });
+    // a ZZZ mod has no skeleton of its own: Huss fits one and makes a few standing loops for it
+    const clipBytes = await (S.game === 'zzz' ? ctx.invoke('zzz_load_animations') : S.game === 'deadlock' ? ctx.invoke('deadlock_load_animations', { id: Number(id) }) : ctx.invoke('load_animations', { modelId: Number(id) })).catch((e) => { ctx.toast('The animations could not be read: ' + e, 'error'); return null; });
     if (stale()) return false;
     S.thumbToken++;
     if (S.poseMode) ctx.setPoseMode(false);
@@ -247,11 +263,11 @@ export async function loadRecent() {
   return last;
 }
 
-const GAME = { league: 'League', deadlock: 'Deadlock' };
+const GAME = { league: 'League', deadlock: 'Deadlock', zzz: 'ZZZ' };
 /** A recent skin's picture: the champion's or hero's own from the installed game when Huss knows who it is for,
  *  else a file or folder icon. `img` comes back as soon as it is known. */
 function recentFace(r, size) {
-  const ext = (r.split(/[\\/]/).filter(Boolean).at(-1).match(/\.(modpkg|fantome|zip|vpk|client|wad)$/i)?.[1] || 'folder').toLowerCase();
+  const ext = (r.split(/[\\/]/).filter(Boolean).at(-1).match(/\.(modpkg|fantome|zip|vpk|client|wad|ini)$/i)?.[1] || 'folder').toLowerCase();
   const fallback = icon(ext === 'folder' ? 'folder' : 'file', size);
   const who = recentWho[r.toLowerCase()];
   if (who) portrait(who.game, who.champ).then((src) => {
@@ -271,11 +287,11 @@ function buildEmpty() {
   if (!file || !folder) return;
   file.textContent = 'Open skin file…'; file.title = 'Open a skin file (Ctrl O)';
   folder.textContent = 'Open folder…'; folder.title = 'Open an unpacked skin folder';
-  const types = ui.el('div', { class: 'ez-types', 'aria-label': 'Files Huss opens' }, ['.fantome', '.modpkg', '.wad.client', '.vpk', '.zip', 'folder'].map((t) => ui.el('span', { text: t })));
+  const types = ui.el('div', { class: 'ez-types', 'aria-label': 'Files Huss opens' }, ['.fantome', '.modpkg', '.wad.client', '.vpk', '.zip', '.ini', 'folder'].map((t) => ui.el('span', { text: t })));
   const zone = ui.el('div', { class: 'drop-zone' }, [
     ui.el('div', { class: 'ez-icon' }, [icon('folder-open', 22)]),
     ui.el('h1', { text: 'Open a skin' }),
-    ui.el('p', { text: 'Drop a League or Deadlock skin anywhere on the window, or choose one.' }),
+    ui.el('p', { text: 'Drop a League, Deadlock or ZZZ skin anywhere on the window, or choose one.' }),
     types,
     ui.el('div', { class: 'row' }, [file, folder]),
   ]);
@@ -349,10 +365,10 @@ $('skin-menu-wrap').addEventListener('keydown', (e) => {
 ctx.refreshSkinCard = () => {
   const game = S.loaded || S.root ? (GAME[S.game] || '') : '';
   const file = S.root ? S.root.split(/[\\/]/).filter(Boolean).pop() : '';
-  $('skin-sub').textContent = loadingName ? 'Opening ' + loadingName : S.root ? [game, file].filter(Boolean).join(' · ') : 'League or Deadlock';
+  $('skin-sub').textContent = loadingName ? 'Opening ' + loadingName : S.root ? [game, file].filter(Boolean).join(' · ') : 'League, Deadlock or ZZZ';
   $('skin-sub').title = S.root && !loadingName ? S.root : '';
   const sub = $('drop-sub');
-  if (sub) sub.textContent = S.root ? 'Opens in place of ' + skinTitle(S.root) : 'A League or Deadlock skin, file or folder';
+  if (sub) sub.textContent = S.root ? 'Opens in place of ' + skinTitle(S.root) : 'A League, Deadlock or ZZZ skin, file or folder';
 };
 ctx.refreshSkinCard();
 // a press anywhere else closes it (before the press does its own thing, like a dropdown)

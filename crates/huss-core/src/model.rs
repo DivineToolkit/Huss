@@ -15,6 +15,29 @@ pub enum Alpha {
     Blend = 2,
 }
 
+/// Where a part sits among an anime face's layers (ZZZ), as the game draws them; Normal for the rest.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[repr(u8)]
+pub enum Role {
+    #[default]
+    Normal = 0,
+    /// The eye whites: the irises show only where these do (so a blink hides them).
+    EyeWhite = 1,
+    /// Irises, drawn only over visible eye white.
+    Eye = 2,
+    /// Multiplied over what is under it (the eyelid's shadow on the eye).
+    Multiply = 3,
+    /// Added over the iris (eye highlights): colour + under * under.
+    Highlight = 4,
+    /// Brows and lashes again over the fringe, partly see-through (the game's see-through hair).
+    SeeThrough = 5,
+    /// The shadow the upper lid throws on the eye: multiplied in a cool shade, through its alpha.
+    EyeShadow = 6,
+    /// The game eye material's layers over the iris and eye white (lid shadows, highlights): their colour comes
+    /// in the vertex colours (from the game's eye colour table), blended over by its alpha, unlit, no depth write.
+    EyeLayer = 7,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct Part {
     pub name: String,
@@ -36,6 +59,54 @@ pub struct Part {
     pub orm_tex: Option<u32>,
     /// Multiply the colour by the vertex colours.
     pub vertex_color: bool,
+    /// Drawn as if this many units nearer the camera (an anime face's eyes and brows show through the fringe).
+    pub front: f32,
+    /// Lit flat (toon models: an anime face keeps its painted shading whatever the light does).
+    pub flat: bool,
+    pub role: Role,
+    /// ZZZ: the game's own material for this part (its character shader's textures and values), when known.
+    pub game_material: Option<Box<GameMaterial>>,
+}
+
+/// Which of ZZZ's character shaders draws a part.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[repr(u8)]
+pub enum GameShader {
+    /// NapAvatarStandard: body, clothes, hair.
+    #[default]
+    Standard = 1,
+    /// NapAvatarStandardFace: the face, shaded by its face shadow map.
+    Face = 2,
+}
+
+/// The values ZZZ's character shaders read (miHoYo/Character/NapAvatarStandard and ...Face), as the game's
+/// material holds them. Each material has up to five sub-materials; a pixel's sub-material comes from its light
+/// map's red channel (body) or its vertex colour's blue bits (face).
+#[derive(Debug, Clone, Default)]
+pub struct GameMaterial {
+    pub shader: GameShader,
+    /// Body: the light map (_OtherDataTex, mods' LightMap): R sub-material, G metalness, B specular mask.
+    /// Face: the face shadow map (_LightTex): R threshold, A where it applies.
+    pub light_tex: Option<u32>,
+    /// Body: the material map (_OtherDataTex2, mods' MaterialMap): G smoothness, B emission/matcap mask.
+    pub material_tex: Option<u32>,
+    /// `GAME_PARAMS` vec4s, laid out as `GameMaterial::param` documents.
+    pub params: Vec<[f32; 4]>,
+}
+
+/// Number of vec4s in `GameMaterial::params`.
+pub const GAME_PARAMS: usize = 34;
+
+impl GameMaterial {
+    /// Index of a value in `params`:
+    /// 0 `_Color`; 1 `_SpecIntensity, _Metallic, _Glossiness, _BumpScale`; 2 `_SkinMatId, _HairMatId,
+    /// _NoseLineHoriDisp, _NoseLineLkDnDisp`; 3 reserved; then per sub-material s (0..5) at 4 + 6 s:
+    /// `_ShallowColor{s} + _AlbedoSmoothness{s}`, `_ShadowColor{s} + _ToonSpecular{s}`,
+    /// `_SpecularColor{s} + _SpecularRange{s}`, `_RimGlowLightColor{s} + _HighlightShape{s}`, `_OutlineColor{s}`,
+    /// `_ShapeSoftness{s}, _ModelSize{s}, 0, 0`.
+    pub const fn slot(s: usize, k: usize) -> usize {
+        4 + 6 * s + k
+    }
 }
 
 /// One joint, with its local bind transform.
@@ -86,6 +157,18 @@ pub struct Constraint {
     pub targets: Vec<ConstraintTarget>,
 }
 
+/// A blend shape: offsets added to some vertices, scaled by a weight (0..1) a clip sets.
+#[derive(Debug, Clone, Default)]
+pub struct Morph {
+    pub name: String,
+    /// What clips' morph tracks bind to (ZZZ: crc32 of the name, as Unity hashes it).
+    pub hash: u32,
+    /// Model vertex indices, ascending.
+    pub vertices: Vec<u32>,
+    /// Offset per listed vertex at full weight, in model space.
+    pub deltas: Vec<[f32; 3]>,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct Model {
     pub name: String,
@@ -102,8 +185,12 @@ pub struct Model {
     pub bones: Vec<Bone>,
     pub images: Vec<Image>,
     pub constraints: Vec<Constraint>,
+    /// Blend shapes (ZZZ face expressions), driven by clips' morph tracks.
+    pub morphs: Vec<Morph>,
     /// Lit for real (PBR, Deadlock) instead of League's painted-lighting blend.
     pub lit: bool,
+    /// Cel shaded like an anime game (ZZZ): a sharp light/shadow edge with tinted shadows, and outlines.
+    pub toon: bool,
     /// Game id of the adapter that made it ("league", "deadlock").
     pub game: String,
 }

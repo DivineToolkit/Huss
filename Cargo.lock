@@ -1950,6 +1950,7 @@ dependencies = [
  "huss-deadlock",
  "huss-league",
  "huss-thumb",
+ "huss-zzz",
  "regex",
  "rusty-leveldb",
  "serde",
@@ -2011,6 +2012,7 @@ dependencies = [
  "huss-core",
  "huss-deadlock",
  "huss-league",
+ "huss-zzz",
  "js-sys",
  "png",
  "regex-lite",
@@ -2045,6 +2047,19 @@ dependencies = [
  "sha1",
  "tiny-skia",
  "ttf-parser",
+]
+
+[[package]]
+name = "huss-zzz"
+version = "2.0.4"
+dependencies = [
+ "flate2",
+ "huss-core",
+ "png",
+ "serde",
+ "serde_json",
+ "texture2ddecoder",
+ "ureq",
 ]
 
 [[package]]

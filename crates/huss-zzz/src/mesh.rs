@@ -1,0 +1,877 @@
+//! Turns a ZZMI mod (its ini, vertex buffers, index buffers and textures) or a 3DMigoto frame dump (the txt
+//! files the asset repos share) into a `huss_core::Model`.
+//!
+//! Space: the buffers are the game's left-handed space, Z-up, the character facing -Y, in metres. Huss wants
+//! right-handed +Y up facing +Z, so (x, y, z) -> (-x, z, -y) with the triangle winding reversed (as League's
+//! mirror), scaled like Deadlock (75 units per metre).
+//!
+//! There is no skeleton: a mod only carries per-vertex bone indices into the game's own skeleton, which is not
+//! in it. The model stays in the pose it was exported in (the game's bind pose, arms out).
+
+use crate::dds;
+use crate::library;
+use crate::ini::{self, Ini, Line};
+use crate::source::{self, Source};
+use huss_core::model::{Alpha, GameMaterial, GameShader, Image, Model, Part};
+use std::collections::HashMap;
+
+/// Units per metre, as Deadlock's (huss-deadlock DEADLOCK_SCALE): the camera, ground and lights already suit it.
+pub const ZZZ_SCALE: f32 = 75.0;
+
+fn to_huss(p: [f32; 3], scale: f32) -> [f32; 3] {
+    [-p[0] * scale, p[2] * scale, -p[1] * scale]
+}
+
+fn f16(h: u16) -> f32 {
+    let s = if h & 0x8000 != 0 { -1.0 } else { 1.0 };
+    let e = ((h >> 10) & 0x1f) as i32;
+    let m = (h & 0x3ff) as f32;
+    s * match e {
+        0 => m * 2f32.powi(-24),
+        31 => if m == 0.0 { f32::INFINITY } else { f32::NAN },
+        _ => (1.0 + m / 1024.0) * 2f32.powi(e - 15),
+    }
+}
+
+fn f32_at(b: &[u8], o: usize) -> f32 {
+    f32::from_le_bytes(b[o..o + 4].try_into().unwrap())
+}
+
+/// A vertex colour that changes nothing: normal outline width.
+pub const NEUTRAL_COLOR: [u8; 4] = [128, 128, 0, 0];
+
+/// One vertex's skinning as the game has it: four slots into its component's bone palette.
+pub type Blend = ([u32; 4], [f32; 4]);
+
+/// Collects vertices, parts and (shared) images into one model.
+pub(crate) struct Builder {
+    pub(crate) model: Model,
+    /// Per vertex: its skinning (None: the buffer had none) and which vertex buffer it came from.
+    pub(crate) blend: Vec<Option<Blend>>,
+    pub(crate) group: Vec<u32>,
+    groups: u32,
+    /// What to tell the page while slow work runs.
+    pub(crate) step: Option<Box<dyn Fn(&str) + Send>>,
+    /// Lower-case texture path -> image index (None: it would not read).
+    images: HashMap<String, Option<u32>>,
+    pub(crate) warnings: Vec<String>,
+    /// The agent the mod is for (its game rig, when extracted, gives the real skeleton, face and animations).
+    pub(crate) agent: Option<String>,
+    /// The face's colour map (mods never draw the face, but carry its texture).
+    pub(crate) face_tex: Option<u32>,
+}
+
+impl Builder {
+    pub(crate) fn new(name: &str) -> Self {
+        // cel shaded with outlines, as the game draws its characters
+        let model = Model { name: name.to_string(), game: "zzz".into(), lit: false, toon: true, ..Default::default() };
+        Builder { model, blend: Vec::new(), group: Vec::new(), groups: 0, step: None, images: HashMap::new(), warnings: Vec::new(), agent: None, face_tex: None }
+    }
+
+    pub(crate) fn say(&self, s: &str) {
+        if let Some(f) = &self.step {
+            f(s);
+        }
+    }
+
+    /// Adds one vertex buffer's vertices (game space); returns the first one's index.
+    fn vertices(&mut self, pos: &[[f32; 3]], nrm: &[[f32; 3]], uv: &[[f32; 2]], blend: Option<&[Blend]>) -> u32 {
+        let at = self.model.positions.len() as u32;
+        self.model.positions.extend(pos.iter().map(|&p| to_huss(p, ZZZ_SCALE)));
+        self.model.normals.extend(nrm.iter().map(|&n| to_huss(n, 1.0)));
+        self.model.uvs.extend_from_slice(uv);
+        // vertex colour: the game's outline width in red (128 = as drawn); set from the buffer when it has one
+        self.model.colors.extend(std::iter::repeat_n(NEUTRAL_COLOR, pos.len()));
+        match blend.filter(|b| b.len() == pos.len()) {
+            Some(b) => self.blend.extend(b.iter().map(|&x| Some(x))),
+            None => self.blend.extend(std::iter::repeat_n(None, pos.len())),
+        }
+        self.group.extend(std::iter::repeat_n(self.groups, pos.len()));
+        self.groups += 1;
+        at
+    }
+
+    /// A texture from `src` (`tag` tells sources apart in the cache of read images).
+    pub(crate) fn image(&mut self, src: &Source, tag: &str, rel: &str) -> Option<u32> {
+        self.image_with(src, tag, rel, false)
+    }
+
+    /// With `alpha`, the texture keeps its alpha (the face atlas: its eye layers are shaped by it).
+    pub(crate) fn image_with(&mut self, src: &Source, tag: &str, rel: &str, alpha: bool) -> Option<u32> {
+        let key = format!("{tag}|{alpha}|{}", rel.to_lowercase());
+        if let Some(&i) = self.images.get(&key) {
+            return i;
+        }
+        let read = src.read(rel).map_err(|e| e.to_string()).and_then(|b| dds::decode(&b, alpha));
+        let idx = match read {
+            Ok(img) => Some(self.push_image(img)),
+            Err(e) => {
+                self.warnings.push(format!("{rel}: {e}"));
+                None
+            }
+        };
+        self.images.insert(key, idx);
+        idx
+    }
+
+    /// A data map (light, material or normal map): kept as it is, not as colour.
+    pub(crate) fn map(&mut self, src: &Source, tag: &str, rel: &str) -> Option<u32> {
+        let key = format!("{tag}|map|{}", rel.to_lowercase());
+        if let Some(&i) = self.images.get(&key) {
+            return i;
+        }
+        let read = src.read(rel).map_err(|e| e.to_string()).and_then(|b| dds::decode(&b, true));
+        let idx = match read {
+            Ok(mut img) => {
+                img.linear = true;
+                // a two-channel normal map (BC5) has no blue: the game's blue is a shading bias, none here
+                if rel.to_lowercase().contains("normalmap") && img.rgba.chunks_exact(4).all(|p| p[2] == 0) {
+                    for p in img.rgba.chunks_exact_mut(4) {
+                        p[2] = 128;
+                    }
+                }
+                Some(self.push_image(img))
+            }
+            Err(e) => {
+                self.warnings.push(format!("{rel}: {e}"));
+                None
+            }
+        };
+        self.images.insert(key, idx);
+        idx
+    }
+
+    /// The same pixels twice (Belle's hair, legs and jacket share one sheet) are kept once.
+    pub(crate) fn push_image(&mut self, img: Image) -> u32 {
+        if let Some(i) = self.model.images.iter().position(|o| o.width == img.width && o.height == img.height && o.linear == img.linear && o.rgba == img.rgba) {
+            return i as u32;
+        }
+        self.model.images.push(img);
+        (self.model.images.len() - 1) as u32
+    }
+
+    /// One drawn part: `idx` are indices into the vertices that start at `first` (`count` of them).
+    fn part(&mut self, name: String, idx: &[u32], first: u32, count: u32, texture: Option<u32>, maps: Maps) -> bool {
+        if let Some(bad) = idx.iter().find(|&&i| i >= count) {
+            self.warnings.push(format!("{name}: index {bad} is past its {count} vertices; left out"));
+            return false;
+        }
+        if idx.len() < 3 {
+            return false;
+        }
+        let start = self.model.indices.len() as u32;
+        // mirrored, so each triangle turns the other way round
+        for t in idx.chunks_exact(3) {
+            self.model.indices.extend([t[0] + first, t[2] + first, t[1] + first]);
+        }
+        self.model.parts.push(Part {
+            name,
+            start_index: start,
+            index_count: idx.len() as u32 - idx.len() as u32 % 3,
+            start_vertex: first,
+            vertex_count: count,
+            texture,
+            visible: true,
+            alpha: Alpha::Opaque,
+            cutoff: 0.5,
+            normal_tex: maps.normal,
+            // the game's material is found when the rig is (finish): the maps wait here
+            game_material: Some(Box::new(GameMaterial { shader: GameShader::Standard, light_tex: maps.light, material_tex: maps.material, params: Vec::new() })),
+            ..Default::default()
+        });
+        true
+    }
+
+    fn finish(mut self) -> Result<Loaded, String> {
+        if self.model.parts.is_empty() {
+            return Err("Nothing in this mod draws a model (it may only change textures).".into());
+        }
+        // the game's own skeleton, face and animations when the agent's rig was extracted; else a skeleton
+        // fitted to the shape, with Huss's own standing loops
+        // not extracted yet: pulled out of the user's own game install, once, when Huss knows where it is
+        let mut rig = self.agent.as_deref().and_then(crate::gamerig::find);
+        if rig.is_none()
+            && std::env::var_os("HUSS_NO_GAME_RIG").is_none()
+            && let Some(agent) = self.agent.clone()
+            && crate::extract::can_extract(&agent)
+        {
+            let say = |s: &str| self.say(s);
+            match crate::extract::extract(&agent, &say) {
+                Ok(d) => rig = Some(d),
+                Err(e) => self.warnings.push(e),
+            }
+        }
+        // a rig read before Huss read materials: its materials now, once
+        if let (Some(d), Some(agent)) = (rig.as_ref(), self.agent.clone())
+            && !d.join(crate::material::FILE).exists()
+            && !d.join("materials-error.txt").exists()
+            && std::env::var_os("HUSS_NO_GAME_RIG").is_none()
+            && crate::extract::can_extract(&agent)
+        {
+            let say = |s: &str| self.say(s);
+            if let Err(e) = crate::extract::extract_materials(&agent, d, &say) {
+                let _ = std::fs::write(d.join("materials-error.txt"), &e);
+                self.warnings.push(e);
+            }
+        }
+        let clips = match rig.map(|d| crate::gamerig::apply(&mut self, &d)) {
+            Some(Ok(clips)) => clips,
+            other => {
+                if let Some(Err(e)) = other {
+                    self.warnings.push(e);
+                }
+                crate::autorig::rig(&mut self);
+                crate::clips::clips(&self.model)
+            }
+        };
+        self.game_materials();
+        // every part keeps its normals as the game has them; a part turned inside out is fixed like League's
+        self.warnings.extend(self.model.repair_normals());
+        let names: Vec<String> = self.model.parts.iter().map(|p| p.name.clone()).collect();
+        for (p, n) in self.model.parts.iter_mut().zip(nice_names(&names)) {
+            p.name = n;
+        }
+        Ok(Loaded { model: self.model, warnings: self.warnings, clips })
+    }
+}
+
+impl Builder {
+    /// Each part's game material (its shading colours and values) from the agent's extracted materials; a part
+    /// without one keeps Huss's own toon look.
+    fn game_materials(&mut self) {
+        let set = self.agent.as_deref().and_then(crate::gamerig::find).and_then(|d| crate::material::Set::load(&d));
+        for p in self.model.parts.iter_mut() {
+            let Some(gm) = p.game_material.as_deref_mut() else { continue };
+            if !gm.params.is_empty() {
+                continue;
+            }
+            let light = gm.light_tex.and_then(|t| self.model.images.get(t as usize));
+            match set.as_ref().and_then(|s| s.for_part(&p.name, light)) {
+                Some(m) => gm.params = m.params(),
+                None => {
+                    p.game_material = None;
+                    p.normal_tex = None;
+                }
+            }
+        }
+    }
+}
+
+/// A part's data maps (images in the model).
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct Maps {
+    pub light: Option<u32>,
+    pub material: Option<u32>,
+    pub normal: Option<u32>,
+}
+
+/// A loaded model, the notes from reading it, and its animations.
+pub struct Loaded {
+    pub model: Model,
+    pub warnings: Vec<String>,
+    pub clips: Vec<huss_core::anim::Clip>,
+}
+
+/// Names for the Parts list: the agent's name they all start with goes ("BelleBodyA" -> "Body A"), words are
+/// split, and a lone "A" goes when there is no B of it ("BelleHairA" -> "Hair").
+fn nice_names(names: &[String]) -> Vec<String> {
+    let mut cut = 0;
+    if names.len() > 1 {
+        let first = names[0].as_bytes();
+        let mut common = first.len();
+        for n in &names[1..] {
+            common = common.min(first.iter().zip(n.as_bytes()).take_while(|(a, b)| a == b).count());
+        }
+        // back to where a capital starts the rest of every name, leaving something of each
+        cut = (0..=common).rev().find(|&i| names.iter().all(|n| n.len() > i && n.is_char_boundary(i) && n[i..].starts_with(|c: char| c.is_ascii_uppercase()))).unwrap_or(0);
+    }
+    let split = |s: &str| {
+        let mut out = String::new();
+        let mut prev: Option<char> = None;
+        for c in s.chars() {
+            if c == '_' || c == '-' {
+                out.push(' ');
+            } else {
+                if c.is_ascii_uppercase() && prev.is_some_and(|p| p.is_ascii_lowercase() || p.is_ascii_digit()) {
+                    out.push(' ');
+                }
+                out.push(c);
+            }
+            prev = Some(c);
+        }
+        out.split_whitespace().collect::<Vec<_>>().join(" ")
+    };
+    let words: Vec<String> = names.iter().map(|n| split(&n[cut..])).collect();
+    // "Hair A" with no other "Hair X" -> "Hair"; "Body A" and "Body B" stay
+    let stem = |w: &str| w.rsplit_once(' ').filter(|(_, l)| l.len() == 1 && l.chars().all(|c| c.is_ascii_uppercase())).map(|(s, _)| s.to_string());
+    words
+        .iter()
+        .map(|w| match stem(w) {
+            Some(s) if w.ends_with(" A") && words.iter().filter(|o| stem(o).as_deref() == Some(s.as_str())).count() == 1 => s,
+            _ => w.clone(),
+        })
+        .collect()
+}
+
+/* ------------------------------------------------------------------ ZZMI mods */
+
+/// A component's vertex buffers, read once.
+struct Component {
+    /// Lower-case name ("bellebody").
+    name: String,
+    first: u32,
+    count: u32,
+}
+
+/// One `drawindexed` the mod makes, with what was bound when it ran.
+#[derive(Debug, Clone)]
+struct Draw {
+    /// Lower-case resource section name of the index buffer.
+    ib: String,
+    /// None: `auto` (the whole buffer).
+    count: Option<u32>,
+    start: u32,
+    base: i64,
+    diffuse: Option<String>,
+    /// The light, material and normal map resources bound with it.
+    maps: [Option<String>; 3],
+    /// The comment above it (XXMI Tools writes the Blender object's name there).
+    label: Option<String>,
+}
+
+#[derive(Default, Clone)]
+struct State {
+    ib: Option<String>,
+    diffuse: Option<String>,
+    maps: [Option<String>; 3],
+    label: Option<String>,
+}
+
+/// The names ZZMI binds the data maps by, in Maps order.
+const MAP_SLOTS: [&str; 3] = ["lightmap", "materialmap", "normalmap"];
+
+/// The resource a value names: `ref ResourceX`, `copy ResourceX` or `ResourceX` -> "resourcex".
+fn resource_name(v: &str) -> String {
+    let v = v.trim();
+    let v = v.strip_prefix("ref ").or_else(|| v.strip_prefix("copy ")).unwrap_or(v);
+    v.trim().to_lowercase()
+}
+
+fn run(ini: &Ini, lines: &[Line], vars: &mut HashMap<String, f64>, st: &mut State, draws: &mut Vec<Draw>, depth: u32) {
+    // (branch on, a branch already taken, enclosing branch on)
+    let mut stack: Vec<(bool, bool, bool)> = Vec::new();
+    let on = |s: &Vec<(bool, bool, bool)>| s.last().is_none_or(|f| f.0);
+    for l in lines {
+        match l {
+            Line::If(c) => {
+                let parent = on(&stack);
+                let v = ini::eval(c, vars).unwrap_or(true);
+                stack.push((parent && v, v, parent));
+            }
+            Line::ElseIf(c) => {
+                if let Some(f) = stack.last_mut() {
+                    let v = !f.1 && ini::eval(c, vars).unwrap_or(true);
+                    f.0 = f.2 && v;
+                    f.1 |= v;
+                }
+            }
+            Line::Else => {
+                if let Some(f) = stack.last_mut() {
+                    f.0 = f.2 && !f.1;
+                    f.1 = true;
+                }
+            }
+            Line::EndIf => {
+                stack.pop();
+            }
+            _ if !on(&stack) => {}
+            Line::Comment(c) => {
+                // "Jacket (1234)" -> "Jacket"
+                let t = c.rsplit_once(" (").filter(|(_, n)| n.trim_end_matches(')').chars().all(|c| c.is_ascii_digit())).map_or(c.as_str(), |(a, _)| a);
+                if !t.is_empty() && !t.contains('=') {
+                    st.label = Some(t.trim().to_string());
+                }
+            }
+            Line::Set(k, v) => {
+                let key = k.to_lowercase();
+                if key == "ib" {
+                    st.ib = (!v.eq_ignore_ascii_case("null")).then(|| resource_name(v));
+                } else if key == "drawindexed" {
+                    if let Some(ib) = &st.ib {
+                        let nums: Vec<i64> = v.split(',').filter_map(|n| n.trim().parse().ok()).collect();
+                        let auto = v.trim().eq_ignore_ascii_case("auto");
+                        if auto || nums.len() >= 2 {
+                            draws.push(Draw {
+                                ib: ib.clone(),
+                                count: if auto { None } else { Some(nums[0].max(0) as u32) },
+                                start: if auto { 0 } else { nums[1].max(0) as u32 },
+                                base: if auto { 0 } else { nums.get(2).copied().unwrap_or(0) },
+                                diffuse: st.diffuse.clone(),
+                                maps: st.maps.clone(),
+                                label: st.label.take(),
+                            });
+                        }
+                    }
+                } else if key == "run" {
+                    if depth < 16
+                        && let Some(s) = ini.section(v.trim())
+                    {
+                        run(ini, &s.lines, vars, st, draws, depth + 1);
+                    }
+                } else if key.ends_with("\\diffuse") || (key.starts_with("ps-t") && v.to_lowercase().contains("diffuse")) {
+                    st.diffuse = Some(resource_name(v));
+                } else if let Some(k) = MAP_SLOTS.iter().position(|m| key.ends_with(&format!("\\{m}")) || (key.starts_with("ps-t") && v.to_lowercase().contains(m))) {
+                    st.maps[k] = Some(resource_name(v));
+                } else if let Some(var) = key.strip_prefix('$').filter(|n| !n.contains('\\'))
+                    && let Ok(n) = v.parse::<f64>()
+                {
+                    vars.insert(var.to_string(), n);
+                }
+            }
+        }
+    }
+}
+
+/// What one TextureOverride group (sections sharing a hash and first index) did.
+struct GroupInfo {
+    hash: Option<String>,
+    first_index: Option<u32>,
+    /// It drew something of the mod's own.
+    drew: bool,
+    /// `handling = skip`: the game's own part is not drawn.
+    skip: bool,
+    /// The colour map it binds (file, relative to the mod).
+    diffuse: Option<String>,
+    /// The light, material and normal maps it binds (files).
+    maps: [Option<String>; 3],
+}
+
+/// Reads a mod: `ini_rel` is its ini inside the source. The parts of the original character it leaves alone
+/// come from the asset repo (fetched once), with the mod's textures on them.
+pub fn load_mod(src: &Source, ini_rel: &str, name: &str, step: Option<Box<dyn Fn(&str) + Send>>) -> Result<Loaded, String> {
+    let text = src.read(ini_rel).map_err(|e| e.to_string())?;
+    let ini = Ini::parse(&String::from_utf8_lossy(&text));
+    let dir = source::parent(ini_rel).to_string();
+    let file_of = |section: &str| -> Option<String> {
+        let f = ini.get(section, "filename")?;
+        source::normalize(&source::join(&dir, f.trim_matches('"')))
+    };
+    let mut b = Builder::new(name);
+    b.step = step;
+
+    // the vertex buffers: [Resource<Name>Position] (+ Texcoord, Blend)
+    let mut comps: Vec<Component> = Vec::new();
+    for s in &ini.sections {
+        let lower = s.name.to_lowercase();
+        let Some(cname) = lower.strip_prefix("resource").and_then(|n| n.strip_suffix("position")) else { continue };
+        let Some(file) = file_of(&s.name) else { continue };
+        if !file.to_lowercase().ends_with(".buf") {
+            continue;
+        }
+        let pos = match src.read(&file) {
+            Ok(p) => p,
+            Err(e) => {
+                b.warnings.push(format!("{file}: {e}"));
+                continue;
+            }
+        };
+        let stride = ini.get(&s.name, "stride").and_then(|v| v.parse::<usize>().ok()).filter(|&v| v >= 12).unwrap_or(40);
+        let n = pos.len() / stride;
+        let mut p = Vec::with_capacity(n);
+        let mut nr = Vec::with_capacity(n);
+        for i in 0..n {
+            let o = i * stride;
+            p.push([f32_at(&pos, o), f32_at(&pos, o + 4), f32_at(&pos, o + 8)]);
+            nr.push(if stride >= 24 { [f32_at(&pos, o + 12), f32_at(&pos, o + 16), f32_at(&pos, o + 20)] } else { [0.0, 1.0, 0.0] });
+        }
+        // the texture coordinates: COLOR (4 bytes), then TEXCOORD0 as two halves
+        let tsec = format!("resource{cname}texcoord");
+        let mut uv = vec![[0.0f32; 2]; n];
+        let mut col: Vec<[u8; 4]> = Vec::new();
+        match file_of(&tsec).map(|f| src.read(&f)) {
+            Some(Ok(t)) if n > 0 => {
+                let ts = ini.get(&tsec, "stride").and_then(|v| v.parse::<usize>().ok()).unwrap_or(t.len() / n);
+                if ts >= 8 && t.len() >= ts * n {
+                    for (i, u) in uv.iter_mut().enumerate() {
+                        let o = i * ts + 4;
+                        *u = [f16(u16::from_le_bytes([t[o], t[o + 1]])), f16(u16::from_le_bytes([t[o + 2], t[o + 3]]))];
+                    }
+                    col = (0..n).map(|i| [t[i * ts], t[i * ts + 1], t[i * ts + 2], t[i * ts + 3]]).collect();
+                } else {
+                    b.warnings.push(format!("{cname}: texture coordinates do not fit its vertices"));
+                }
+            }
+            Some(Err(e)) => b.warnings.push(format!("{cname}: {e}")),
+            _ => b.warnings.push(format!("{cname}: no texture coordinates")),
+        }
+        // the skinning: four weights (floats), then four bone slots (u32)
+        let bsec = format!("resource{cname}blend");
+        let blend: Option<Vec<Blend>> = file_of(&bsec).and_then(|f| src.read(&f).ok()).and_then(|bb| {
+            let bs = ini.get(&bsec, "stride").and_then(|v| v.parse::<usize>().ok()).unwrap_or(if n > 0 { bb.len() / n } else { 0 });
+            (bs >= 32 && bb.len() >= bs * n).then(|| {
+                (0..n)
+                    .map(|i| {
+                        let o = i * bs;
+                        let w = [f32_at(&bb, o), f32_at(&bb, o + 4), f32_at(&bb, o + 8), f32_at(&bb, o + 12)];
+                        let j = [0, 1, 2, 3].map(|k| u32::from_le_bytes(bb[o + 16 + k * 4..o + 20 + k * 4].try_into().unwrap()));
+                        (j, w)
+                    })
+                    .collect()
+            })
+        });
+        let first = b.vertices(&p, &nr, &uv, blend.as_deref());
+        for (i, c) in col.into_iter().enumerate() {
+            b.model.colors[first as usize + i] = c;
+        }
+        comps.push(Component { name: cname.to_string(), first, count: n as u32 });
+    }
+
+    // what it draws: every TextureOverride, those that share a hash and first index run together
+    let mut vars = ini.constants();
+    let mut draws = Vec::new();
+    let mut groups: Vec<(String, Vec<&ini::Section>)> = Vec::new();
+    for s in ini.sections.iter().filter(|s| s.name.to_lowercase().starts_with("textureoverride")) {
+        let key = match ini.get(&s.name, "hash") {
+            Some(h) => format!("{}|{}", h.to_lowercase(), ini.get(&s.name, "match_first_index").unwrap_or("")),
+            None => s.name.to_lowercase(),
+        };
+        match groups.iter_mut().find(|g| g.0 == key) {
+            Some(g) => g.1.push(s),
+            None => groups.push((key, vec![s])),
+        }
+    }
+    let resource_file = |res: &str| ini.sections.iter().find(|x| x.name.eq_ignore_ascii_case(res)).and_then(|x| file_of(&x.name));
+    let mut infos = Vec::new();
+    for (_, sections) in &groups {
+        let mut st = State::default();
+        let before = draws.len();
+        for s in sections {
+            run(&ini, &s.lines, &mut vars, &mut st, &mut draws, 0);
+        }
+        let first = sections[0];
+        infos.push(GroupInfo {
+            hash: ini.get(&first.name, "hash").map(|h| h.trim().to_lowercase()),
+            first_index: ini.get(&first.name, "match_first_index").and_then(|v| v.trim().parse().ok()),
+            drew: draws.len() > before,
+            skip: sections.iter().any(|s| s.lines.iter().any(|l| matches!(l, Line::Set(k, v) if k.eq_ignore_ascii_case("handling") && v.eq_ignore_ascii_case("skip")))),
+            diffuse: st.diffuse.as_deref().and_then(resource_file),
+            maps: st.maps.clone().map(|m| m.as_deref().and_then(resource_file)),
+        });
+    }
+
+    let mut ibs: HashMap<String, Vec<u32>> = HashMap::new();
+    let mut named: HashMap<String, u32> = HashMap::new();
+    for d in &draws {
+        let short = d.ib.strip_prefix("resource").unwrap_or(&d.ib);
+        let short = short.strip_suffix("ib").unwrap_or(short).to_string();
+        // the component: the longest one whose name this index buffer's starts with (BelleBodyA -> BelleBody)
+        let comp = comps.iter().filter(|c| short.starts_with(&c.name)).max_by_key(|c| c.name.len()).or(if comps.len() == 1 { comps.first() } else { None });
+        let Some(comp) = comp else {
+            b.warnings.push(format!("{short}: no vertex buffer goes with it; left out"));
+            continue;
+        };
+        if !ibs.contains_key(&d.ib) {
+            let Some(sec) = ini.sections.iter().find(|s| s.name.eq_ignore_ascii_case(&d.ib)) else { continue };
+            let Some(file) = file_of(&sec.name) else { continue };
+            let bytes = match src.read(&file) {
+                Ok(x) => x,
+                Err(e) => {
+                    b.warnings.push(format!("{file}: {e}"));
+                    continue;
+                }
+            };
+            let r16 = ini.get(&sec.name, "format").is_some_and(|f| f.to_uppercase().contains("R16"));
+            let idx: Vec<u32> = if r16 {
+                bytes.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]]) as u32).collect()
+            } else {
+                bytes.chunks_exact(4).map(|c| u32::from_le_bytes(c.try_into().unwrap())).collect()
+            };
+            ibs.insert(d.ib.clone(), idx);
+        }
+        let all = &ibs[&d.ib];
+        let start = (d.start as usize).min(all.len());
+        let end = d.count.map_or(all.len(), |c| (start + c as usize).min(all.len()));
+        let idx: Vec<u32> = all[start..end].iter().map(|&i| (i as i64 + d.base).max(0) as u32).collect();
+        // the colour map: the resource bound as Diffuse, else <Part>Diffuse
+        let tex_section = d.diffuse.clone().unwrap_or_else(|| format!("resource{short}diffuse"));
+        let texture = resource_file(&tex_section).and_then(|f| {
+            if src.find(&f).is_none() {
+                b.warnings.push(format!("{f} is missing"));
+                return None;
+            }
+            b.image(src, "mod", &f)
+        });
+        // the data maps: those bound, else <Part>LightMap and so on
+        let mut maps = Maps::default();
+        for (k, m) in MAP_SLOTS.iter().enumerate() {
+            let sec = d.maps[k].clone().unwrap_or_else(|| format!("resource{short}{m}"));
+            let got = resource_file(&sec).filter(|f| src.find(f).is_some()).and_then(|f| b.map(src, "mod", &f));
+            *[&mut maps.light, &mut maps.material, &mut maps.normal][k] = got;
+        }
+        // a name for the Parts list: the object's, else the index buffer's; repeats get a number
+        let base_name = d.label.clone().unwrap_or_else(|| ini.sections.iter().find(|s| s.name.eq_ignore_ascii_case(&d.ib)).map_or(short.clone(), |s| {
+            let n = &s.name["resource".len().min(s.name.len())..];
+            n.strip_suffix("IB").or_else(|| n.strip_suffix("ib")).unwrap_or(n).to_string()
+        }));
+        let k = named.entry(base_name.to_lowercase()).or_insert(0);
+        *k += 1;
+        let name = if *k > 1 { format!("{base_name} {k}") } else { base_name };
+        b.part(name, &idx, comp.first, comp.count, texture, maps);
+    }
+
+    // the original character under it: the parts it does not replace, with the textures it gives them
+    let hashes: Vec<String> = infos.iter().filter_map(|g| g.hash.clone()).collect();
+    match library::match_agent(&hashes) {
+        Some((agent_name, agent)) => {
+            b.agent = Some(agent_name.to_string());
+            // the face's colour map: the mod's own, else the original's when it was fetched
+            let face = |s: &Source| s.files().iter().find(|f| { let l = f.to_lowercase(); l.ends_with(".dds") && l.contains("face") && l.contains("diffuse") }).cloned();
+            b.face_tex = match face(src) {
+                Some(f) => b.image_with(src, "mod", &f, true),
+                None => library::is_cached(agent_name).then(|| Source::open(&library::agent_dir(agent_name)).ok()).flatten().and_then(|o| face(&o).and_then(|f| b.image_with(&o, "orig", &f, true))),
+            };
+            let mut replaced = std::collections::HashSet::new();
+            let mut tex: HashMap<library::PartKey, String> = HashMap::new();
+            let mut mod_maps: HashMap<library::PartKey, [Option<String>; 3]> = HashMap::new();
+            for g in &infos {
+                let Some(pk) = g.hash.as_deref().and_then(|h| agent.part_of(h, g.first_index)) else { continue };
+                if g.drew || g.skip {
+                    replaced.insert(pk.clone());
+                }
+                if g.maps.iter().any(|m| m.is_some()) {
+                    mod_maps.insert(pk.clone(), g.maps.clone());
+                }
+                if let Some(d) = &g.diffuse {
+                    tex.insert(pk, d.clone());
+                }
+            }
+            let drawable = |c: &&library::Component| c.position_vb.as_deref().is_some_and(|v| !v.is_empty());
+            let missing = agent.components.iter().filter(drawable).flat_map(|c| c.object_classifications.iter().map(|l| library::PartKey { component: c.component_name.clone(), letter: l.clone() })).any(|k| !replaced.contains(&k));
+            if missing {
+                let got = {
+                    let say = |s: &str| b.say(s);
+                    library::ensure_agent(agent_name, &say)
+                };
+                match got.and_then(|d| Source::open(&d).map_err(|e| e.to_string())) {
+                    Ok(base) => {
+                        let key = |stem: &str| {
+                            let l = stem.to_lowercase();
+                            agent.components.iter().find_map(|c| {
+                                c.object_classifications.iter().find(|x| l.ends_with(&format!("{}{}", c.component_name, x).to_lowercase())).map(|x| library::PartKey { component: c.component_name.clone(), letter: x.clone() })
+                            })
+                        };
+                        let maps_of = |stem: &str| key(stem).and_then(|k| mod_maps.get(&k).cloned()).unwrap_or_default();
+                        add_dump(&mut b, &base, "", &|stem| key(stem).is_none_or(|k| !replaced.contains(&k)), &|stem| key(stem).and_then(|k| tex.get(&k).cloned()), &maps_of, src);
+                    }
+                    Err(e) if b.model.parts.is_empty() => return Err(e),
+                    Err(e) => b.warnings.push(e),
+                }
+            }
+        }
+        None if comps.is_empty() => {
+            return Err("This mod only changes textures, and Huss does not know which character it is for, so there is no model to show.".into());
+        }
+        None => {}
+    }
+    b.finish()
+}
+
+/* ------------------------------------------------------------------ frame dumps */
+
+/// One `<Name>-vb0=<hash>.txt` dump's vertices (and skinning, when the dump has it).
+fn read_vb_txt(text: &str) -> (Vec<[f32; 3]>, Vec<[f32; 3]>, Vec<[f32; 2]>, Vec<Blend>) {
+    let (mut p, mut n, mut t) = (Vec::new(), Vec::new(), Vec::new());
+    let (mut bw, mut bi): (Vec<[f32; 4]>, Vec<[u32; 4]>) = (Vec::new(), Vec::new());
+    let nums = |s: &str| -> Vec<f32> { s.split(',').filter_map(|x| x.trim().parse().ok()).collect() };
+    for line in text.lines() {
+        // vb0[12]+024 NORMAL: 0.1, 0.2, 0.3
+        let Some(rest) = line.strip_prefix("vb0[") else { continue };
+        let Some((_, sem)) = rest.split_once(' ') else { continue };
+        let Some((name, vals)) = sem.split_once(':') else { continue };
+        let v = nums(vals);
+        let at = |i: usize, d: f32| v.get(i).copied().unwrap_or(d);
+        match name.trim() {
+            "POSITION" => p.push([at(0, 0.0), at(1, 0.0), at(2, 0.0)]),
+            "NORMAL" => n.push([at(0, 0.0), at(1, 1.0), at(2, 0.0)]),
+            "TEXCOORD" => t.push([at(0, 0.0), at(1, 0.0)]),
+            "BLENDWEIGHTS" | "BLENDWEIGHT" => {
+                // a missing last weight is what the others leave of 1
+                let mut w = [at(0, 0.0), at(1, 0.0), at(2, 0.0), 0.0];
+                w[3] = if v.len() >= 4 { at(3, 0.0) } else { (1.0 - w[0] - w[1] - w[2]).max(0.0) };
+                bw.push(w);
+            }
+            "BLENDINDICES" => bi.push([at(0, 0.0) as u32, at(1, 0.0) as u32, at(2, 0.0) as u32, at(3, 0.0) as u32]),
+            _ => {}
+        }
+    }
+    n.resize(p.len(), [0.0, 1.0, 0.0]);
+    t.resize(p.len(), [0.0, 0.0]);
+    let blend = if bw.len() == p.len() && bi.len() == p.len() { bi.into_iter().zip(bw).collect() } else { Vec::new() };
+    (p, n, t, blend)
+}
+
+/// One `<Name>-ib=<hash>.txt` dump's indices (only this draw's: the header's first index is already applied).
+fn read_ib_txt(text: &str) -> Vec<u32> {
+    let mut out = Vec::new();
+    let mut body = false;
+    for line in text.lines() {
+        let l = line.trim();
+        if !body {
+            // the header ends at the first line of numbers
+            if l.is_empty() || l.contains(':') {
+                continue;
+            }
+            body = true;
+        }
+        out.extend(l.split_whitespace().filter_map(|x| x.parse::<u32>().ok()));
+    }
+    out
+}
+
+/// The dumps in folder `dir` (relative): (`<Name>`, vb file, ib file).
+pub fn dump_files(src: &Source, dir: &str) -> Vec<(String, String, String)> {
+    let mut out = Vec::new();
+    for f in src.files() {
+        if source::parent(f) != dir {
+            continue;
+        }
+        let file = &f[dir.len() + usize::from(!dir.is_empty())..];
+        let lower = file.to_lowercase();
+        if !lower.ends_with(".txt") {
+            continue;
+        }
+        let Some(at) = lower.find("-vb0=") else { continue };
+        let stem = &file[..at];
+        let ib_prefix = format!("{}-ib=", stem.to_lowercase());
+        let ib = src.files().iter().find(|g| source::parent(g) == dir && {
+            let name = g[dir.len() + usize::from(!dir.is_empty())..].to_lowercase();
+            name.starts_with(&ib_prefix) && name.ends_with(".txt")
+        });
+        if let Some(ib) = ib {
+            out.push((stem.to_string(), f.clone(), ib.clone()));
+        }
+    }
+    out
+}
+
+/// Adds the dump parts in folder `dir` of `src` that `keep` keeps; `texture` may name a colour map in `mod_src`
+/// to use instead of the dump's own.
+/// `maps` may name light, material and normal maps in `mod_src` the same way.
+fn add_dump(b: &mut Builder, src: &Source, dir: &str, keep: &dyn Fn(&str) -> bool, texture: &dyn Fn(&str) -> Option<String>, maps: &dyn Fn(&str) -> [Option<String>; 3], mod_src: &Source) {
+    // the same vertex buffer twice (BodyA and BodyB draw from one) is added once
+    let mut by_vb: HashMap<String, (u32, u32)> = HashMap::new();
+    for (stem, vb, ib) in dump_files(src, dir) {
+        if !keep(&stem) {
+            continue;
+        }
+        let vb_hash = vb.to_lowercase().rsplit_once("-vb0=").map_or(vb.clone(), |(_, h)| h.to_string());
+        let (first, count) = match by_vb.get(&vb_hash) {
+            Some(&v) => v,
+            None => {
+                let text = match src.read(&vb) {
+                    Ok(t) => t,
+                    Err(e) => {
+                        b.warnings.push(format!("{vb}: {e}"));
+                        continue;
+                    }
+                };
+                let (p, n, t, blend) = read_vb_txt(&String::from_utf8_lossy(&text));
+                let first = b.vertices(&p, &n, &t, (!blend.is_empty()).then_some(&blend[..]));
+                by_vb.insert(vb_hash, (first, p.len() as u32));
+                (first, p.len() as u32)
+            }
+        };
+        let Ok(text) = src.read(&ib) else { continue };
+        let idx = read_ib_txt(&String::from_utf8_lossy(&text));
+        let tex = match texture(&stem).filter(|f| mod_src.find(f).is_some()) {
+            Some(f) => b.image(mod_src, "mod", &f),
+            None => {
+                let own = source::join(dir, &format!("{stem}Diffuse.dds"));
+                if src.find(&own).is_some() { b.image(src, "dump", &own) } else { None }
+            }
+        };
+        let given = maps(&stem);
+        let mut m = Maps::default();
+        for (k, slot) in ["LightMap", "MaterialMap", "NormalMap"].iter().enumerate() {
+            let got = match given[k].as_deref().filter(|f| mod_src.find(f).is_some()) {
+                Some(f) => b.map(mod_src, "mod", f),
+                None => {
+                    let own = source::join(dir, &format!("{stem}{slot}.dds"));
+                    if src.find(&own).is_some() { b.map(src, "dump", &own) } else { None }
+                }
+            };
+            *[&mut m.light, &mut m.material, &mut m.normal][k] = got;
+        }
+        b.part(stem, &idx, first, count, tex, m);
+    }
+}
+
+/// Reads the frame dump in folder `dir` (relative).
+pub fn load_dump(src: &Source, dir: &str, name: &str) -> Result<Loaded, String> {
+    let mut b = Builder::new(name);
+    // an agent's original dump (the hashes in its file names): its game rig and face, as for a mod
+    let hash = |f: &str| f.rsplit_once('=').map(|(_, h)| h.trim_end_matches(".txt").trim_end_matches(".TXT").to_lowercase());
+    let hashes: Vec<String> = dump_files(src, dir).iter().flat_map(|(_, vb, ib)| [hash(vb), hash(ib)]).flatten().collect();
+    let matched = library::match_agent(&hashes);
+    // the light, material and normal maps: the dump's own, else the asset repo's for the same part
+    let repo = matched.and_then(|(agent, _)| library::ensure_agent(agent, &|_| {}).ok()).and_then(|d| Source::open(&d).ok());
+    match &repo {
+        Some(r) => add_dump(&mut b, src, dir, &|_| true, &|_| None, &|stem| ["LightMap", "MaterialMap", "NormalMap"].map(|k| Some(format!("{stem}{k}.dds"))), r),
+        None => add_dump(&mut b, src, dir, &|_| true, &|_| None, &|_| Default::default(), src),
+    }
+    if let Some((agent, _)) = matched {
+        b.agent = Some(agent.to_string());
+        let face = src.files().iter().find(|f| source::parent(f) == dir && { let l = f.to_lowercase(); l.ends_with(".dds") && l.contains("face") && l.contains("diffuse") }).cloned();
+        b.face_tex = face.and_then(|f| b.image_with(src, "dump", &f, true));
+    }
+    b.finish()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn part_names() {
+        let n = |v: &[&str]| nice_names(&v.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        assert_eq!(n(&["BelleHairA", "BelleBodyA", "BelleBodyB", "BelleLegsA"]), ["Hair", "Body A", "Body B", "Legs"]);
+        assert_eq!(n(&["Jacket", "Jacket 2"]), ["Jacket", "Jacket 2"]);
+        assert_eq!(n(&["EllenHairA"]), ["Ellen Hair"]);
+        assert_eq!(n(&["Body_Main", "Body_Hat"]), ["Main", "Hat"]);
+    }
+
+    #[test]
+    fn halves() {
+        assert_eq!(f16(0x3c00), 1.0);
+        assert_eq!(f16(0x3800), 0.5);
+        assert_eq!(f16(0xc000), -2.0);
+        assert_eq!(f16(0), 0.0);
+    }
+
+    #[test]
+    fn dump_text() {
+        let vb = "stride: 96\nvertex-data:\n\nvb0[0]+000 POSITION: 1, 2, 3\nvb0[0]+012 NORMAL: 0, 0, 1\nvb0[0]+076 TEXCOORD: 0.25, 0.5\nvb0[0]+080 TEXCOORD1: 9, 9\n";
+        let (p, n, t, blend) = read_vb_txt(vb);
+        assert!(blend.is_empty());
+        assert_eq!(p, vec![[1.0, 2.0, 3.0]]);
+        assert_eq!(n, vec![[0.0, 0.0, 1.0]]);
+        assert_eq!(t, vec![[0.25, 0.5]]);
+        let ib = "byte offset: 0\nfirst index: 6\nindex count: 6\nformat: DXGI_FORMAT_R16_UINT\n\n0 1 2\n2 1 3\n";
+        assert_eq!(read_ib_txt(ib), vec![0, 1, 2, 2, 1, 3]);
+        assert_eq!(to_huss([1.0, 2.0, 3.0], 1.0), [-1.0, 3.0, -2.0]);
+    }
+
+    #[test]
+    fn toggles_pick_the_starting_branch() {
+        let text = "[Constants]\nglobal persist $hat = 0\n[TextureOverrideBodyA]\nhash = 1\nib = ResourceBodyAIB\nResource\\ZZMI\\Diffuse = ref ResourceBodyADiffuse\n; Body (10)\ndrawindexed = 30, 0, 0\nif $hat == 1\n; Hat (4)\ndrawindexed = 6, 30, 0\nelse\n; Bare (4)\ndrawindexed = 3, 36, 0\nendif\nrun = CommandListExtra\n[CommandListExtra]\nif DRAW_TYPE == 9\ndrawindexed = auto\nendif\n";
+        let ini = Ini::parse(text);
+        let mut vars = ini.constants();
+        let mut st = State::default();
+        let mut draws = Vec::new();
+        run(&ini, &ini.section("TextureOverrideBodyA").unwrap().lines, &mut vars, &mut st, &mut draws, 0);
+        let got: Vec<_> = draws.iter().map(|d| (d.label.clone().unwrap_or_default(), d.count, d.start)).collect();
+        assert_eq!(got, vec![("Body".into(), Some(30), 0), ("Bare".into(), Some(3), 36), (String::new(), None, 0)]);
+        assert_eq!(draws[0].diffuse.as_deref(), Some("resourcebodyadiffuse"));
+        assert_eq!(draws[0].ib, "resourcebodyaib");
+    }
+}

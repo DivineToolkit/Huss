@@ -17,6 +17,7 @@ mod thumb;
 mod deadlock;
 mod live;
 mod scene;
+mod zzz;
 
 use huss_core::adapter::{self, GameAdapter};
 use serde::Serialize;
@@ -84,9 +85,19 @@ async fn open_skin(path: String, app: tauri::AppHandle) -> Result<Opened, String
         adapter::pick(&st.adapters, &p).map(|a| a.id())
     };
     match game {
-        Some("league") => deadlock::set_inactive(&app),
+        Some("league") => {
+            deadlock::set_inactive(&app);
+            zzz::set_inactive(&app);
+        }
+        Some("zzz") => {
+            let (root, name, labels) = zzz::open(&app, path).await?;
+            deadlock::set_inactive(&app);
+            let models = labels.into_iter().enumerate().map(|(id, label)| ModelInfo { id, label, duplicates: 0, champion: None }).collect();
+            return Ok(Opened { game: "zzz", root, name, models });
+        }
         Some("deadlock") => {
             let (root, name, labels) = deadlock::open(&app, path).await?;
+            zzz::set_inactive(&app);
             let models = labels.into_iter().enumerate().map(|(id, (label, hero))| ModelInfo { id, label, duplicates: 0, champion: (!hero.is_empty()).then_some(hero) }).collect();
             return Ok(Opened { game: "deadlock", root, name, models });
         }
@@ -112,6 +123,9 @@ async fn open_skin(path: String, app: tauri::AppHandle) -> Result<Opened, String
 async fn load_model(id: usize, app: tauri::AppHandle) -> Result<tauri::ipc::Response, String> {
     if deadlock::active(&app) {
         return Ok(tauri::ipc::Response::new(deadlock::load_model_bytes(&app, id).await?));
+    }
+    if zzz::active(&app) {
+        return Ok(tauri::ipc::Response::new(zzz::load_model_bytes(&app, id).await?));
     }
     let app2 = app.clone();
     let (bytes, warnings) = tauri::async_runtime::spawn_blocking(move || {
@@ -144,7 +158,7 @@ async fn pick_skin(folder: bool, app: tauri::AppHandle) -> Option<String> {
         if folder {
             d.blocking_pick_folder()
         } else {
-            d.add_filter("Skins", &["fantome", "modpkg", "zip", "client", "wad", "vpk"]).blocking_pick_file()
+            d.add_filter("Skins", &["fantome", "modpkg", "zip", "client", "wad", "vpk", "ini"]).blocking_pick_file()
         }
     })
     .await
@@ -193,10 +207,11 @@ fn main() {
         })
         .manage(thumb::ThumbState::default())
         .manage(App {
-            adapters: vec![Box::new(huss_league::League), Box::new(huss_deadlock::Deadlock)],
+            adapters: vec![Box::new(huss_league::League), Box::new(huss_deadlock::Deadlock), Box::new(huss_zzz::Zzz)],
             league: Mutex::new(None),
         })
         .manage(deadlock::DeadlockState::default())
+        .manage(zzz::ZzzState::default())
         .on_window_event(|window, event| {
             // Dropped files arrive here with real paths; tell the page which game each is.
             if let WindowEvent::DragDrop(tauri::DragDropEvent::Drop { paths, .. }) = event {
@@ -268,6 +283,7 @@ fn main() {
             thumb::thumb_names,
             deadlock::deadlock_load_model,
             deadlock::deadlock_load_animations,
+            zzz::zzz_load_animations,
             deadlock::deadlock_skin,
             deadlock::deadlock_decoder_status,
             deadlock::deadlock_maps,

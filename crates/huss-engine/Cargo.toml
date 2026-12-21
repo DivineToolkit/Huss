@@ -30,3 +30,4 @@ web-sys = { version = "0.3.107", features = ["HtmlCanvasElement", "Window", "Doc
 [dev-dependencies]
 huss-league = { path = "../huss-league" }
 huss-deadlock = { path = "../huss-deadlock" }
+huss-zzz = { path = "../huss-zzz" }

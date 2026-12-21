@@ -77,7 +77,8 @@ pub fn push(e: &mut Engine) {
     let strength = smooth(e);
     let Some(rig) = e.pose.rig.as_mut() else { return };
     let mut c = e.cine.borrow_mut();
-    c.set_skin_matrices(rig.skin_matrices());
+    c.set_skin_matrices(rig.skin_matrices());
+    c.set_morphed(rig.morphed());
     if rig.refine(strength) {
         c.set_deformed(rig.refined_mesh());
         e.pose.deformed = true;
@@ -634,7 +635,8 @@ impl Engine {
         let (pos, target, fov) = pose::framing::pose_tile_view(rig.pose_bounds());
         let step = {
             let mut c = self.cine.borrow_mut();
-            c.set_skin_matrices(rig.skin_matrices());
+            c.set_skin_matrices(rig.skin_matrices());
+            c.set_morphed(rig.morphed());
             if deformed {
                 c.set_deformed(None);
             }
@@ -644,7 +646,8 @@ impl Engine {
             (rig.clip, rig.time, rig.adjust) = (keep.0, keep.1, keep.2);
             rig.set_tweaks(keep.3);
             rig.apply_pose();
-            c.set_skin_matrices(rig.skin_matrices());
+            c.set_skin_matrices(rig.skin_matrices());
+            c.set_morphed(rig.morphed());
             if deformed {
                 c.set_deformed(rig.refined_mesh());
             }
@@ -712,7 +715,8 @@ impl Engine {
         rig.apply_pose();
         let step = {
             let mut c = self.cine.borrow_mut();
-            c.set_skin_matrices(rig.skin_matrices());
+            c.set_skin_matrices(rig.skin_matrices());
+            c.set_morphed(rig.morphed());
             if deformed {
                 c.set_deformed(None);
             }
@@ -720,7 +724,8 @@ impl Engine {
             let step = thumb_with(&mut c, None, width, height, samples, Some(view));
             rig.time = keep;
             rig.apply_pose();
-            c.set_skin_matrices(rig.skin_matrices());
+            c.set_skin_matrices(rig.skin_matrices());
+            c.set_morphed(rig.morphed());
             if deformed {
                 c.set_deformed(rig.refined_mesh());
             }

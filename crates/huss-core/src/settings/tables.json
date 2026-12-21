@@ -39,7 +39,9 @@
    "strengthA": 0.7,
    "colorB": "#ffffff",
    "angleB": 20,
-   "strengthB": 0.45
+   "strengthB": 0.45,
+   "gameShine": 1,
+   "gameEdge": 0
   },
   "grade": {
    "exposure": 0,
@@ -778,12 +780,21 @@
   "In game": {
    "light": {
     "relight": 0,
+    "keyColor": "#ffffff",
+    "keyAz": 0,
+    "keyEl": 25,
+    "follow": true,
+    "ambient": 0.4,
+    "ambientColor": "#ffffff",
     "shadows": false
    },
    "highlights": {
-    "amount": 0
+    "amount": 0,
+    "gameShine": 6,
+    "gameEdge": 0.15
    },
    "grade": {
+    "tone": "none",
     "contrast": 1,
     "saturation": 1
    },

@@ -157,7 +157,8 @@ fn pose(cine: &RefCell<Cine>, model: &huss_core::model::Model, clips: &[huss_cor
         let clip = std::sync::Arc::new(clips[i].clone());
         let best = huss_engine::pose::best_time(&mut rig, &clip, true);
         rig.pose_from(Some(&clip), best.time, None);
-        c.set_skin_matrices(rig.skin_matrices());
+        c.set_skin_matrices(rig.skin_matrices());
+        c.set_morphed(rig.morphed());
         println!("posed with {} at {:.2}s", clip.name, best.time);
     }
     let l = rig.landmarks();

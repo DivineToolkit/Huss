@@ -44,8 +44,20 @@ fn main() {
     );
     let caps = Caps::from(device.features());
 
-    let lib = huss_league::skin::Library::open(Path::new(skin)).expect("open skin");
-    let (model, _) = lib.load(lib.models[0].id).expect("load model");
+    // a ZZZ mod or dump (folder, zip or ini) opens with the ZZZ adapter; anything else is a League skin
+    use huss_core::adapter::{Claim, GameAdapter};
+    let zzz = huss_zzz::Zzz.claim(Path::new(skin)) == Claim::Yes;
+    let lib = (!zzz).then(|| huss_league::skin::Library::open(Path::new(skin)).expect("open skin"));
+    let (model, zzz_clips) = match &lib {
+        Some(lib) => (lib.load(lib.models[0].id).expect("load model").0, Vec::new()),
+        None => {
+            let l = huss_zzz::prepare(Path::new(skin)).and_then(|p| p.load_full(0, None)).expect("load ZZZ model");
+            for w in &l.warnings {
+                println!("note: {w}");
+            }
+            (l.model, l.clips)
+        }
+    };
     println!(
         "model {}: {} verts, {} parts",
         model.name,
@@ -55,19 +67,46 @@ fn main() {
 
     let cine = RefCell::new(Cine::new(device, queue, caps));
     cine.borrow_mut().set_model(&model);
+    if std::env::var("HUSS_PARTS").is_ok() {
+        for p in &model.parts {
+            println!("part {:24} {:6} tris role {:?} alpha {:?} front {}", p.name, p.index_count / 3, p.role, p.alpha, p.front);
+        }
+    }
+    // HUSS_HIDE="a,b": hide the parts whose names hold any of these
+    if let Ok(hide) = std::env::var("HUSS_HIDE") {
+        for (i, p) in model.parts.iter().enumerate() {
+            if hide.split(',').any(|h| !h.is_empty() && p.name.contains(h)) {
+                println!("hiding {}", p.name);
+                cine.borrow_mut().set_part_visible(i, false);
+            }
+        }
+    }
 
     // HUSS_POSE=1: pose with the skin's idle at its calmest frame (the rig from pose/)
     if std::env::var("HUSS_POSE").is_ok() {
-        let (clips, _) = lib.load_clips(lib.models[0].id).expect("clips");
+        let clips = match lib.as_ref() {
+            Some(lib) => lib.load_clips(lib.models[0].id).expect("clips").0,
+            None => zzz_clips.clone(),
+        };
+        let pick = std::env::var("HUSS_CLIP").ok().and_then(|n| clips.iter().position(|c| c.name == n));
         let named: Vec<(&str, &huss_core::anim::Clip)> = clips.iter().map(|c| (c.name.as_str(), c)).collect();
-        match huss_engine::pose::find_idle(&named) {
+        match pick.or_else(|| huss_engine::pose::find_idle(&named)) {
             Some(i) => {
                 let clip = std::sync::Arc::new(clips[i].clone());
                 let mut rig = huss_engine::pose::Rig::new(&model);
-                let best = huss_engine::pose::best_time(&mut rig, &clip, true);
+                let mut best = huss_engine::pose::best_time(&mut rig, &clip, true);
+                // HUSS_TIME=seconds: a set moment of the clip
+                if let Some(t) = std::env::var("HUSS_TIME").ok().and_then(|t| t.parse().ok()) {
+                    best.time = t;
+                }
                 rig.pose_from(Some(&clip), best.time, None);
+                let faces: Vec<String> = rig.morph_weights().filter(|w| w.1.abs() > 0.01).map(|(n, w)| format!("{n} {w:.2}")).collect();
+                if !faces.is_empty() {
+                    println!("face: {}", faces.join(", "));
+                }
                 let mut c = cine.borrow_mut();
                 c.set_skin_matrices(rig.skin_matrices());
+                c.set_morphed(rig.morphed());
                 let l = rig.landmarks();
                 c.focus_point = Some(l.head.as_vec3());
                 c.set_landmarks(Some(l.into()));
@@ -86,6 +125,10 @@ fn main() {
         cine.borrow_mut().set_settings(Settings::from_value(&s));
         if let Ok(kind) = std::env::var("HUSS_FRAME") {
             cine.borrow_mut().frame_shot(&kind, true);
+            // HUSS_ANGLE="turn,height" in degrees (0,0 straight on)
+            if let Some((t, h)) = std::env::var("HUSS_ANGLE").ok().and_then(|a| a.split_once(',').map(|(t, h)| (t.parse().unwrap_or(0.0), h.parse().unwrap_or(0.0)))) {
+                cine.borrow_mut().set_angle(t, h);
+            }
         }
         let t = std::time::Instant::now();
         let ev = block_on(jobs::auto_exposure(&cine));

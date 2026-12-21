@@ -1,7 +1,7 @@
 //! The interface each supported game implements.
 //!
-//! League and Deadlock are the first two adapters. Genshin Impact, Honkai: Star Rail,
-//! Zenless Zone Zero and Wuthering Waves are planned as later adapters (see
+//! League, Deadlock and Zenless Zone Zero (huss-zzz: ZZMI mods and frame dumps) are the adapters so far.
+//! Genshin Impact, Honkai: Star Rail and Wuthering Waves are planned as later adapters (see
 //! docs/port/PLAN.md); nothing outside an adapter crate may depend on a game's formats.
 
 use std::path::Path;

@@ -29,16 +29,19 @@ struct Frame {
     look: vec4<f32>,           // x relight, y texture gain, z roughness, w env map max lod (0 = no env map)
     ground: vec4<f32>,         // x opacity, y ground height, z centre x, w centre z
     ground2: vec4<f32>,        // x half size, y env intensity
+    game: vec4<f32>,           // game-shaded parts: x shine band gain (1 = the game's), y edge light
 };
 
 struct ModelInfo {
-    flags: vec4<f32>,          // x: 1 = skin on the GPU, 0 = positions are already posed
+    flags: vec4<f32>,          // x: 1 = skin on the GPU, 0 = positions are already posed; y: toon (cel shaded, outlined)
 };
 
 struct Part {
     color: vec4<f32>,          // material colour (linear)
     flags: vec4<f32>,          // x alpha test cutoff (0 none), y normal map, z ORM map, w vertex colours
     pbr: vec4<f32>,            // x uPbr, y rim scale, z double sided, w blended (keeps its alpha)
+    extra: vec4<f32>,          // x drawn this many units nearer the camera (anime eyes over the fringe), y lit flat, z outlined, w role (huss_core Role)
+    game: vec4<f32>,           // x the ZZZ shader that draws it (0 none, 1 standard, 2 face), y light map, z material map, w normal map
 };
 
 @group(0) @binding(0) var<uniform> f: Frame;
@@ -57,6 +60,13 @@ struct Part {
 @group(2) @binding(2) var normal_tex: texture_2d<f32>;
 @group(2) @binding(3) var orm_tex: texture_2d<f32>;
 @group(2) @binding(4) var tex_samp: sampler;
+// ZZZ: the game's own material (huss_core GameMaterial): its light map (the face's shadow map), material map and values
+@group(2) @binding(5) var light_tex: texture_2d<f32>;
+@group(2) @binding(6) var mat_tex: texture_2d<f32>;
+struct Game {
+    v: array<vec4<f32>, 34>,
+};
+@group(2) @binding(7) var<uniform> gm: Game;
 
 struct VIn {
     @location(0) pos: vec3<f32>,
@@ -75,6 +85,7 @@ struct VOut {
     @location(3) color: vec4<f32>,
     @location(4) key_coord: vec4<f32>,
     @location(5) sky_coord: vec4<f32>,
+    @location(6) face: vec2<f32>,          // ZZZ faces: the key light's side of the face, -1..1 (0 in front)
 };
 
 struct Skinned {
@@ -108,6 +119,14 @@ fn vs_scene(v: VIn) -> VOut {
     var o: VOut;
     let mv = f.view * vec4(s.pos, 1.0);
     o.clip = f.proj * mv;
+    if (part.extra.x > 0.0) {
+        // only where it faces the camera, so a far eye in a side view stays behind the nose
+        let n = normalize((f.view * vec4(s.nor, 0.0)).xyz);
+        let facing = clamp(dot(n, normalize(-mv.xyz)), 0.0, 1.0);
+        let d = length(mv.xyz);
+        let pull = part.extra.x * facing * facing;
+        o.clip = f.proj * vec4(mv.xyz * max(d - pull, d * 0.5) / max(d, 1e-4), 1.0);
+    }
     o.view_pos = -mv.xyz;
     o.normal = (f.view * vec4(s.nor, 0.0)).xyz;
     o.uv = v.uv;
@@ -116,6 +135,10 @@ fn vs_scene(v: VIn) -> VOut {
     let wn = normalize(s.nor);
     o.key_coord = shadow_coord(f.key_shadow, s.pos, wn, f.key_color.w);
     o.sky_coord = shadow_coord(f.sky_shadow, s.pos, wn, f.sky_color.w);
+    o.face = vec2(0.0);
+    if (part.game.x > 1.5) {
+        o.face = vec2(face_side(), 0.0);
+    }
     return o;
 }
 
@@ -272,6 +295,34 @@ fn fs_scene(i: VOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f3
     if (part.flags.x > 0.0 && diffuse.a < part.flags.x) {
         discard;
     }
+    // the face's overlay layers, unlit and untested as the game draws them. Eyelid shadow: the game's
+    // Blend DstColor OneMinusSrcAlpha = under * (colour + 1 - alpha), here as colour + 1 - alpha times under.
+    // Highlights: Blend One DstColor = colour + under * under.
+    let role = part.extra.w;
+    if (role > 2.5 && role < 3.5) {
+        return vec4(diffuse.rgb + 1.0 - diffuse.a, 1.0);
+    }
+    if (role > 3.5 && role < 4.5) {
+        return vec4(diffuse.rgb * f.look.y, 1.0);
+    }
+    if (role > 6.5) {
+        // the game's eye layers: colour and opacity from its eye colour table (in the vertex colours) times the texture
+        return vec4(diffuse.rgb * f.look.y, diffuse.a);
+    }
+    if (role > 5.5) {
+        // the game shades it from a colour table the mods don't carry: a cool shade in its place
+        return vec4(diffuse.rgb * EYE_SHADOW + 1.0 - diffuse.a, 1.0);
+    }
+    if (part.game.x > 0.5) {
+        let tex = textureSample(map_tex, tex_samp, i.uv);
+        var c: vec3<f32>;
+        if (part.game.x > 1.5) {
+            c = game_face(tex, i);
+        } else {
+            c = game_standard(tex, i, front);
+        }
+        return vec4(c * f.look.y, select(1.0, diffuse.a, part.pbr.w > 0.5));
+    }
     let orm = textureSample(orm_tex, tex_samp, i.uv);
     let has_orm = part.flags.z > 0.5;
     let roughness_factor = f.look.z * select(1.0, orm.g, has_orm);
@@ -369,13 +420,435 @@ fn fs_scene(i: VOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f3
     // 1.2.7's painted patch
     let cine_n = normalize(normal);
     outgoing = mix(diffuse.rgb * f.look.y, outgoing, max(f.look.x, part.pbr.x));
+    if (model.flags.y > 0.5) {
+        outgoing = toon(diffuse.rgb, normal, i);
+    }
     let edge = 1.0 - saturate(dot(cine_n, v));
     outgoing += part.pbr.y * f.rim_a_color.rgb * pow(edge, f.rim_a_color.w) * smoothstep(-0.25, 0.75, dot(cine_n, f.rim_a_dir.xyz));
     outgoing += part.pbr.y * f.rim_b_color.rgb * pow(edge, f.rim_b_color.w) * smoothstep(-0.25, 0.75, dot(cine_n, f.rim_b_dir.xyz));
 
     // opaque_fragment: opaque materials write alpha 1
-    let a = select(1.0, diffuse.a, part.pbr.w > 0.5);
+    var a = select(1.0, diffuse.a, part.pbr.w > 0.5);
+    if (role > 4.5 && role < 5.5) {
+        // brows and lashes over the fringe: the game draws that hair at least 20% opaque there
+        a = diffuse.a * SEE_THROUGH;
+    }
     return vec4(outgoing, a);
+}
+
+const SEE_THROUGH: f32 = 0.8;
+const EYE_SHADOW: vec3<f32> = vec3(0.42, 0.40, 0.52);
+
+// The eye white's depth pushed to the back where it is in view, so the irises behind it draw there and only there.
+struct PushBack {
+    @location(0) color: vec4<f32>,
+    @builtin(frag_depth) depth: f32,
+};
+
+@fragment
+fn fs_push_back(i: VOut) -> PushBack {
+    let d = part.color * textureSample(map_tex, tex_samp, i.uv);
+    if (part.flags.x > 0.0 && d.a < part.flags.x) {
+        discard;
+    }
+    return PushBack(vec4(0.0), 1.0);
+}
+
+// Depth only (colour writes are off): puts the eye white's depth back.
+@fragment
+fn fs_depth(i: VOut) -> @location(0) vec4<f32> {
+    let d = part.color * textureSample(map_tex, tex_samp, i.uv);
+    if (part.flags.x > 0.0 && d.a < part.flags.x) {
+        discard;
+    }
+    return vec4(0.0);
+}
+
+// ------------------------------------------------------------------ toon (anime games: ZZZ)
+// The game's look: the texture as painted where the key light reaches, a tinted (warm, slightly purple) copy of it
+// in shadow, with a short soft step between; cast shadows join the shadow side. Faces are lit flat, as the game
+// keeps them. Tints from the game's post defaults (_PostFrontTint, _PostShadowTint and a shadow colour).
+
+const TOON_FRONT: vec3<f32> = vec3(1.0, 0.985, 0.95);
+const TOON_SHADOW: vec3<f32> = vec3(0.80, 0.68, 0.76);
+
+fn toon(albedo: vec3<f32>, normal: vec3<f32>, i: VOut) -> vec3<f32> {
+    let base = albedo * f.look.y;
+    if (part.extra.y > 0.5) {
+        return base * TOON_FRONT;
+    }
+    var lit = smoothstep(-0.05, 0.08, dot(normal, f.key_dir.xyz));
+    if (f.key_dir.w > 0.5) {
+        let s = get_shadow(key_map, f.shadow.z, f.shadow.x, i.key_coord, i.clip.xy);
+        lit *= smoothstep(0.25, 0.75, s);
+    }
+    // the shadow side still feels the fill and the sky a little
+    let fill = 0.12 * saturate(dot(normal, f.fill_dir.xyz));
+    return mix(base * TOON_SHADOW * (1.0 + fill), base * TOON_FRONT, lit);
+}
+
+// ------------------------------------------------------------------ ZZZ: the game's own shading
+// Ported from the game's character shaders (NapAvatarStandard for body and hair, NapAvatarStandardFace): the light
+// map's red picks one of five material slots, each with its own shadow colours; the light falls off in seven narrow
+// bands (lit, front, sss, shallow, shallow fade, shadow, shadow fade); the face takes its shadow line from a shadow
+// map. The game's global tints and per-scene light values are not in its files; they are white / neutral here.
+// gm.v: 0 _Color; 1 SpecIntensity, Metallic, Glossiness, BumpScale; 2 SkinMatId, HairMatId, NoseLineHoriDisp,
+// NoseLineLkDnDisp; 3 ShadowColorFadeByZ, root bone + 1; per slot s at 4 + 6s: [Shallow.rgb, AlbedoSmoothness]
+// [Shadow.rgb, ToonSpecular] [Specular.rgb, SpecularRange] [RimGlowLightColor.rgb, HighlightShape]
+// [OutlineColor.rgba] [ShapeSoftness, ModelSize, 0, 0].
+
+const ZZZ_UNITS: f32 = 75.0;   // Huss units per game metre (huss_zzz::mesh::ZZZ_SCALE)
+
+fn gslot(s: i32, k: i32) -> vec4<f32> {
+    return gm.v[4 + 6 * s + k];
+}
+
+// The material slot the light map's red picks: 0 (red 0.8 and up) .. 4 (below 0.2).
+fn game_slot(r: f32) -> i32 {
+    return i32(max(4.0 - floor(r * 5.0), 0.0));
+}
+
+// _ShadowColorFadeByZ: near the camera a shade colour turns to its own hue at full strength.
+fn fade_by_z(c: vec3<f32>, near: f32, on: f32) -> vec3<f32> {
+    let c2 = c + vec3(0.000061);
+    let n = saturate(c2 / ((c2.r + c2.g + c2.b) * 0.33333));
+    let k = on * (1.0 - near);
+    return c2 * (1.0 - k) + n * k;
+}
+
+// The game's seven light bands from the shading term s (-1 shade .. 1 lit), sm = _AlbedoSmoothness.
+struct Bands {
+    w0: f32, w1: f32, w2: f32, w3: f32, w4: f32, w5: f32, w6: f32,
+};
+
+fn game_bands(s: f32, sm: f32) -> Bands {
+    let k = 2.0 - 3.0 * sm;
+    let a = (3.0 * s + 3.0) / k;
+    let b = (3.0 * s - 1.5 * sm + 1.0) / k;
+    let c = (3.0 * s - 4.5 * sm - 1.0) / k;
+    let ism = 1.0 / max(sm, 0.00001);
+    let x = (s + 0.3333) * ism + 0.5;
+    let y = (s - 0.3333) * ism + 0.5;
+    let z = (s - 0.3333) * ism - 0.5;
+    var o: Bands;
+    o.w0 = saturate(1.0 - a);
+    o.w1 = saturate(min(a, 1.0 - x));
+    o.w2 = saturate(min(1.0 - b, x));
+    o.w3 = saturate(min(b, 1.0 - y));
+    o.w4 = saturate(min(y, 1.0 - z));
+    o.w5 = saturate(min(1.0 - c, z));
+    o.w6 = saturate(c);
+    return o;
+}
+
+// The key light as the game's main avatar light (colour only: Huss's key strength 1 is the game's 1).
+fn game_light() -> vec3<f32> {
+    return f.key_color.rgb * RECIPROCAL_PI;
+}
+
+// The character's ambient, added on the albedo after the toon light. The game keeps two per character, set by
+// the scene (both 0.05 grey on its black canvas): one for skin, one for the rest. Huss's ambient light is the
+// rest's; skin takes an eighth of it (as the game's own scenes have it: the skin stays as painted).
+fn game_ambient(skin: bool) -> vec3<f32> {
+    return f.ambient.rgb * RECIPROCAL_PI * select(1.0, 0.125, skin);
+}
+
+// How much of the key light reaches it (the cast shadow), 1 = all.
+fn game_cast(i: VOut) -> f32 {
+    if (f.key_dir.w > 0.5) {
+        return get_shadow(key_map, f.shadow.z, f.shadow.x, i.key_coord, i.clip.xy);
+    }
+    return 1.0;
+}
+
+// The light the bands give: lit parts the light's colour, shade parts the slot's shallow and shadow colours.
+fn game_band_light(bd: Bands, x: f32, v7x: f32, shallow_c: vec3<f32>, shadow_c: vec3<f32>, light: vec3<f32>) -> vec3<f32> {
+    let lit = saturate(2.0 * x - 1.0);
+    let shd = saturate(1.0 - 2.0 * x);
+    let pen = saturate(min(2.0 - 2.0 * x, 2.0 * x));
+    let shallow_fade = bd.w2 + shd * (1.0 - bd.w0 - bd.w1 - bd.w2);
+    let shallow = (lit + pen) * bd.w3;
+    let sss = (bd.w5 + bd.w6) * pen + (lit + pen) * bd.w4;
+    let front = bd.w5 * lit;
+    let full = bd.w6 * lit;
+    let fade = bd.w0 * v7x;
+    let shadow = bd.w0 * (1.0 - v7x) + bd.w1;
+    let light_n = light * min(1.0 / max(max(light.r, light.g), max(light.b, 0.00001)), 1.0);
+    return light * (front + sss + full) + light_n * (shallow_c * (shallow + shallow_fade) + shadow_c * (shadow + fade));
+}
+
+// The game's albedo shaping on non-skin: colours deepen (raised to a power) toward the shade side.
+fn game_shape_albedo(albedo: vec3<f32>, ndl: f32, nl2: f32, use_map_n: bool) -> vec3<f32> {
+    let lum = dot(albedo, vec3(0.29, 0.6, 0.11));
+    if (use_map_n) {
+        return pow(max(albedo, vec3(0.0)), vec3(1.0 + 0.4 * lum)) * (1.05 - 0.05 * lum);
+    }
+    let e1 = 1.4375 + 0.2875 * lum;
+    var t = saturate(1.0 - 3.0 * (nl2 - ndl));
+    t = min(2.0 * t * sqrt(t), 1.0);
+    let sndl = saturate(ndl);
+    let k = ((ndl * 0.5 + 0.5) * t - sndl) * 0.5 + sndl;
+    let maxc = max(albedo.r, max(albedo.g, albedo.b));
+    let base = select(albedo, albedo / maxc, maxc > 1.0);
+    let p = pow(max(base, vec3(0.0)), vec3(mix(e1, 1.0, k)));
+    let m = albedo + (p - albedo) * 0.5;
+    return mix(m, p, saturate(nl2));
+}
+
+// NapAvatarStandard (body, hair, clothes)
+fn game_standard(tex: vec4<f32>, i: VOut, front: bool) -> vec3<f32> {
+    let p1 = gm.v[1];
+    var albedo = tex.rgb * gm.v[0].rgb;
+    let lm = select(vec4(1.0, 0.0, 0.0, 1.0), textureSample(light_tex, tex_samp, i.uv), part.game.y > 0.5);
+    let mm = select(vec4(1.0, 0.5, 0.0, 1.0), textureSample(mat_tex, tex_samp, i.uv), part.game.z > 0.5);
+    let nm = select(vec4(0.5, 0.5, 0.5, 1.0), textureSample(normal_tex, tex_samp, i.uv), part.game.w > 0.5);
+    let slot = game_slot(lm.r);
+    let metal = saturate(lm.g) * p1.y;
+    var spec_mask = saturate(lm.b);
+    let gloss_m = saturate(mm.g);
+
+    // the normal: the vertex's, bent by the normal map (red-green: tangent-space xy; blue: a darkening bias)
+    let face = select(-1.0, 1.0, front);
+    var vn = normalize(i.normal);
+    if (part.pbr.z > 0.5) {
+        vn *= face;
+    }
+    var n = vn;
+    // the mods' textures run top-down against the game's (bottom-up), so the map's green points the other way
+    let nxy = (saturate(nm.xy) * 2.0 - 1.004) * vec2(1.0, -1.0) * p1.w;
+    let bias = saturate(nm.z) * 2.0 - 1.0;
+    if (part.game.w > 0.5) {
+        var tbn = tangent_frame(-i.view_pos, vn, i.uv);
+        if (part.pbr.z > 0.5) {
+            tbn[0] *= face;
+            tbn[1] *= face;
+        }
+        let nz = sqrt(1.0 - min(dot(nxy, nxy), 1.0));
+        n = normalize(tbn * vec3(nxy, nz));
+    }
+    // world space (y up), as the game's terms want
+    let nw = view_to_world(n);
+    let lw = view_to_world(f.key_dir.xyz);
+    let ndl = dot(nw, lw);
+    // vertex colour: alpha softens the shading toward the bottom of a form; blue bit 5 marks the normal-map look
+    let bits = u32(round(i.color.b * 255.0));
+    let use_map_n = ((bits >> 5u) & 1u) != 0u;
+    let v7y = select(i.color.a, 0.0, use_map_n);
+    let shaped = (ndl + 1.0) * saturate(nw.y - 0.5 * min(3.0 * lw.y, 1.0) + 1.5) - 1.0;
+    let s = mix(ndl, shaped, v7y) + 2.0 * bias;
+
+    let sl0 = gslot(slot, 0);
+    let sl1 = gslot(slot, 1);
+    let sl2 = gslot(slot, 2);
+    let sl3 = gslot(slot, 3);
+    let sl5 = gslot(slot, 5);
+    let near = min(length(i.view_pos) / ZZZ_UNITS * 0.43725, 1.0);
+    let shallow_c = fade_by_z(sl0.rgb, near, gm.v[3].x);
+    let shadow_c = fade_by_z(sl1.rgb, near, gm.v[3].x);
+    let light = game_light();
+    let x = game_cast(i);
+    let bd = game_bands(s, sl0.w);
+    let toon = game_band_light(bd, x, 1.0, shallow_c, shadow_c, light);
+
+    // albedo shaping (not on skin)
+    let skin = f32(slot) == gm.v[2].x;
+    if (!skin) {
+        let nsel = select(view_to_world(vn), nw, use_map_n);
+        albedo = game_shape_albedo(albedo, ndl, dot(lw, nsel), use_map_n);
+    }
+
+    // the toon specular
+    let diff_c = albedo * 0.96 * (1.0 - metal);
+    let f0 = mix(vec3(0.04), albedo, metal);
+    let rough = pow2(1.0 - gloss_m * p1.z);
+    let v = normalize(i.view_pos);
+    let h = normalize(f.key_dir.xyz + v);
+    let shape = sl3.w > 0.5;
+    // a shine above the game's (gain over 1): the whole band the mask paints, flat, in the slot's shine colour
+    let band = select(0.0, saturate(spec_mask * 12.0) * max(f.game.x - 1.0, 0.0) * 0.1, sl3.w > 0.5);
+    if (shape) {
+        let t = saturate(s * 1.5 - 0.5);
+        let q = spec_mask - (1.0 - t * t * saturate(dot(n, h)));
+        spec_mask = saturate(q / max(sl5.x, 0.00001));
+    }
+    let r14 = sl2.rgb * spec_mask * p1.x * f0;
+    let range = sl2.w;
+    let nl_r = saturate(dot(n, f.key_dir.xyz) * range * 0.75 + 0.25);
+    let nh_r = saturate(dot(n, h) * range * 0.75 + 0.25);
+    let lh_r = saturate(dot(f.key_dir.xyz, h) * range * 0.75 + 0.25);
+    let lh2 = max(lh_r * lh_r, 0.1);
+    var sp: f32;
+    if (shape) {
+        sp = min(0.166663 / lh2, 1.0) * nl_r * 100.0;
+    } else {
+        let d = pow2(nh_r * nh_r * (rough * rough - 1.0) + 1.00001);
+        var g = rough * rough / (lh2 * d * (4.0 * rough + 2.0));
+        g = saturate(g - gloss_m * p1.z) * nl_r / max(rough, 0.00001);
+        sp = saturate(g * sl1.w * sl5.y * 10.0) * 100.0;
+    }
+    let spec = r14 * sp * toon + sl2.rgb * band * light;
+    // the edge light: a thin line where the surface turns away, in the slot's rim colour
+    let edge = smoothstep(0.32, 0.12, abs(dot(vn, v))) * f.game.y;
+    let rim = sl3.rgb * light * edge;
+    return diff_c * toon + albedo * game_ambient(skin) + spec + max(spec - 1.0, vec3(0.0)) + rim;
+}
+
+// The key light's side of the face, as the game measures it: across the character's own facing (its root),
+// with a high light counted a little toward the front; -1..1, 0 straight in front, +-1 behind.
+fn face_side() -> f32 {
+    var fwd = vec3(0.0, 0.0, 1.0);
+    // the side the shadow map's bright half is for (checked against a side light: shade away from it)
+    var lat = vec3(-1.0, 0.0, 0.0);
+    let root = i32(gm.v[3].y) - 1;
+    if (root >= 0 && model.flags.x > 0.5) {
+        fwd = (bones[root] * vec4(fwd, 0.0)).xyz;
+        lat = (bones[root] * vec4(lat, 0.0)).xyz;
+    }
+    let f2 = normalize(vec2(fwd.x, fwd.z) + vec2(0.00001, 0.0));
+    let l2 = normalize(vec2(lat.x, lat.z) + vec2(0.0, 0.00001));
+    let lw = view_to_world(f.key_dir.xyz);
+    // the game's root frame has x up: a light from above is counted a little toward the front
+    var h = vec2(lw.x, lw.z) + 0.5 * abs(lw.y) * f2;
+    h = normalize(h + vec2(0.0, 0.00001));
+    return atan2(dot(h, l2), dot(h, f2)) * RECIPROCAL_PI;
+}
+
+// The game's colour darkening for lines (outlines, the nose line): value lowered by how bright and grey it is.
+fn line_tone(c: vec3<f32>, lit: f32) -> vec3<f32> {
+    // rgb -> hsv as the game does it
+    var p: vec4<f32>;
+    if (c.g >= c.b) {
+        p = vec4(c.g, c.b, 0.0, -0.333333);
+    } else {
+        p = vec4(c.b, c.g, -1.0, 0.666667);
+    }
+    var q: vec4<f32>;
+    if (c.r >= p.x) {
+        q = vec4(c.r, p.y, p.z, p.x);
+    } else {
+        q = vec4(p.x, p.y, p.w, c.r);
+    }
+    let d = q.x - min(q.w, q.y);
+    let hue = abs(q.z + (q.w - q.y) / (6.0 * d + 0.0001));
+    let sat_ = d / (q.x + 0.0001);
+    let v = q.x * (0.8 - 0.2 * (q.x - sat_ + 1.0)) * lit;
+    let k = saturate(abs(fract(vec3(hue) + vec3(1.0, 0.666667, 0.333333)) * 6.0 - 3.0) - 1.0);
+    return v * mix(vec3(1.0), k, sat_);
+}
+
+// NapAvatarStandardFace: its shade line from the face shadow map (red: when each point goes into shade as the
+// light swings round; alpha: how much the map rules there), the rest as the body's bands.
+fn game_face(tex: vec4<f32>, i: VOut) -> vec3<f32> {
+    var albedo = tex.rgb * gm.v[0].rgb;
+    let bits = u32(round(i.color.b * 255.0));
+    let by_map = (bits & 16u) != 0u;
+    let v6z = 0.9 - 0.2 * f32(bits & 3u);
+    // the face's slot: 1..3 by the vertex colour
+    let slot = select(select(0, 1, v6z < 0.8), 2, v6z < 0.6);
+    let side = i.face.x;
+    let a = abs(side);
+    let uvf = vec2(select(i.uv.x, 1.0 - i.uv.x, side > 0.0), i.uv.y);
+    let mf = textureSample(light_tex, tex_samp, uvf);
+    let mu = textureSample(light_tex, tex_samp, i.uv);
+    // where the map does not rule, a per-vertex threshold (kept in the vertex colour's green by huss_zzz)
+    let vert = select(i.color.g, 1.0 - i.color.g, side > 0.0);
+    let sdf = select(vert, mf.r, by_map);
+    let g = select(mu.g, mf.g, mf.g > 0.4 && mf.g < 0.95);
+    let aw = select(1.0, mf.a, by_map);
+
+    let sl0 = gslot(slot, 0);
+    let sl1 = gslot(slot, 1);
+    let sm = sl0.w;
+    let w = max(mix(sm, 0.025, saturate((g - 0.5) * 2.5)) * f32(g <= 0.95) * f32(g >= 0.4), 0.00001);
+    let t0 = (1.2 * sdf - 0.6) / (4.0 * w + 1.0) + 0.6;
+    let t1 = t0 - w;
+    let t2 = t0 - 2.0 * w;
+    let full_m = saturate(8.0 * (t2 - a));
+    let front_m = min(saturate((t1 - a) / w), saturate(8.0 * (a - t2 + 0.125)));
+    let sss_m = min(saturate((a - t2) / w), saturate((t0 - a) / w));
+    let shadow_m = saturate((a - t1) / w);
+
+    let near = min(length(i.view_pos) / ZZZ_UNITS * 0.43725, 1.0);
+    let shallow_c = fade_by_z(sl0.rgb, near, gm.v[3].x);
+    let shadow_c = fade_by_z(sl1.rgb, near, gm.v[3].x);
+    let light = game_light();
+    let light_n = light * min(1.0 / max(max(light.r, light.g), max(light.b, 0.00001)), 1.0);
+
+    // the normal way (where the map does not rule): the body's bands from the vertex normal
+    let nw = view_to_world(normalize(i.normal));
+    let lw = view_to_world(f.key_dir.xyz);
+    let ndl = dot(nw, lw);
+    let s = (ndl + 1.0) * saturate(nw.y - 0.5 * min(3.0 * lw.y, 1.0) + 1.5) - 1.0;
+    let by_normal = game_band_light(game_bands(s, sm), 1.0, 1.0, shallow_c, shadow_c, light);
+    let by_sdf = light * (full_m + front_m + sss_m) + light_n * shadow_c * shadow_m;
+    let toon = mix(by_normal, by_sdf, aw);
+
+    // the nose line: the face texture's alpha marks it, drawn in a darkened outline colour
+    let oc = gslot(2, 4).rgb;
+    albedo *= mix(oc * line_tone(albedo, 1.0), vec3(1.0), tex.a);
+    let skin = v6z > 0.85 && i.color.a < 0.5;
+    if (!skin) {
+        albedo = game_shape_albedo(albedo, ndl, ndl, false);
+    }
+    return albedo * 0.96 * toon + albedo * game_ambient(skin);
+}
+
+// The outline: the mesh pushed out along its normals by a share of its distance (so about the same width on
+// screen near or far), back faces only, in a dark version of its own colour.
+const OUTLINE_WIDTH: f32 = 0.0011;
+
+struct OOut {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+    @location(1) normal: vec3<f32>,        // view space
+    @location(2) color: vec4<f32>,
+};
+
+@vertex
+fn vs_outline(v: VIn) -> OOut {
+    let s = skin(v);
+    var o: OOut;
+    let mv = f.view * vec4(s.pos, 1.0);
+    let n = normalize((f.view * vec4(s.nor, 0.0)).xyz);
+    // the game keeps each vertex's outline width in its colour's red (128 = as drawn, 0 = none)
+    let w = OUTLINE_WIDTH * length(mv.xyz) * part.extra.z * v.color.r * 2.0;
+    o.clip = f.proj * vec4(mv.xyz + n * w, 1.0);
+    o.uv = v.uv;
+    o.normal = n;
+    o.color = v.color;
+    return o;
+}
+
+@fragment
+fn fs_outline(i: OOut) -> @location(0) vec4<f32> {
+    let d = part.color * textureSample(map_tex, tex_samp, i.uv);
+    if (part.extra.z < 0.5 || (part.flags.x > 0.0 && d.a < part.flags.x)) {
+        discard;
+    }
+    if (part.game.x > 0.5) {
+        // the game's outline: the colour it rings (metal taken out, by the slot's outline alpha), toned down, darker
+        // away from the light, times the slot's outline colour and the light
+        var slot = 2;
+        var metal = 0.0;
+        if (part.game.x < 1.5) {
+            let lm = select(vec4(1.0, 0.0, 0.0, 1.0), textureSample(light_tex, tex_samp, i.uv), part.game.y > 0.5);
+            slot = game_slot(lm.r);
+            metal = saturate(lm.g) * gm.v[1].y;
+        } else {
+            let v6z = 0.9 - 0.2 * f32(u32(round(i.color.b * 255.0)) & 3u);
+            slot = select(select(0, 1, v6z < 0.8), 2, v6z < 0.6);
+        }
+        let oc = gslot(slot, 4);
+        let albedo = saturate(mix(vec3(1.0), d.rgb * gm.v[0].rgb * (1.0 - metal), oc.a));
+        let lw = view_to_world(f.key_dir.xyz);
+        let lit = 0.7 + 0.3 * saturate((dot(view_to_world(normalize(i.normal)), lw) - 0.28) * 10.0);
+        let light = game_light();
+        let light_n = light / max(max(light.r, max(light.g, light.b)), 1.0);
+        return vec4(line_tone(albedo, lit) * oc.rgb * gm.v[0].rgb * light_n * f.look.y, 1.0);
+    }
+    // darker and a little richer than the colour it rings
+    let c = d.rgb * d.rgb * 0.35 * f.look.y;
+    return vec4(c, 1.0);
 }
 
 // ------------------------------------------------------------------ shadow maps (depth only)

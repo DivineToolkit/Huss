@@ -61,6 +61,12 @@ pub async fn auto_exposure(c: &RefCell<Cine>) -> f32 {
         let mut b = c.borrow_mut();
         b.auto_ev = 0.0;
         b.apply_settings();
+        // no tone curve (the "In game" look): the picture is the shaders' own, as the game shows it, and
+        // the game keeps its whites white rather than darkening everything to save them
+        if b.look.tone == 3 {
+            b.invalidate();
+            return 0.0;
+        }
     }
     for _ in 0..6 {
         let Some(px) = render_thumb(c, 128, 160, 6, None).await else {

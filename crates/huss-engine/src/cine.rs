@@ -332,6 +332,14 @@ impl Cine {
         self.dirty = true;
     }
 
+    /// The rig's morphed vertex span (face expressions), if it has one.
+    pub fn set_morphed(&mut self, data: Option<(usize, &[[f32; 3]])>) {
+        if let Some((first, p)) = data {
+            self.scene.set_morphed(&self.queue, first, p);
+            self.dirty = true;
+        }
+    }
+
     pub fn set_deformed(&mut self, data: Option<(&[[f32; 3]], &[[f32; 3]])>) {
         self.scene.set_deformed(&self.device, &self.queue, data);
         self.dirty = true;
@@ -775,6 +783,7 @@ impl Cine {
                 sub.anchor.z,
             ],
             ground2: [sub.radius * 30.0, 1.0, self.scene_lit as u32 as f32, 0.0],
+            game: [l.game_shine, l.game_edge, 0.0, 0.0],
         }
     }
 

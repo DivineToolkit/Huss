@@ -48,6 +48,15 @@ pub struct Clip {
     pub fps: f32,
     pub interp: Interp,
     pub tracks: Vec<Track>,
+    /// Blend shape weights over time (face expressions).
+    pub morphs: Vec<MorphTrack>,
+}
+
+/// A blend shape's weight (0..1) over time, bound to a model morph by `hash`.
+#[derive(Debug, Clone, Default)]
+pub struct MorphTrack {
+    pub hash: u32,
+    pub keys: Keys<f32>,
 }
 
 /// One track sampled at a time; None for channels the clip does not animate.
@@ -185,6 +194,16 @@ impl Clip {
             Some(norm4(out))
         };
         Sample { t: vec3(&tr.t), r: quat(&tr.r), s: vec3(&tr.s) }
+    }
+
+    /// A morph track's weight at `time` seconds (clamped to the clip), linear between keys.
+    pub fn sample_morph(&self, track: usize, time: f32) -> f32 {
+        let Some(k) = self.morphs.get(track).map(|m| &m.keys) else { return 0.0 };
+        if k.is_empty() {
+            return 0.0;
+        }
+        let (i1, i2, a) = segment(&k.times, time.clamp(0.0, self.duration.max(0.0)));
+        (k.values[i1] as f64 + (k.values[i2] as f64 - k.values[i1] as f64) * a) as f32
     }
 
     /// Track index per bone hash.

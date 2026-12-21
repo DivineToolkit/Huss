@@ -4,7 +4,7 @@
 use crate::envmap;
 use bytemuck::{Pod, Zeroable};
 use glam::Mat4;
-use huss_core::model::{Alpha, Image, Model};
+use huss_core::model::{Alpha, Image, Model, Role};
 use std::collections::HashMap;
 use wgpu::util::DeviceExt;
 
@@ -40,6 +40,7 @@ pub struct FrameUniform {
     pub look: [f32; 4],
     pub ground: [f32; 4],
     pub ground2: [f32; 4],
+    pub game: [f32; 4],
 }
 
 #[repr(C)]
@@ -48,6 +49,17 @@ struct PartUniform {
     color: [f32; 4],
     flags: [f32; 4],
     pbr: [f32; 4],
+    /// x: drawn this many units nearer the camera
+    extra: [f32; 4],
+    /// x: the ZZZ shader that draws it (0 none, huss_core GameShader), y light map, z material map, w normal map
+    game: [f32; 4],
+}
+
+/// `GameMaterial::params` as the shader reads them.
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct GameUniform {
+    v: [[f32; 4]; huss_core::model::GAME_PARAMS],
 }
 
 /// How a part treats alpha, as Model > Parts sets it (character.js setPartAlpha).
@@ -75,11 +87,29 @@ pub struct GpuPart {
     has_normal: bool,
     has_orm: bool,
     vertex_color: bool,
+    front: f32,
+    flat: bool,
+    pub role: Role,
+    /// The ZZZ shader that draws it (0: Huss's own), and which of its maps it has.
+    game: [f32; 4],
     uniform: wgpu::Buffer,
+    /// Its game material's values (zeros without one).
+    _game_buf: wgpu::Buffer,
     bind: wgpu::BindGroup,
 }
 
 impl GpuPart {
+    /// The blend its scene pipeline uses (see Scene::pipeline).
+    fn blend_mode(&self) -> u8 {
+        match self.role {
+            Role::Multiply | Role::EyeShadow => 2,
+            Role::Highlight => 3,
+            Role::EyeLayer => 4,
+            Role::SeeThrough => 1,
+            _ => (self.alpha == AlphaMode::Blend) as u8,
+        }
+    }
+
     pub fn double_sided(&self) -> bool {
         self.two_sided || self.force_two_sided
     }
@@ -104,6 +134,9 @@ impl GpuPart {
                 self.double_sided() as u32 as f32,
                 (self.alpha == AlphaMode::Blend) as u32 as f32,
             ],
+            // y: lit flat; z: outlined (toon models: not the face's eye layers); w: its Role
+            extra: [self.front, self.flat as u32 as f32, (self.front <= 0.0 && self.role == Role::Normal) as u32 as f32, self.role as u8 as f32],
+            game: self.game,
         };
         queue.write_buffer(&self.uniform, 0, bytemuck::bytes_of(&u));
     }
@@ -128,6 +161,8 @@ pub struct GpuModel {
     skinned: bool,
     /// Lit for real (Deadlock): PBR, room reflections.
     pub lit: bool,
+    /// Cel shaded with outlines (ZZZ).
+    pub toon: bool,
 }
 
 pub struct Scene {
@@ -136,7 +171,7 @@ pub struct Scene {
     part_layout: wgpu::BindGroupLayout,
     pipeline_layout: wgpu::PipelineLayout,
     shader: wgpu::ShaderModule,
-    pipelines: HashMap<(u8, bool, bool, u32), wgpu::RenderPipeline>,
+    pipelines: HashMap<(u8, bool, u8, u32), wgpu::RenderPipeline>,
     pub frame_buf: wgpu::Buffer,
     pub key_map: wgpu::TextureView,
     pub sky_map: wgpu::TextureView,
@@ -463,9 +498,10 @@ impl Scene {
                         min_binding_size: None,
                     },
                 ),
+                // the fragment stage reads the toon flag
                 entry(
                     1,
-                    wgpu::ShaderStages::VERTEX,
+                    VF,
                     wgpu::BindingType::Buffer {
                         ty: wgpu::BufferBindingType::Uniform,
                         has_dynamic_offset: false,
@@ -493,6 +529,19 @@ impl Scene {
                     4,
                     wgpu::ShaderStages::FRAGMENT,
                     wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                ),
+                // ZZZ's own material: its light map (or face shadow map), material map and values
+                tex_entry(5, float, d2),
+                tex_entry(6, float, d2),
+                // the vertex stage reads it too (a face's facing: its root bone)
+                entry(
+                    7,
+                    VF,
+                    wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
                 ),
             ],
         });
@@ -705,7 +754,7 @@ impl Scene {
             "bones",
         );
         let info = buf(
-            bytemuck::cast_slice(&[skinned as u32 as f32, 0.0, 0.0, 0.0]),
+            bytemuck::cast_slice(&[skinned as u32 as f32, m.toon as u32 as f32, 0.0, 0.0]),
             wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             "model info",
         );
@@ -775,7 +824,7 @@ impl Scene {
                     Alpha::Cutout => AlphaMode::Cutout(if p.cutoff > 0.0 { p.cutoff } else { 0.3 }),
                     Alpha::Blend => AlphaMode::Blend,
                 };
-                if alpha == AlphaMode::Opaque && has_alpha {
+                if alpha == AlphaMode::Opaque && has_alpha && !matches!(p.role, Role::Eye | Role::Highlight | Role::Multiply | Role::EyeShadow | Role::EyeLayer) {
                     alpha = AlphaMode::Cutout(0.3);
                 }
                 let uniform = device.create_buffer(&wgpu::BufferDescriptor {
@@ -784,6 +833,31 @@ impl Scene {
                     usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
                     mapped_at_creation: false,
                 });
+                // ZZZ: the game's material (its maps are data, not colour)
+                let gm = p.game_material.as_deref().filter(|_| m.toon);
+                let light = gm.and_then(|g| usable(g.light_tex));
+                let matmap = gm.and_then(|g| usable(g.material_tex));
+                let lmap = light.map(|t| view(t, false));
+                let mmap = matmap.map(|t| view(t, false));
+                let mut gu = GameUniform::zeroed();
+                if let Some(g) = gm {
+                    for (d, v) in gu.v.iter_mut().zip(&g.params) {
+                        *d = *v;
+                    }
+                }
+                let game_buf = device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("game material"),
+                    size: std::mem::size_of::<GameUniform>() as u64,
+                    usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                });
+                queue.write_buffer(&game_buf, 0, bytemuck::bytes_of(&gu));
+                let game = [
+                    gm.map_or(0.0, |g| g.shader as u8 as f32),
+                    light.is_some() as u32 as f32,
+                    matmap.is_some() as u32 as f32,
+                    normal.is_some() as u32 as f32,
+                ];
                 let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
                     label: Some("part"),
                     layout: &self.part_layout,
@@ -814,6 +888,18 @@ impl Scene {
                             binding: 4,
                             resource: wgpu::BindingResource::Sampler(&self.tex_samp),
                         },
+                        wgpu::BindGroupEntry {
+                            binding: 5,
+                            resource: wgpu::BindingResource::TextureView(lmap.as_ref().unwrap_or(&self.white)),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 6,
+                            resource: wgpu::BindingResource::TextureView(mmap.as_ref().unwrap_or(&self.white)),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 7,
+                            resource: game_buf.as_entire_binding(),
+                        },
                     ],
                 });
                 let start = p.start_index.min(m.indices.len() as u32);
@@ -832,7 +918,12 @@ impl Scene {
                     has_normal: normal.is_some(),
                     has_orm,
                     vertex_color: p.vertex_color && !m.colors.is_empty(),
+                    front: p.front,
+                    flat: p.flat,
+                    role: p.role,
+                    game,
                     uniform,
+                    _game_buf: game_buf,
                     bind,
                 };
                 gp.write(queue);
@@ -860,6 +951,7 @@ impl Scene {
             vertex_count: n,
             skinned,
             lit: m.lit,
+            toon: m.toon,
         });
     }
 
@@ -869,6 +961,16 @@ impl Scene {
             let n = mats.len().min(m.bone_count);
             let data: Vec<[[f32; 4]; 4]> = mats[..n].iter().map(|m| m.to_cols_array_2d()).collect();
             queue.write_buffer(&m.bones, 0, bytemuck::cast_slice(&data));
+        }
+    }
+
+    /// Bind positions for a span of vertices (blend shapes applied on the CPU), from `first` on.
+    pub fn set_morphed(&mut self, queue: &wgpu::Queue, first: usize, positions: &[[f32; 3]]) {
+        if let Some(m) = &self.model
+            && first + positions.len() <= m.vertex_count
+            && !positions.is_empty()
+        {
+            queue.write_buffer(&m.pos, (first * 12) as u64, bytemuck::cast_slice(positions));
         }
     }
 
@@ -941,13 +1043,15 @@ impl Scene {
         }
     }
 
-    /// kind: 0 scene, 1 key shadow, 2 sky shadow, 3 ground.
+    /// kind: 0 scene, 1 key shadow, 2 sky shadow, 3 ground, 4 outline, 5 eye white depth pushed back
+    /// (so the irises draw only there), 6 eye white depth put back.
+    /// blend: 0 none, 1 alpha, 2 multiply, 3 highlight (colour + under * under).
     fn pipeline(
         &mut self,
         device: &wgpu::Device,
         kind: u8,
         two_sided: bool,
-        blend: bool,
+        blend: u8,
         msaa: u32,
     ) -> &wgpu::RenderPipeline {
         let key = (kind, two_sided, blend, msaa);
@@ -983,23 +1087,34 @@ impl Scene {
                 .collect();
             let (vs, fs) = match kind {
                 0 => ("vs_scene", Some("fs_scene")),
+                4 => ("vs_outline", Some("fs_outline")),
+                5 => ("vs_scene", Some("fs_push_back")),
+                6 => ("vs_scene", Some("fs_depth")),
                 1 => ("vs_shadow_key", Some("fs_shadow")),
                 2 => ("vs_shadow_sky", Some("fs_shadow")),
                 _ => ("vs_ground", Some("fs_ground")),
             };
             let shadow = kind == 1 || kind == 2;
             // three.js draws single-sided parts' back faces into the shadow map (shadowSide)
-            let cull = if two_sided {
+            // an outline is the mesh blown up a little with only its back faces drawn (inverted hull)
+            let cull = if kind == 4 {
+                Some(wgpu::Face::Front)
+            } else if two_sided {
                 None
             } else if shadow {
                 Some(wgpu::Face::Front)
             } else {
                 Some(wgpu::Face::Back)
             };
+            let (src, dst) = match blend {
+                2 => (wgpu::BlendFactor::Dst, wgpu::BlendFactor::Zero),
+                3 => (wgpu::BlendFactor::One, wgpu::BlendFactor::Dst),
+                _ => (wgpu::BlendFactor::SrcAlpha, wgpu::BlendFactor::OneMinusSrcAlpha),
+            };
             let blend_state = wgpu::BlendState {
                 color: wgpu::BlendComponent {
-                    src_factor: wgpu::BlendFactor::SrcAlpha,
-                    dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
+                    src_factor: src,
+                    dst_factor: dst,
                     operation: wgpu::BlendOperation::Add,
                 },
                 alpha: wgpu::BlendComponent {
@@ -1010,8 +1125,8 @@ impl Scene {
             };
             let targets = [Some(wgpu::ColorTargetState {
                 format: SCENE_FORMAT,
-                blend: if blend { Some(blend_state) } else { None },
-                write_mask: wgpu::ColorWrites::ALL,
+                blend: if blend > 0 { Some(blend_state) } else { None },
+                write_mask: if kind == 5 || kind == 6 { wgpu::ColorWrites::empty() } else { wgpu::ColorWrites::ALL },
             })];
             let p = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(vs),
@@ -1035,7 +1150,8 @@ impl Scene {
                 },
                 depth_stencil: Some(wgpu::DepthStencilState {
                     format: DEPTH,
-                    depth_write_enabled: Some(kind != 3),
+                    // layers laid over others leave the depth as it was
+                    depth_write_enabled: Some(kind != 3 && blend < 2),
                     depth_compare: Some(wgpu::CompareFunction::LessEqual),
                     stencil: Default::default(),
                     bias: Default::default(),
@@ -1069,13 +1185,20 @@ impl Scene {
 
     /// Makes sure every pipeline a sample needs exists (pipelines are built lazily, before the passes borrow them).
     pub fn prepare_pipelines(&mut self, device: &wgpu::Device, msaa: u32) {
-        let mut wanted = vec![(3u8, false, true, msaa)];
+        let mut wanted = vec![(3u8, false, 1u8, msaa)];
         if let Some(m) = &self.model {
+            if m.toon {
+                wanted.push((4, false, 0, msaa));
+            }
             for p in &m.parts {
                 let ds = p.double_sided();
-                wanted.push((0, ds, p.alpha == AlphaMode::Blend, msaa));
-                wanted.push((1, ds, false, 1));
-                wanted.push((2, ds, false, 1));
+                wanted.push((0, ds, p.blend_mode(), msaa));
+                if p.role == Role::EyeWhite {
+                    wanted.push((5, ds, 0, msaa));
+                    wanted.push((6, ds, 0, msaa));
+                }
+                wanted.push((1, ds, 0, 1));
+                wanted.push((2, ds, 0, 1));
             }
         }
         for (k, ds, b, s) in wanted {
@@ -1106,8 +1229,9 @@ impl Scene {
         });
         pass.set_bind_group(0, &self.frame_bind_shadow, &[(slot * FRAME_STRIDE) as u32]);
         self.bind_vertices(&mut pass, m);
-        for p in m.parts.iter().filter(|p| p.visible && p.count > 0) {
-            pass.set_pipeline(&self.pipelines[&(kind, p.double_sided(), false, 1)]);
+        // the face's overlay layers cast no shadow
+        for p in m.parts.iter().filter(|p| p.visible && p.count > 0 && !matches!(p.role, Role::Multiply | Role::Highlight | Role::SeeThrough | Role::EyeShadow | Role::EyeLayer)) {
+            pass.set_pipeline(&self.pipelines[&(kind, p.double_sided(), 0, 1)]);
             pass.set_bind_group(2, &p.bind, &[]);
             pass.draw_indexed(p.start..p.start + p.count, 0, 0..1);
         }
@@ -1152,29 +1276,57 @@ impl Scene {
         pass.set_bind_group(0, &self.frame_bind, &[(slot * FRAME_STRIDE) as u32]);
         if let Some(m) = &self.model {
             self.bind_vertices(&mut pass, m);
-            for p in m
-                .parts
-                .iter()
-                .filter(|p| p.visible && p.count > 0 && p.alpha != AlphaMode::Blend)
-            {
-                pass.set_pipeline(&self.pipelines[&(0, p.double_sided(), false, msaa)]);
+            let shown = |r: Role| m.parts.iter().filter(move |p| p.visible && p.count > 0 && p.role == r);
+            let draw = |pass: &mut wgpu::RenderPass, p: &GpuPart, kind: u8, blend: u8| {
+                pass.set_pipeline(&self.pipelines[&(kind, p.double_sided(), blend, msaa)]);
                 pass.set_bind_group(2, &p.bind, &[]);
                 pass.draw_indexed(p.start..p.start + p.count, 0, 0..1);
+            };
+            for p in m.parts.iter().filter(|p| p.visible && p.count > 0 && p.alpha != AlphaMode::Blend && matches!(p.role, Role::Normal | Role::EyeWhite)) {
+                draw(&mut pass, p, 0, 0);
+            }
+            // a toon model's outlines (not on the face's eye layers)
+            if m.toon {
+                for p in m.parts.iter().filter(|p| p.visible && p.count > 0 && p.alpha != AlphaMode::Blend && p.front <= 0.0 && p.role == Role::Normal) {
+                    draw(&mut pass, p, 4, 0);
+                }
+            }
+            // anime eyes: the irises, their highlights and the lid's shadow show only where the eye white is in view (the game
+            // masks them the same way), so lids that close over the whites hide them: the visible eye white
+            // is pushed to the back, the eyes drawn, then the eye white's depth put back
+            for p in shown(Role::EyeWhite) {
+                draw(&mut pass, p, 5, 0);
+            }
+            for p in shown(Role::Eye) {
+                draw(&mut pass, p, 0, 0);
+            }
+            for p in shown(Role::Highlight) {
+                draw(&mut pass, p, 0, 3);
+            }
+            // the game's eye layers, in the game's order (blend 4: over by alpha, no depth write)
+            for p in shown(Role::EyeLayer) {
+                draw(&mut pass, p, 0, 4);
+            }
+            // the eyelid's shadow on the eye belongs to the same masked group
+            for r in [Role::EyeShadow, Role::Multiply] {
+                for p in shown(r) {
+                    draw(&mut pass, p, 0, 2);
+                }
+            }
+            for p in shown(Role::EyeWhite) {
+                draw(&mut pass, p, 6, 0);
             }
             if let Some(first) = m.parts.first().filter(|_| ground) {
                 // the ground reads no part values, but the layout has the group
-                pass.set_pipeline(&self.pipelines[&(3, false, true, msaa)]);
+                pass.set_pipeline(&self.pipelines[&(3, false, 1, msaa)]);
                 pass.set_bind_group(2, &first.bind, &[]);
                 pass.draw(0..6, 0..1);
             }
-            for p in m
-                .parts
-                .iter()
-                .filter(|p| p.visible && p.count > 0 && p.alpha == AlphaMode::Blend)
-            {
-                pass.set_pipeline(&self.pipelines[&(0, p.double_sided(), true, msaa)]);
-                pass.set_bind_group(2, &p.bind, &[]);
-                pass.draw_indexed(p.start..p.start + p.count, 0, 0..1);
+            for p in m.parts.iter().filter(|p| p.visible && p.count > 0 && p.alpha == AlphaMode::Blend && matches!(p.role, Role::Normal | Role::EyeWhite)) {
+                draw(&mut pass, p, 0, 1);
+            }
+            for p in shown(Role::SeeThrough) {
+                draw(&mut pass, p, 0, 1);
             }
         }
     }

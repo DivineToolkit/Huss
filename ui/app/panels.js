@@ -407,6 +407,8 @@ export function buildPanel() {
   ui.color(m, 'Edge colour 2', s.highlights, 'colorB', on);
   ui.slider(m, 'Edge 2 strength', s.highlights, 'strengthB', { min: 0, max: 4, step: 0.01, ...ui.pct, ...on });
   ui.slider(m, 'Edge 2 angle', s.highlights, 'angleB', { min: 0, max: 360, step: 1, unit: '°', ...on });
+  ui.slider(m, 'Shine bands', s.highlights, 'gameShine', { min: 0, max: 10, step: 0.1, ...on, title: 'ZZZ: the painted shine bands on hair and clothes (1 is the game, higher fills the whole band)' });
+  ui.slider(m, 'Edge line', s.highlights, 'gameEdge', { min: 0, max: 1, step: 0.01, ...ui.pct, ...on, title: 'ZZZ: a thin light line round the outline, in each part\'s own rim colour' });
 
   /* ===== Color (looks) ===== */
   untilSkin(ui.header(L.look, 'Colour', { count: Object.keys(TABLES.looks).length }), ui.tiles(L.look, Object.keys(TABLES.looks).map((name) => ({ name, media: previewCanvas('look', name) })), {

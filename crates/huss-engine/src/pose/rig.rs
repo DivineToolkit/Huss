@@ -198,6 +198,13 @@ pub struct Rig {
     refined: bool,
     sample_cache: Option<(Vec<bool>, Vec<u32>)>,
     scratch: Vec<[f32; 10]>,
+
+    /// Blend shapes (face expressions), their current weights, and the first vertex plus bind
+    /// positions of the span they move (the mesh holds the morphed positions there).
+    morphs: Vec<huss_core::model::Morph>,
+    morph_by_hash: HashMap<u32, usize>,
+    morph_w: Vec<f32>,
+    morph_base: (usize, Vec<[f32; 3]>),
 }
 
 fn re(p: &str) -> Regex {
@@ -467,6 +474,15 @@ impl Rig {
             refined: false,
             sample_cache: None,
             scratch: Vec::new(),
+            morph_by_hash: model.morphs.iter().enumerate().map(|(i, m)| (m.hash, i)).collect(),
+            morph_w: vec![0.0; model.morphs.len()],
+            morph_base: {
+                let span = model.morphs.iter().flat_map(|m| m.vertices.iter().copied()).filter(|&v| (v as usize) < nv);
+                let lo = span.clone().min().unwrap_or(0) as usize;
+                let hi = span.max().map_or(lo, |v| v as usize + 1);
+                (lo, model.positions[lo..hi].to_vec())
+            },
+            morphs: model.morphs.clone(),
         };
         rig.update_world();
         rig.inverse_bind = rig.world.iter().map(|m| m.inverse()).collect();
@@ -483,7 +499,7 @@ impl Rig {
     fn find_named_bones(&mut self) {
         let buff = re("buffbone");
         let find = |r: &Regex| self.bones.iter().position(|b| r.is_match(&b.name) && !buff.is_match(&b.name));
-        self.head_bone = find(&re("^(c_)?head$")).or_else(|| find(&re("head")));
+        self.head_bone = find(&re(r"^(c_|bip\d* )?head$")).or_else(|| find(&re("head")));
         self.chest_bone = find(&re(r"^(c_)?(spine|chest)\d?$")).or_else(|| find(&re("spine|chest")));
         self.pelvis_bone = find(&re("pelvis|hip"));
         self.neck_bone = find(&re("neck"));
@@ -515,7 +531,8 @@ impl Rig {
             self.bones.iter().position(|b| side.is_match(&b.name) && r.is_match(&b.name) && !skip.is_match(&b.name))
         };
         let hand_re = re("hand|wrist");
-        for (k, side) in [re("^(l|left)[_ ]|_l$"), re("^(r|right)[_ ]|_r$")].iter().enumerate() {
+        // "l_upperarm", "upperarm_l", or 3ds Max Biped "Bip001 L UpperArm"
+        for (k, side) in [re(r"^(l|left)[_ ]|_l$|^bip\d* l "), re(r"^(r|right)[_ ]|_r$|^bip\d* r ")].iter().enumerate() {
             let shoulder = side_bone(side, &re("shoulder|upperarm|uparm|arm_upper"));
             let elbow = side_bone(side, &re("elbow|forearm|lowerarm|arm_lower"));
             let hand = elbow.and_then(|e| {
@@ -687,6 +704,53 @@ impl Rig {
         }
     }
 
+    /// Morph weights from a clip at a moment (shapes the clip does not drive go to 0).
+    fn sample_morphs(&self, clip: Option<&Clip>, time: f32, out: &mut [f32]) {
+        out.fill(0.0);
+        let Some(c) = clip else { return };
+        let t = time.max(0.0).min(c.duration);
+        for k in 0..c.morphs.len() {
+            if let Some(&i) = self.morph_by_hash.get(&c.morphs[k].hash) {
+                out[i] = c.sample_morph(k, t);
+            }
+        }
+    }
+
+    /// Sets the morph weights and rebuilds the morphed span of the mesh when they changed.
+    fn set_morph_weights(&mut self, w: Vec<f32>) {
+        if w == self.morph_w {
+            return;
+        }
+        let (lo, base) = (self.morph_base.0, &self.morph_base.1);
+        let span = &mut self.mesh.positions[lo..lo + base.len()];
+        span.copy_from_slice(base);
+        for (m, &k) in self.morphs.iter().zip(&w) {
+            if k.abs() < 1e-4 {
+                continue;
+            }
+            for (&v, d) in m.vertices.iter().zip(&m.deltas) {
+                if let Some(p) = span.get_mut((v as usize).wrapping_sub(lo)) {
+                    p[0] += d[0] * k;
+                    p[1] += d[1] * k;
+                    p[2] += d[2] * k;
+                }
+            }
+        }
+        self.morph_w = w;
+    }
+
+    /// The morphed span of the mesh (first vertex, positions) to draw in place of the bind ones;
+    /// None when the model has no blend shapes.
+    pub fn morphed(&self) -> Option<(usize, &[[f32; 3]])> {
+        let (lo, n) = (self.morph_base.0, self.morph_base.1.len());
+        (n > 0).then(|| (lo, &self.mesh.positions[lo..lo + n]))
+    }
+
+    /// Current weight per blend shape name (for tools and tests).
+    pub fn morph_weights(&self) -> impl Iterator<Item = (&str, f32)> {
+        self.morphs.iter().zip(&self.morph_w).map(|(m, &w)| (m.name.as_str(), w))
+    }
+
     /// Bind pose + `self.clip` at `self.time` + adjustments and tweaks (Character.applyPose).
     pub fn apply_pose(&mut self) {
         let clip = self.clip.clone();
@@ -699,6 +763,19 @@ impl Rig {
         self.rest();
         if let Some(c) = clip {
             self.sample_clip(c, time);
+        }
+        if !self.morphs.is_empty() {
+            let mut w = vec![0.0; self.morphs.len()];
+            self.sample_morphs(clip, time, &mut w);
+            if let Some(nx) = next.as_ref().filter(|n| n.weight > 0.0) {
+                let mut w2 = vec![0.0; w.len()];
+                self.sample_morphs(Some(nx.clip), nx.time, &mut w2);
+                let k = nx.weight.min(1.0);
+                for (a, b) in w.iter_mut().zip(&w2) {
+                    *a += (b - *a) * k;
+                }
+            }
+            self.set_morph_weights(w);
         }
         if let Some(nx) = next.filter(|n| n.weight > 0.0) {
             // three keeps the first pose in Float32Arrays

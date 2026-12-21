@@ -12,6 +12,7 @@ tauri-build = { version = "2.8.1", features = [] }
 huss-core = { path = "../crates/huss-core" }
 huss-league = { path = "../crates/huss-league" }
 huss-deadlock = { path = "../crates/huss-deadlock" }
+huss-zzz = { path = "../crates/huss-zzz" }
 huss-thumb = { path = "../crates/huss-thumb" }
 tauri = { version = "2.13.1", features = [] }
 tauri-plugin-dialog = "2.9.0"

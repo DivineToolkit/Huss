@@ -298,6 +298,10 @@ pub struct Highlights {
     pub color_b: String,
     pub angle_b: f32,
     pub strength_b: f32,
+    /// Game-shaded parts (ZZZ): how strong the game's shine bands are (1 = the game's own).
+    pub game_shine: f32,
+    /// Game-shaded parts (ZZZ): a thin light line round the silhouette, in each part's rim colour.
+    pub game_edge: f32,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
