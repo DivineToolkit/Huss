@@ -816,16 +816,12 @@ fn vs_outline(v: VIn) -> OOut {
     let n = normalize((f.view * vec4(s.nor, 0.0)).xyz);
     // the game keeps each vertex's outline width in its colour's red (128 = as drawn, 0 = none)
     var w = OUTLINE_WIDTH * length(mv.xyz) * part.extra.z * v.color.r * 2.0;
-    var back = 0.0;
     if (part.game.x > 0.5) {
-        // the material's own width (`_Outline` x `_OutlineWidth`), and the game's depth push: the vertex's blue
-        // times `_MaxOutlineZOffset` (game metres), toward the camera's far side, not on the face
+        // the material's own width (`_Outline` x `_OutlineWidth`). No `_MaxOutlineZOffset` push: it would read the
+        // vertex blue as a weight, but the game keeps bit flags there (see game_standard / game_face)
         w *= gm.v[3].z;
-        if (part.game.x < 1.5) {
-            back = v.color.b * gm.v[3].w * ZZZ_UNITS;
-        }
     }
-    o.clip = f.proj * vec4(mv.xyz + n * w + normalize(mv.xyz) * back, 1.0);
+    o.clip = f.proj * vec4(mv.xyz + n * w, 1.0);
     o.uv = v.uv;
     o.normal = n;
     o.color = v.color;

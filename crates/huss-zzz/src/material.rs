@@ -122,7 +122,7 @@ impl Mat {
         p[1] = [self.f("_SpecIntensity", 0.0), self.f("_Metallic", 0.0), self.f("_Glossiness", 1.0), self.f("_BumpScale", 1.0)];
         p[2] = [self.f("_SkinMatId", -1.0), self.f("_HairMatId", -1.0), self.f("_NoseLineHoriDisp", 0.92), self.f("_NoseLineLkDnDisp", 0.62)];
         // the face's facing comes from the root bone (index + 1)
-        // outline: `_Outline` switches it, `_OutlineWidth` scales it, `_MaxOutlineZOffset` (game metres) pushes it back
+        // outline: `_Outline` switches it, `_OutlineWidth` scales it; `_MaxOutlineZOffset` (game metres) kept but unused
         let outline = if self.f("_Outline", 1.0) > 0.0 { self.f("_OutlineWidth", 1.0) } else { 0.0 };
         p[3] = [self.f("_ShadowColorFadeByZ", 0.0), 1.0, outline, self.f("_MaxOutlineZOffset", 0.0)];
         let white = [1.0f32; 4];
