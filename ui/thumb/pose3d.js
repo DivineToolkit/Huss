@@ -6,7 +6,8 @@
 //   p.close()  // the same as Cancel (the editor closing, or leaving Thumbnail mode)
 //
 // size   the shape of the render the view becomes (the 3D view is framed to it).
-// view   where to start: { eye, target, clip, time, adjust } (as captured), or null for the 3D view as it is.
+// view   where to start: { eye, target, clip, time, adjust, tweaks } (as captured), or null for the 3D view as it is.
+//        Joints can be turned here too ("Edit on picture"): the turns are kept in the view as `tweaks`.
 // look   settings JSON to show while posing (e.g. the Showcase's warm studio light), or null.
 // keep   true: the 3D view keeps the new pose and camera afterwards (the template's character is the 3D view);
 //        false: the 3D view goes back to what it was, the pose lives only in the thumbnail.
@@ -24,6 +25,7 @@ export function captureView(ctx) {
   return {
     eye: Array.from(cam.eye), target: Array.from(cam.target), fov: cam.fov,
     clip: S.clipIndex, time: S.time, adjust: { ...S.adjust }, parts: (S.parts || []).map((p) => !!p.visible),
+    tweaks: ctx.engine.tweaks?.() ?? '{}',
   };
 }
 
@@ -44,6 +46,7 @@ export function openPose3D(ctx, opts = {}) {
     ctx.selectAnimation(v.clip ?? -1, v.time ?? 0);
     Object.assign(S.adjust, v.adjust || {});
     engine.setAdjust(S.adjust);
+    if (v.tweaks != null) engine.setTweaks?.(v.tweaks);
     engine.setCamera(...v.eye, ...v.target);
   }
   if (opts.look) engine.setSettings(opts.look);
@@ -113,6 +116,8 @@ export function openPose3D(ctx, opts = {}) {
         $('progress-bar').style.width = engine.progress() * 100 + '%';
       }
     } catch (err) { console.error('render', err); }
+    // the joint dots (Edit on picture): the app's own loop, which draws them in Picture mode, rests here
+    if (ctx.overlayDirty) ctx.drawOverlay?.();
   };
   raf = requestAnimationFrame(tick);
 
@@ -132,6 +137,7 @@ export function openPose3D(ctx, opts = {}) {
     cancelAnimationFrame(raf);
     document.removeEventListener('keydown', onKey, true);
     if (S.poseMode) ctx.setPoseMode(false);
+    ctx.drawOverlay?.(); // clears the dots
     ctx.exportSize = exportSize;
     if (restore) {
       engine.setSettings(before.settings);
@@ -139,6 +145,7 @@ export function openPose3D(ctx, opts = {}) {
       ctx.selectAnimation(b.clip ?? -1, b.time ?? 0);
       Object.assign(S.adjust, b.adjust);
       engine.setAdjust(S.adjust);
+      engine.setTweaks?.(b.tweaks ?? '{}');
       engine.setCamera(...b.eye, ...b.target);
       S.framing = before.framing; S.angle = before.angle;
     } else if (opts.look) engine.setSettings(before.settings);

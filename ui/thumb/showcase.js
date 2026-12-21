@@ -887,12 +887,14 @@ export async function openShowcase(host, ctx, panes = {}, opts = {}) {
     return {
       eye: Array.from(cam.eye), target: Array.from(cam.target), fov: cam.fov,
       clip: S.clipIndex, time: S.time, adjust: { ...S.adjust }, parts: (S.parts || []).map((p) => !!p.visible),
+      tweaks: engine.tweaks?.() ?? '{}',
     };
   };
   function applyView(v) {
     engine.setClip(v.clip ?? -1, v.time ?? 0);
     engine.setAdjust({ ...S.adjust, ...(v.adjust || {}) });
     (v.parts || []).forEach((shown, i) => { if (S.parts?.[i]) engine.setPartShown(i, shown); });
+    engine.setTweaks?.(v.tweaks ?? '{}'); // a shot posed before joint turns were kept has none
     engine.setCamera(...v.eye, ...v.target);
   }
   /** The starting views from the 3D view's pose: a close-up facing the camera, and a waist-up from the right. */

@@ -35,9 +35,10 @@
 .tp-head .seg { display: flex; width: 100%; }
 .tp-head .seg > button { flex: 1 1 0; padding: 0 6px; font-size: 12.5px; }
 body.thumb-posing #left .pane[data-tool=pose] > .find { margin-top: 20px; }
-/* while posing: no joint editing and no model switches (they belong to Picture mode) */
-body.thumb-posing #right .pane[data-tool=pose] > details,
-body.thumb-posing #right .pane[data-tool=pose] > .group:has(#btn-pose) { display: none; }
+/* while posing: no model switches (they belong to Picture mode); joints can be turned */
+body.thumb-posing #right .pane[data-tool=pose] > details { display: none; }
+/* the joint hint (viewport.js #hint) takes the place of the camera hint while the dots show */
+body.thumb-posing #viewport:has(#overlay.joints) .tp-hint { display: none; }
 .tp-hint { position: absolute; left: 0; right: 0; bottom: 7px; display: flex; justify-content: center; color: var(--text-3); font-size: 11.5px; line-height: 16px; pointer-events: none; }
 /* the shot's edges, so the crop shows against the dark around it */
 body.thumb-posing #frame { box-shadow: 0 0 0 1px rgb(255 255 255 / .1); }
