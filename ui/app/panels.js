@@ -47,7 +47,7 @@ const FINISH_INFO = {
 const previews = { look: new Map(), camera: new Map(), light: new Map(), finish: new Map() };
 const stale = { look: true, camera: true, light: true, finish: true };
 let previewTimer = 0, previewBusy = false;
-function previewCanvas(tool, name, w = 160, h = 200) {
+function previewCanvas(tool, name, w = 176, h = 208) {
   const c = ui.el('canvas', { width: w, height: h });
   previews[tool].set(name, c.getContext('2d'));
   return c;

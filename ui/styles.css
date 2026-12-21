@@ -515,6 +515,17 @@ input.switch:focus-visible { outline: 2px solid var(--accent); outline-offset: 2
 #left .tile .n .star { flex: none; display: grid; color: var(--text-2); }
 #left .tile.on .n .star { color: var(--text); }
 #left .tile .n small { font-size: 11.5px; color: var(--text-3); font-variant-numeric: tabular-nums; }
+/* every picker shows its pictures at one size (the pose tiles' 176 × 208), so the grid keeps its rhythm between tabs */
+#left .pane:is([data-tool=camera], [data-tool=light], [data-tool=look], [data-tool=finish]) .tile .img { aspect-ratio: 176 / 208; }
+/* pose tiles: the name has the whole row and may take two lines; the star and the length sit on the picture's
+   bottom corners as small dark badges; the full name is in the tooltip */
+#pose-grid .tile .img { position: relative; }
+#pose-grid .tile .n { align-items: flex-start; }
+#pose-grid .tile .n > span { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; white-space: normal; overflow-wrap: anywhere; line-height: 16px; }
+#pose-grid .tile .img :is(.star, .dur) { position: absolute; bottom: 6px; height: 18px; border-radius: 5px; background: rgb(6 6 7 / .72); color: var(--text-2); pointer-events: none; }
+#pose-grid .tile .img .star { left: 6px; display: grid; place-items: center; width: 18px; }
+#pose-grid .tile .img .dur { right: 6px; padding: 0 5px; font: 500 11px/18px "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; font-variant-numeric: tabular-nums; }
+#pose-grid .tile:is(:hover, .on) .img :is(.star, .dur) { color: var(--text); }
 
 /* floating bar: 6 in from both ends, 32px items, chips with the radius its padding asks for */
 #floatbar { padding: 0 6px; }
