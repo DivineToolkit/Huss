@@ -1,0 +1,62 @@
+/* Picture mode and the app shell (sprint/picture). Loaded right after styles.css, so these rules win ties.
+   Same rhythm as everywhere: inset 12, rows 32, 6 between rows, 8 under a heading, 20 between sections, radius 8. */
+
+/* ------------------------------------------------------------ pose tiles */
+
+/* a tile waits for its render with a quiet sheen instead of an empty black box */
+#pose-grid .tile:not(.drawn) .img { background: linear-gradient(100deg, var(--bg) 30%, #141416 50%, var(--bg) 70%) 0 0 / 300% 100%; animation: tile-wait 1.4s linear infinite; }
+@keyframes tile-wait { from { background-position: 100% 0; } to { background-position: -50% 0; } }
+@media (prefers-reduced-motion: reduce) { #pose-grid .tile:not(.drawn) .img { animation: none; } }
+
+/* the partial animations (aim and shoot layers) under their own heading, across both columns */
+.tiles-sub { grid-column: 1 / -1; display: flex; flex-direction: column; gap: 2px; margin: 12px 0 0; }
+.tiles-sub b { height: var(--row); display: flex; align-items: center; font-size: 14px; font-weight: 600; color: var(--text); }
+.tiles-sub span { margin: -6px 0 2px; color: var(--text-3); font-size: 12px; line-height: 16px; text-wrap: pretty; }
+#pose-grid .tiles-sub ~ .tile .img canvas { opacity: .7; }
+#pose-grid .tiles-sub ~ .tile:is(:hover, .on) .img canvas { opacity: 1; }
+
+/* ------------------------------------------------------------ the view */
+
+/* the picture's edge: a hairline ring, so the export's own shape reads against the dark around it */
+#frame::after { content: ""; position: absolute; inset: -1px; border-radius: 1px; box-shadow: 0 0 0 1px rgb(255 255 255 / .06); pointer-events: none; }
+/* size and format on the picture's bottom edge (viewport.js places it), its two ends under the picture's corners */
+#readout { justify-content: space-between; gap: 12px; height: 16px; line-height: 16px; font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; }
+#readout span { overflow: hidden; text-overflow: ellipsis; }
+body.empty #readout { display: none; }
+
+/* the floating bar's toggles (guides): on = the raised chip, like the mode switch */
+#floatbar button.icon.on { background: var(--bg-3); color: var(--text); box-shadow: 0 0 0 1px var(--bg-4); }
+#floatbar button.icon:disabled { opacity: .35; }
+
+/* no skin: a mark above the prompt, the buttons 16 under it, the recent skins 28 under those */
+#empty .empty-mark { display: grid; place-items: center; width: 56px; height: 56px; margin-bottom: 16px; border-radius: 14px; background: var(--bg-2); color: var(--icon); box-shadow: inset 0 0 0 1px rgb(255 255 255 / .04); }
+#empty .empty-mark svg { width: 24px; height: 24px; }
+#empty h1 { font-size: 18px; font-weight: 600; line-height: 24px; margin-bottom: 6px; }
+#empty .row > button { height: var(--row); min-height: var(--row); padding: 0 12px; }
+
+/* ------------------------------------------------------------ timeline */
+
+#btn-best svg { color: var(--icon); width: 14px; height: 14px; }
+#btn-best:hover:not(:disabled) svg { color: var(--text); }
+/* the playhead: a 2px line with a small cap, the past a faint wash */
+#phl { border-radius: 1px; box-shadow: 0 0 0 1px rgb(0 0 0 / .35); }
+#phl::before { content: ""; position: absolute; top: 0; left: -3px; width: 8px; height: 4px; border-radius: 0 0 3px 3px; background: var(--hi); }
+/* under the pointer: where a click would land, with its frame number */
+#hover-line { position: absolute; top: 0; bottom: 0; width: 1px; background: rgb(255 255 255 / .4); pointer-events: none; }
+#hover-tag { position: absolute; bottom: 3px; left: 4px; height: 16px; padding: 0 5px; border-radius: 4px; background: rgb(6 6 7 / .85); color: var(--text); font: 500 11px/16px "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; font-variant-numeric: tabular-nums; white-space: nowrap; }
+#hover-line.flip #hover-tag { left: auto; right: 4px; }
+#track[data-drag] #hover-line { display: none; }
+#empty p.formats { margin-top: 2px; color: var(--text-3); font-size: 12px; }
+
+/* ------------------------------------------------------------ export bar */
+/* the picture's size and quality as labelled boxes, the main action, then the other exports in a quieter row */
+.exportbar .ctl.box.pick .select-trigger { max-width: 70%; }
+#export-bar .btns:last-child > button { background: var(--bg-2); color: var(--text-2); font-weight: 500; }
+#export-bar .btns:last-child > button:hover:not(:disabled) { background: var(--bg-3); color: var(--text); }
+
+/* ------------------------------------------------------------ shell: narrower side panels on small windows */
+/* full width from 1500 px up; on a 1280 window the picture keeps ~100 px more */
+#main { grid-template-columns: clamp(264px, 20vw, 300px) minmax(0, 1fr) clamp(292px, 22vw, 330px); }
+/* the best frame's 2px mark is easier to hit with 5px of grab room each side */
+#best-mark { cursor: pointer; }
+#best-mark::after { content: ""; position: absolute; top: 0; bottom: 0; left: -5px; right: -5px; }

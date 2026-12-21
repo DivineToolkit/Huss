@@ -4,6 +4,7 @@
   <meta charset="utf-8">
   <title>Huss</title>
   <link rel="stylesheet" href="styles.css">
+  <link rel="stylesheet" href="css/picture.css">
   <link rel="stylesheet" href="css/thumb.css">
 </head>
 <body class="empty boot" data-mode="picture">
@@ -48,6 +49,7 @@
           <span class="fb-sep"></span>
           <button id="btn-undo" type="button" class="icon" data-icon="undo-2" aria-label="Undo" title="Undo (Ctrl Z)" disabled></button>
           <button id="btn-redo" type="button" class="icon" data-icon="redo-2" aria-label="Redo" title="Redo (Ctrl Y)" disabled></button>
+          <button id="btn-guides" type="button" class="icon picture-only" data-icon="grid" aria-label="Guides" title="Thirds guides (G)"></button>
           <button id="btn-live" type="button" class="icon" data-icon="monitor-play" aria-label="Deadlock live" title="Deadlock live&#10;Opens the live panel beside the game" hidden></button>
         </div>
         <div id="readout"><span id="ro-left"></span><span id="ro-right"></span></div>
@@ -59,10 +61,12 @@
         <!-- W4 mounts the thumbnail editor here (Thumbnail mode replaces the 3D view) -->
         <div id="thumb-host" hidden></div>
         <div id="empty">
+          <span class="empty-mark" data-icon="folder-open"></span>
           <h1>Open a skin</h1>
-          <p>Drop a .fantome, .modpkg, .wad.client, .vpk or .zip file here, or a folder.</p>
+          <p>Drop a skin file or folder anywhere on the window.</p>
+          <p class="formats">.fantome, .modpkg, .wad.client, .vpk or .zip</p>
           <div class="row">
-            <button id="btn-open-file" type="button" class="primary" data-icon="folder-open">Open skin file…</button>
+            <button id="btn-open-file" type="button" class="primary" data-icon="folder-open" title="Ctrl O">Open skin file…</button>
             <button id="btn-open-folder" type="button" data-icon="folder">Open unpacked folder…</button>
           </div>
           <div id="recent"></div>
@@ -79,7 +83,7 @@
             <button id="btn-play" type="button" class="icon" data-icon="play" aria-label="Play" title="Play (Space)"></button>
             <button id="btn-next" type="button" class="icon" data-icon="skip-forward" aria-label="Next frame" title="Next frame (Right)"></button>
           </div>
-          <button id="btn-best" type="button" title="Best frame (B)" disabled>Best</button>
+          <button id="btn-best" type="button" data-icon="star" title="Best frame (B)&#10;The frame where the pose strains the skin least" disabled>Best</button>
           <span id="clip-name"></span>
           <span id="clip-meta" class="dim"></span>
           <span class="grow"></span>
@@ -91,6 +95,7 @@
           <div id="past"></div>
           <div id="best-mark" hidden title="Best frame"></div>
           <div id="phl"></div>
+          <div id="hover-line" hidden><span id="hover-tag"></span></div>
         </div>
       </div>
     </section>
