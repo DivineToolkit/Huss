@@ -35,15 +35,40 @@ function toFrame(px, w, h) {
 /** A choice of one in the panels' style: [[value, label], ...] */
 function choice(ui, host, label, key, items, onPick) {
   const g = ui.el('div', { class: 'group' }, [ui.el('h3', { text: label })]);
-  const row = ui.el('div', { class: 'seg full' });
-  const paint = () => { for (const b of row.children) b.classList.toggle('on', b.dataset.v === String(opts[key])); };
+  const row = ui.el('div', { class: 'seg full', role: 'radiogroup', 'aria-label': label });
+  const paint = () => { for (const b of row.children) { const on = b.dataset.v === String(opts[key]); b.classList.toggle('on', on); b.setAttribute('aria-checked', String(on)); } };
   for (const [v, text] of items) {
-    row.append(ui.el('button', { type: 'button', 'data-v': String(v), text, onclick: () => { opts[key] = v; paint(); onPick?.(); } }));
+    row.append(ui.el('button', { type: 'button', role: 'radio', 'data-v': String(v), text, onclick: () => { opts[key] = v; paint(); onPick?.(); } }));
   }
   paint();
   g.append(row);
   host.append(g);
   return g;
+}
+
+/* ------------------------------------------------------------ the preview: a few light frames going round */
+
+const PREVIEW_FRAMES = 24;
+/**
+ * Renders PREVIEW_FRAMES small frames once around (2 samples, no idle) into ImageData, the camera put back after
+ * each run. stop() ends it early; done resolves when the camera is back.
+ */
+function renderPreview(w, h, onFrame) {
+  const engine = ctx.engine, cam = engine.camera();
+  const [ex, ey, ez] = cam.eye, [tx, ty, tz] = cam.target, dx = ex - tx, dz = ez - tz;
+  let stopped = false;
+  const done = (async () => {
+    try {
+      for (let f = 0; f < PREVIEW_FRAMES && !stopped; f++) {
+        const a = 2 * Math.PI * f / PREVIEW_FRAMES, c = Math.cos(a), s = Math.sin(a);
+        engine.setCamera(tx + dx * c - dz * s, ey, tz + dx * s + dz * c, tx, ty, tz);
+        const pic = await engine.renderStill(w, h, 2, null, false);
+        if (stopped) break;
+        onFrame(f, new ImageData(new Uint8ClampedArray(pic.pixels.buffer, pic.pixels.byteOffset, pic.pixels.byteLength), pic.width, pic.height));
+      }
+    } catch (e) { console.info('turntable preview:', e); } finally { engine.setCamera(ex, ey, ez, tx, ty, tz); ctx.touchPreviews?.(); }
+  })();
+  return { stop() { stopped = true; return done; }, done };
 }
 
 let running = false;
@@ -53,33 +78,67 @@ export async function openTurntable() {
   Object.assign(opts, (await getKey(KEY)) || {});
   const { openSheet, hint } = await import('../video.js');
   const ui = ctx.ui;
-  let abort = null;
-  const d = openSheet(ctx, 'Turntable', { cls: 'small', text: 'The camera goes once around the character. The video loops, so it can play on repeat.', onClose: () => abort?.abort() });
+  let abort = null, preview = null, timer = 0;
+  const d = openSheet(ctx, 'Turntable', {
+    cls: 'vturn', enter: true,
+    text: 'The camera goes once around the character. The video loops, so it can play on repeat.',
+    onClose: () => { abort?.abort(); clearInterval(timer); preview?.stop(); },
+  });
+
+  /* ----- the preview, in the export's shape, on the background it will have ----- */
+  const [ew, eh] = ctx.exportSize();
+  const pw = 360, ph = Math.max(2, Math.round(pw * eh / ew / 2) * 2);
+  const view = ui.el('canvas', { width: pw, height: ph });
+  const loading = ui.el('span', { class: 'vturn-state' }, [ui.el('span', { class: 'spin' }), ui.el('span', { text: 'Drawing the preview' })]);
+  const stage = ui.el('div', { class: 'vturn-stage', 'aria-label': 'Preview' }, [view, loading]);
+  view.style.aspectRatio = `${ew} / ${eh}`;
+  d.body.append(stage);
+  const frames = new Array(PREVIEW_FRAMES).fill(null);
+  const g = view.getContext('2d');
+  let k = 0;
+  const step = () => {
+    // turning to the left the frames run forwards, to the right backwards
+    const ready = frames.filter(Boolean).length;
+    if (ready < PREVIEW_FRAMES) return;
+    k = (k + (opts.dir === 'left' ? 1 : PREVIEW_FRAMES - 1)) % PREVIEW_FRAMES;
+    g.putImageData(frames[k], 0, 0);
+  };
+  const pace = () => { clearInterval(timer); timer = setInterval(step, (opts.seconds * 1000) / PREVIEW_FRAMES); };
+  const paintStage = () => {
+    const [r, gg, b] = BACKS[opts.back] || BACKS.black;
+    stage.style.setProperty('--vturn-back', opts.format === 'mp4' ? `rgb(${r} ${gg} ${b})` : '');
+    stage.classList.toggle('see', opts.format !== 'mp4');
+  };
+
+  /* ----- the choices: how it moves on the left, what comes out on the right ----- */
+  const cols = [ui.el('div', { class: 'vcol' }), ui.el('div', { class: 'vcol' })];
+  d.body.append(ui.el('div', { class: 'vcols' }, cols));
   const where = ui.el('span', { class: 'vwhere' });
   const info = () => {
     const [w, h] = size();
     where.textContent = `${w} × ${h} · ${opts.seconds * FPS} frames`;
     backs.hidden = opts.format !== 'mp4';
     note.hidden = opts.format === 'mp4';
+    paintStage();
   };
-  choice(ui, d.body, 'Length', 'seconds', [[4, '4 s'], [6, '6 s'], [8, '8 s'], [12, '12 s']], info).style.marginTop = '0';
-  choice(ui, d.body, 'Turn', 'dir', [['left', 'To the left'], ['right', 'To the right']]);
-  choice(ui, d.body, 'Format', 'format', [['mp4', 'MP4'], ['mov', 'MOV'], ['gif', 'GIF']], info);
-  const backs = choice(ui, d.body, 'Background', 'back', [['black', 'Black'], ['grey', 'Grey'], ['white', 'White'], ['green', 'Green']]);
-  const note = hint(ui, 'MOV and GIF keep the background see-through.');
-  d.body.append(note);
-  choice(ui, d.body, 'Quality', 'quality', [[16, 'Draft'], [48, 'High'], [128, 'Best']]);
+  choice(ui, cols[0], 'Length', 'seconds', [[4, '4 s'], [6, '6 s'], [8, '8 s'], [12, '12 s']], () => { info(); pace(); });
+  choice(ui, cols[0], 'Turn', 'dir', [['left', 'Left'], ['right', 'Right']]);
   const idleWrap = ui.el('div', { class: 'group' });
-  ui.toggle(idleWrap, 'Play the idle while it turns', opts, 'idle', { title: 'The pose moves too. The loop can jump a little where the idle starts over' });
-  if (S.clipIndex >= 0) d.body.append(idleWrap);
+  ui.toggle(idleWrap, 'Play the idle', opts, 'idle', { title: 'Play the idle while it turns\nThe pose moves too. The loop can jump a little where the idle starts over' });
+  if (S.clipIndex >= 0) cols[0].append(idleWrap);
+  choice(ui, cols[1], 'Format', 'format', [['mp4', 'MP4'], ['mov', 'MOV'], ['gif', 'GIF']], info);
+  const backs = choice(ui, cols[1], 'Background', 'back', [['black', 'Black'], ['grey', 'Grey'], ['white', 'White'], ['green', 'Green']], paintStage);
+  const note = hint(ui, 'MOV and GIF keep the background see-through.');
+  note.classList.add('vturn-note');
+  cols[1].append(note);
+  choice(ui, cols[1], 'Quality', 'quality', [[16, 'Draft'], [48, 'High'], [128, 'Best']]);
 
+  /* ----- the footer: the size, Cancel, Export; while it renders, its progress in their place ----- */
   const pFill = ui.el('span', { class: 'fill' }), pText = ui.el('span', { class: 'lbl' }), pVal = ui.el('span', { class: 'val' });
-  const progress = ui.el('div', { class: 'ctl box vprogress', role: 'progressbar', hidden: true }, [pFill, pText, pVal]);
-  progress.style.marginTop = '20px';
-  d.body.append(progress);
-  const cancel = ui.el('button', { type: 'button', text: 'Cancel', onclick: () => (abort ? abort.abort() : d.close()) });
+  const progress = ui.el('div', { class: 'ctl box vprogress', role: 'progressbar', 'aria-valuemin': '0', 'aria-valuemax': '100', hidden: true }, [pFill, pText, pVal]);
+  const cancel = ui.el('button', { type: 'button', text: 'Cancel', onclick: () => (abort ? (abort.abort(), cancel.disabled = true, pText.textContent = 'Stopping') : d.close()) });
   const go = ui.el('button', { type: 'button', class: 'primary', 'data-icon': 'clapperboard', text: 'Export turntable' });
-  d.foot.append(where, cancel, go);
+  d.foot.append(where, progress, cancel, go);
   info();
 
   go.addEventListener('click', async () => {
@@ -90,13 +149,23 @@ export async function openTurntable() {
     const name = [clean(S.modelLabel) || 'skin', 'turntable', `${w}x${h}`].join('_') + '.' + opts.format;
     const out = await ctx.invoke('pick_save', { name, ext: opts.format });
     if (!out) return;
+    // the preview turns the same camera: it stops and puts the camera back first
+    clearInterval(timer);
+    await preview?.stop();
     abort = new AbortController();
     for (const b of d.body.querySelectorAll('button, input')) b.disabled = true;
-    go.hidden = true;
+    d.sheet.classList.add('busy');
+    go.hidden = true; where.hidden = true;
     progress.hidden = false;
-    const step = (text, f, val = '') => { pText.textContent = text; pVal.textContent = val; pFill.style.width = f * 100 + '%'; ctx.busy(text); };
+    cancel.textContent = 'Stop';
+    const show = (text, f, val = '') => {
+      pText.textContent = text; pVal.textContent = val; pFill.style.width = f * 100 + '%';
+      progress.setAttribute('aria-valuenow', String(Math.floor(f * 100)));
+      progress.classList.toggle('busy', f === 0 || f === 1);
+      ctx.busy(text);
+    };
     let path = null, error = null;
-    try { path = await render(out, w, h, abort.signal, step); } catch (e) { error = String(e?.message || e); console.error(e); }
+    try { path = await render(out, w, h, abort.signal, show); } catch (e) { error = String(e?.message || e); console.error(e); }
     const stopped = abort.signal.aborted;
     abort = null;
     ctx.busy(null);
@@ -106,6 +175,13 @@ export async function openTurntable() {
     else if (error) ctx.toast('Turntable export failed: ' + error, 'error');
   });
   d.show();
+
+  // the preview draws after the dialog is up; it shows the first frame as soon as there is one
+  preview = renderPreview(pw, ph, (f, img) => {
+    frames[f] = img;
+    if (f === 0) g.putImageData(img, 0, 0);
+    if (frames.every(Boolean)) { loading.hidden = true; stage.classList.add('ready'); pace(); }
+  });
 }
 
 async function render(out, w, h, signal, step) {
@@ -138,7 +214,7 @@ async function render(out, w, h, signal, step) {
       if (sending) await sending;
       sending = ctx.invoke('video_frame', raw, { headers: { 'x-id': id } });
       const done = f + 1, left = (performance.now() - t0) / done * (frames - done) / 1000;
-      step(`Frame ${done} of ${frames}`, done / frames, done > 4 ? (left < 90 ? `${Math.ceil(left)} s left` : `${Math.ceil(left / 60)} min left`) : '');
+      step(`Rendering ${Math.floor(done / frames * 100)}%`, done / frames, done > 4 ? (left < 90 ? `${Math.ceil(left)} s left` : `${Math.ceil(left / 60)} min left`) : '');
     }
     if (sending) await sending;
     if (!signal.aborted) step(opts.format === 'gif' ? 'Making the GIF' : 'Finishing the video', 1);

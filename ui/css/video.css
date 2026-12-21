@@ -1,0 +1,123 @@
+/* Video mode: the player (Loop, safe areas), Camera path tiles, the Map panel, the export bar's render state, and
+   the Turntable and map background dialogs. Loaded after styles.css. Sizes follow the panels: inset 12, rows 32,
+   6 between rows, 8 under a heading, 20 between sections, radius 8. */
+
+/* ------------------------------------------------------------ the player */
+/* Loop sits in the transport group, the guides button ends the timeline's top row; both only in Video */
+body:not([data-mode=video]) :is(#btn-loop, #btn-safe, .vsafe) { display: none !important; }
+#timeline #btn-safe { flex: none; width: var(--row); height: var(--row); min-height: var(--row); border-radius: var(--r); }
+#timeline button.vplayer.on { background: var(--bg-3); color: var(--text); box-shadow: 0 0 0 1px var(--bg-4); }
+#timeline .btn-group > button.vplayer.on { background: var(--bg-3); }
+#timeline button.vplayer.on:hover:not(:disabled) { background: var(--bg-4); }
+
+/* the safe areas over the picture: action safe 93%, title safe 90%, a small centre cross */
+.vsafe { position: absolute; inset: 0; z-index: 2; pointer-events: none; }
+.vsafe > i { position: absolute; display: block; }
+.vsafe > .action { inset: 3.5%; border: 1px solid rgb(255 255 255 / .28); }
+.vsafe > .title { inset: 5%; border: 1px dashed rgb(255 255 255 / .2); }
+.vsafe > .mid { left: 50%; top: 50%; width: 16px; height: 16px; margin: -8px 0 0 -8px;
+  background: linear-gradient(rgb(255 255 255 / .35), rgb(255 255 255 / .35)) center / 1px 100% no-repeat,
+              linear-gradient(rgb(255 255 255 / .35), rgb(255 255 255 / .35)) center / 100% 1px no-repeat; }
+body.rendering .vsafe { display: none; }
+
+/* ------------------------------------------------------------ Camera path tiles */
+/* name and length on one line (as the animation tiles), what the move does under it */
+#left .vmoves .tile .desc { display: block; padding: 0 6px 6px; margin-top: -2px; color: var(--text-3); font-size: 11.5px; line-height: 16px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#left .vmoves .tile.on .desc { color: var(--text-2); }
+#left .vmoves .tile .img { position: relative; }
+/* the flipbook's place in the move, while the pointer is on the tile */
+#left .vmoves .tile .vrun { position: absolute; left: 0; bottom: 0; width: 0; height: 2px; background: var(--text); opacity: 0; transition: opacity .15s; }
+#left .vmoves .tile.flip .vrun { opacity: .8; }
+/* before its frames are drawn: a calm sheen instead of an empty black box */
+#left .vmoves .tile.waiting .img::after { content: ""; position: absolute; inset: 0; background: linear-gradient(100deg, transparent 30%, rgb(255 255 255 / .05) 50%, transparent 70%) 0 0 / 220% 100%; animation: vsheen 1.4s linear infinite; }
+@keyframes vsheen { from { background-position: 120% 0; } to { background-position: -120% 0; } }
+@media (prefers-reduced-motion: reduce) { #left .vmoves .tile.waiting .img::after { animation: none; } }
+
+/* ------------------------------------------------------------ Map: scene cards in groups */
+/* a group's name like the right panel's headings: 20 above (none for the first), 8 under */
+#left .vscenes > h3.vgroup { display: flex; align-items: center; height: 16px; margin: 20px 0 8px; color: var(--text-2); font: 600 11px/16px "Segoe UI", system-ui, sans-serif; letter-spacing: .05em; text-transform: uppercase; }
+#left .vscenes > h3.vgroup:first-child, #left .vscenes > h3.vgroup:nth-child(1 of :not([hidden])) { margin-top: 0; }
+#left .scenes .tile .img { position: relative; }
+#left .scenes .tile .img img { transition: transform .4s var(--ease), filter .2s; }
+#left .scenes .tile:hover:not(:disabled) .img img { transform: scale(1.04); }
+#left .scenes .tile .desc { display: block; padding: 0 6px 6px; margin-top: -2px; color: var(--text-3); font-size: 11.5px; line-height: 16px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#left .scenes .tile.on .desc { color: var(--text-2); }
+/* the card whose map is loading: its picture dims under a spinner */
+#left .scenes .tile .vload { position: absolute; inset: 0; display: grid; place-items: center; background: rgb(6 6 7 / .55); opacity: 0; transition: opacity .2s; pointer-events: none; }
+#left .scenes .tile .vload .spin { width: 18px; height: 18px; }
+#left .scenes .tile.loading .vload { opacity: 1; }
+#left .scenes .tile.loading::after { display: none; } /* the tick comes once it is up */
+
+/* ------------------------------------------------------------ Map: the minimap well */
+#right .vmini { position: relative; margin: var(--row-gap) 0; border-radius: var(--r); background: var(--win); overflow: hidden; }
+#right .vmini .minimap { margin: 0; border-radius: 0; background: transparent; }
+#right .vmini-state { position: absolute; inset: 0; display: none; flex-direction: column; align-items: center; justify-content: center; gap: 10px; padding: 0 16px; color: var(--text-2); font-size: 12px; line-height: 16px; text-align: center; }
+#right .vmini-state .spin { width: 16px; height: 16px; }
+#right .vmini.loading .vmini-state { display: flex; }
+#right .vmini.loading .minimap { cursor: default; pointer-events: none; }
+/* the hint sits on the well, bottom left, and steps back while the pointer is over the map */
+#right .vmini-tip { position: absolute; left: 8px; bottom: 8px; height: 24px; padding: 0 8px; border-radius: 6px; background: rgb(6 6 7 / .72); color: var(--text-2); font: 400 12px/24px "Segoe UI", system-ui, sans-serif; pointer-events: none; transition: opacity .2s; }
+#right .vmini:hover .vmini-tip, #right .vmini.loading .vmini-tip { opacity: 0; }
+/* the map select ends the group's first row like any other box */
+#right .mapsel > .ctl.box { margin-top: 0; }
+
+/* ------------------------------------------------------------ render progress (export bar, Turntable) */
+.vprogress .fill { transition: width .25s linear; }
+.vprogress .fill::after { content: ""; position: absolute; top: 0; right: 0; bottom: 0; width: 2px; background: var(--accent); }
+.vprogress .val { color: var(--text-2) !important; font-weight: 400 !important; }
+/* starting or finishing: no share to show yet, a sheen runs over the box instead */
+.vprogress.busy::after { content: ""; position: absolute; inset: 0; background: linear-gradient(100deg, transparent 30%, rgb(255 255 255 / .06) 50%, transparent 70%) 0 0 / 220% 100%; animation: vsheen 1.4s linear infinite; }
+.vprogress.busy .fill::after { display: none; }
+
+/* ------------------------------------------------------------ Turntable dialog */
+/* the preview on top, then how it moves (left) and what comes out (right); the body scrolls on short windows */
+.vsheet.vturn { width: 600px; }
+.vturn .vturn-stage { position: relative; display: grid; place-items: center; height: 232px; margin: 0 0 20px; border-radius: var(--r); background: var(--win); overflow: hidden; }
+.vturn .vturn-stage canvas { display: block; height: 100%; width: auto; max-width: 100%; background: var(--vturn-back, #000); opacity: 0; transition: opacity .3s; }
+.vturn .vturn-stage.see canvas { background: repeating-conic-gradient(#232326 0 25%, #1b1b1e 0 50%) 0 0 / 16px 16px; }
+.vturn .vturn-stage:has(canvas) canvas { opacity: 1; }
+.vturn .vturn-state { position: absolute; left: 8px; bottom: 8px; display: flex; align-items: center; gap: 8px; height: 24px; padding: 0 8px; border-radius: 6px; background: rgb(6 6 7 / .72); color: var(--text-2); font-size: 12px; line-height: 16px; }
+.vturn .vturn-state .spin { width: 12px; height: 12px; }
+.vturn .vcols { gap: 20px; }
+.vturn .group:first-child { margin-top: 0; }
+.vturn .vturn-note { margin-top: 0 !important; }
+.vturn .vcol > .group:has(.ctl.box) .ctl.box { margin-top: 0; }
+/* while it renders the size gives way to the progress, which takes the room beside Stop */
+.vturn .vfoot .vprogress { flex: 1 1 0; min-width: 0; margin: 0; }
+.vturn.busy .vbody { opacity: .5; pointer-events: none; }
+
+/* ------------------------------------------------------------ the thumbnail's map background dialog */
+.vmapbg .vbody { padding-top: 16px; }
+.vmapbg .mapview .state { display: flex; flex-direction: column; gap: 10px; align-items: center; justify-content: center; padding: 0 24px; text-align: center; }
+.vmapbg .mapview .state .spin { width: 16px; height: 16px; }
+.vmapbg .mapview .state.error .spin { display: none; }
+.vmapbg .mapview { box-shadow: inset 0 0 0 1px var(--line); }
+.vmapbg .mapview:focus-visible { box-shadow: inset 0 0 0 1px var(--accent); }
+/* the two sliders under the view side by side */
+.vmapbg .vpair { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: var(--row-gap); margin-top: var(--row-gap); }
+.vmapbg .vpair > .ctl.box { margin: 0; }
+/* the scenes: one row of cards that scrolls sideways, the chosen one ringed */
+.vmapbg .vstrip { display: grid; grid-auto-flow: column; grid-auto-columns: 128px; gap: 8px; overflow-x: auto; overscroll-behavior-x: contain; padding-bottom: 8px; }
+.vmapbg .vcard { position: relative; display: flex; flex-direction: column; align-items: stretch; gap: 0; min-height: 0; height: auto; padding: 4px; border: 0; border-radius: 12px; background: var(--bg-2); color: var(--text); text-align: left; white-space: normal; font-weight: 400; }
+.vmapbg .vcard:hover:not(:disabled) { background: var(--bg-3); }
+.vmapbg .vcard .img { display: block; aspect-ratio: 192 / 120; border-radius: 8px; overflow: hidden; background: var(--win); }
+.vmapbg .vcard img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.vmapbg .vcard .n { padding: 6px 4px 2px; font-size: 12px; font-weight: 500; line-height: 16px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.vmapbg .vcard.on { background: var(--accent-dim); box-shadow: inset 0 0 0 2px var(--accent); }
+.vmapbg .vcard:focus-visible { outline-offset: -2px; }
+.vmapbg .vcol > .group:first-child { margin-top: 0; }
+.vmapbg .mapmini { margin-top: 0; }
+.vmapbg .vstrip::-webkit-scrollbar { height: 6px; }
+.vmapbg .vstrip::-webkit-scrollbar-button { display: none; width: 0; height: 0; }
+.vmapbg .vstrip::-webkit-scrollbar-track { background: transparent; }
+.vmapbg .vstrip::-webkit-scrollbar-thumb { border-radius: 3px; background: rgb(255 255 255 / .12); }
+.vmapbg .vstrip::-webkit-scrollbar-thumb:hover { background: rgb(255 255 255 / .22); }
+/* the minimap's well: a spinner until the map is drawn from above */
+.vmapbg .vminiwell { position: relative; border-radius: var(--r); background: var(--bg-2); overflow: hidden; }
+.vmapbg .vminiwell .mapmini { border-radius: 0; background: transparent; }
+.vmapbg .vminiwell .vmini-state { position: absolute; inset: 0; display: none; place-items: center; }
+.vmapbg .vminiwell .vmini-state .spin { width: 16px; height: 16px; }
+.vmapbg .vminiwell.loading .vmini-state { display: grid; }
+.vmapbg .vminiwell.loading .mapmini { pointer-events: none; }
+/* both dialogs stay inside the window: the sheet caps at the window's height and its body scrolls */
+.vsheet:is(.vmapbg, .vturn) { max-height: calc(100vh - 32px); }
