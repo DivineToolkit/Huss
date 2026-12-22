@@ -301,7 +301,44 @@ fn packs(source: &Source, inis: Vec<String>, helpers: Vec<String>, fallback: &st
         out.push(Entry { label, kind: Kind::Pack { inis: g.iter().map(|f| f.rel.clone()).collect(), slots } });
     }
     out.extend(alone.iter().map(single));
+    tell_apart(&mut out);
     out
+}
+
+/// Models that would show under one name get what sets them apart: the folder (else the ini) each of their inis
+/// sits in below the shared one ("Alice - Sky Scroll · Alice" and "Alice - Sky Scroll · Alice Fluffy hair +
+/// Hamster's Alice Summer"), else a number.
+fn tell_apart(out: &mut [Entry]) {
+    let labels: Vec<String> = out.iter().map(|e| e.label.clone()).collect();
+    for (i, e) in out.iter_mut().enumerate() {
+        if labels.iter().filter(|l| **l == labels[i]).count() < 2 {
+            continue;
+        }
+        let inis: Vec<String> = match &e.kind {
+            Kind::Mod(r) => vec![r.clone()],
+            Kind::Pack { inis, .. } => inis.clone(),
+            _ => continue,
+        };
+        let mut bits: Vec<String> = Vec::new();
+        for r in &inis {
+            let parts: Vec<&str> = r.split('/').collect();
+            let at = parts.iter().position(|p| *p == e.label).map_or(0, |p| p + 1);
+            let bit = if at + 1 < parts.len() { parts[at].to_string() } else { stem(last(r)).to_string() };
+            if !bits.contains(&bit) {
+                bits.push(bit);
+            }
+        }
+        if !bits.is_empty() {
+            e.label = format!("{} · {}", e.label, bits.join(" + "));
+        }
+    }
+    let labels: Vec<String> = out.iter().map(|e| e.label.clone()).collect();
+    for (i, e) in out.iter_mut().enumerate() {
+        let n = labels[..i].iter().filter(|l| **l == labels[i]).count();
+        if n > 0 {
+            e.label = format!("{} ({})", e.label, n + 1);
+        }
+    }
 }
 
 /// The agent the mod's names point at: its inis' folders and names and their section names, by the identifier's
@@ -492,6 +529,19 @@ impl Prepared {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn models_under_one_name_are_told_apart() {
+        let mut m = vec![
+            Entry { label: "Sky".into(), kind: Kind::Mod("Sky/Alice.ini".into()) },
+            Entry { label: "Sky".into(), kind: Kind::Pack { inis: vec!["Sky/Hair/H.ini".into(), "Sky/Summer/S.ini".into()], slots: vec![] } },
+            Entry { label: "Other".into(), kind: Kind::Mod("Other/O.ini".into()) },
+        ];
+        tell_apart(&mut m);
+        assert_eq!(m[0].label, "Sky \u{b7} Alice");
+        assert_eq!(m[1].label, "Sky \u{b7} Hair + Summer");
+        assert_eq!(m[2].label, "Other");
+    }
 
     /// The Belle export and dump made while building this (C:\Users\PC\Tools\XXMI\_work): skipped when absent.
     #[test]
