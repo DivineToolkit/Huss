@@ -15,12 +15,12 @@ export const PRESETS = [
 
 const BASE = {
   on: true, seed: 7,
-  tiles: true, gap: 16, radius: 30, tileColor: '#19191b', backdrop: '#050505',
-  words: ['ZENLESS', 'ZONE ZERO', 'BANGBOO'], wordFont: '', wordSize: 440, tracking: 0, wordColor: '#303033',
+  tiles: true, gap: 12, radius: 16, tileColor: '#1e1e20', backdrop: '#050506',
+  words: ['ZENLESS', 'ZONE ZERO', 'BANGBOO'], wordFont: '', wordSize: 360, tracking: 0, wordColor: '#111112',
   small: ['NEW ERIDU SETTLERS GUIDE', 'SURVIVE IN A HOLLOW', 'HOLLOWS ARE AN APOCALYPTIC-LEVEL SPACE-TIME ENVIRONMENT'],
-  smallFont: '', smallSize: 30, smallOpacity: 0.2,
-  stripeKind: 'lines', stripeTwoTone: false, stripeAngle: -45, stripePeriod: 4, stripeDuty: 0.5, stripeContrast: 0.14, stripeTint: '#ffffff', stripeOn: 'all',
-  rotation: -17, offX: 0, offY: 0, vignette: 0.75,
+  smallFont: '', smallSize: 30, smallOpacity: 0.65,
+  stripeKind: 'lines', stripeTwoTone: false, stripeAngle: -45, stripePeriod: 4, stripeDuty: 0.5, stripeContrast: 0.2, stripeTint: '#ffffff', stripeOn: 'tiles',
+  rotation: -17, offX: 0, offY: 0, vignette: 0.45,
 };
 
 const PRESET = {
@@ -31,8 +31,8 @@ const PRESET = {
     rotation: -7, offX: 0, offY: 0, vignette: 0.35, smallOpacity: 0,
   },
   mono: {
-    tileColor: '#121212', backdrop: '#000000', wordColor: '#262626', stripeTint: '#ffffff', stripeContrast: 0.06,
-    smallOpacity: 0.28, vignette: 0.7,
+    tileColor: '#171717', backdrop: '#030303', wordColor: '#080808', stripeTint: '#ffffff', stripeContrast: 0.12,
+    smallOpacity: 0.5, vignette: 0.6,
   },
 };
 
@@ -115,10 +115,11 @@ function layout(c, R, k) {
   const out = [];
   let x = -R;
   while (x < R) {
-    const w = (420 + rand() * 420) * k;
+    const w = (190 + rand() * 330) * k;
     let y = -R - rand() * 300 * k;
     while (y < R) {
-      const h = (260 + rand() * 340) * k;
+      // mostly bars, now and then a small square
+      const h = (rand() < 0.35 ? 150 + rand() * 90 : 190 + rand() * 260) * k;
       out.push({ x, y, w, h });
       y += h;
     }
@@ -163,9 +164,9 @@ export async function drawZzz(c, W = 1920, H = 1080) {
     g.font = `900 ${ws}px ${wordFam}`;
     g.letterSpacing = `${c.tracking * k}px`;
     g.textBaseline = 'alphabetic';
-    const lh = ws * 0.9, top = -((lines.length - 1) * lh) / 2;
+    const lh = ws * 1.02, top = -((lines.length - 1) * lh) / 2;
     lines.forEach((s, i) => {
-      const x = -g.measureText(s.toUpperCase()).width / 2 + (rand() - 0.5) * 420 * k + 120 * k, y = top + i * lh + ws * 0.35;
+      const x = -g.measureText(s.toUpperCase()).width / 2 + (rand() - 0.5) * 300 * k + 160 * k, y = top + i * lh + ws * 0.35;
       g.fillStyle = c.wordColor;
       g.fillText(s, x, y);
       lines[i] = { s, x, y };
@@ -189,11 +190,14 @@ export async function drawZzz(c, W = 1920, H = 1080) {
   if (small.length && c.smallOpacity > 0) {
     const ss = c.smallSize * k;
     g.save();
+    g.clip(area);
     g.font = `800 ${ss}px ${smallFam}`;
     g.letterSpacing = `${ss * 0.12}px`;
-    g.fillStyle = `rgba(255,255,255,${c.smallOpacity})`;
+    g.fillStyle = `rgba(150,150,152,${c.smallOpacity})`;
     const rand = rng(c.seed * 17 + 3);
-    const bx = (-80 + rand() * 160) * k, by = (-R * 0.3 - rand() * 80) * k;
+    const first = lines[0] && lines[0].x != null ? lines[0] : null;
+    const bx = first ? first.x + 20 * k : (-80 + rand() * 160) * k;
+    const by = first ? first.y - ws * 0.95 - ss * 3 : (-R * 0.3 - rand() * 80) * k;
     small.forEach((s, i) => g.fillText(s, bx + (i % 2) * 40 * k, by + i * ss * 1.45));
     g.restore();
   }
