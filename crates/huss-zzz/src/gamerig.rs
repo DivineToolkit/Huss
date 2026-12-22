@@ -137,6 +137,9 @@ pub struct RigMesh {
     pub shapes: Vec<(String, Vec<(u32, [f32; 3])>)>,
     /// The scale its renderer draws it at (1 but for the weapons): a mod's buffer for it is this much smaller.
     pub scale: f32,
+    /// How its renderer is turned against most of the rig's (column-major 3x3), when it is: a mod's buffer for it is
+    /// in that renderer's own space (Alice's swimwear body is stored upright where the rest lie on their backs).
+    pub turn: Option<[f32; 9]>,
 }
 
 pub struct GameRig {
@@ -398,6 +401,27 @@ pub fn load_rig(path: &Path, extra: &[JsonMesh]) -> Result<GameRig, String> {
         path_of.insert(b, p);
     }
 
+    // the renderers' turn (their 3x3 without scale), and the one most of them share
+    let turn_of = |mi: usize| -> [f64; 9] {
+        let w = &world[mi];
+        let mut t = [0.0; 9];
+        for c in 0..3 {
+            let l = len3([w[c * 4], w[c * 4 + 1], w[c * 4 + 2]]).max(1e-12);
+            for r in 0..3 {
+                t[c * 3 + r] = w[c * 4 + r] / l;
+            }
+        }
+        t
+    };
+    let key = |t: &[f64; 9]| t.map(|x| (x * 100.0).round() as i32);
+    let mut counts: HashMap<[i32; 9], (usize, [f64; 9])> = HashMap::new();
+    for g in &scene.geometries {
+        if let Some(&mi) = g.model.and_then(|id| by_id.get(&id)) {
+            let t = turn_of(mi);
+            counts.entry(key(&t)).or_insert((0, t)).0 += 1;
+        }
+    }
+    let common = counts.values().max_by_key(|c| c.0).map(|c| c.1);
     let meshes = scene
         .geometries
         .iter()
@@ -405,6 +429,19 @@ pub fn load_rig(path: &Path, extra: &[JsonMesh]) -> Result<GameRig, String> {
             let mi = *by_id.get(&g.model?)?;
             let mut m = mesh(g, &scene.models[mi].name, &world[mi], &by_id, &index_of);
             m.scale = drawn_scaled.get(&mi).copied().unwrap_or(1.0);
+            // this renderer's turn after undoing the common one (whose inverse is its transpose)
+            if let Some(c) = common {
+                let t = turn_of(mi);
+                if key(&t) != key(&c) {
+                    let mut o = [0f32; 9];
+                    for col in 0..3 {
+                        for row in 0..3 {
+                            o[col * 3 + row] = (0..3).map(|k| t[k * 3 + row] * c[k * 3 + col]).sum::<f64>() as f32;
+                        }
+                    }
+                    m.turn = Some(o);
+                }
+            }
             Some(m)
         })
         .collect();
@@ -1186,15 +1223,30 @@ pub(crate) fn apply(b: &mut crate::mesh::Builder, dir: &Path) -> Result<Vec<Clip
     let grid = Grid::new(&rig);
     let n = b.model.positions.len();
 
-    // a part the mod draws in a scaled renderer's own space (the weapons) is that much smaller than the game's
-    // mesh: a part that lies on the game's vertices clearly better at such a scale is taken at it
-    let scales: Vec<f32> = {
-        let mut v: Vec<f32> = rig.meshes.iter().map(|m| m.scale).filter(|s| (s - 1.0).abs() > 1e-3).collect();
-        v.sort_by(f32::total_cmp);
-        v.dedup_by(|a, c| (*a - *c).abs() < 1e-3);
-        v
+    // a part the mod draws in its renderer's own space is off from the game's mesh by that renderer's scale (the
+    // weapons, 2.54) or turn (Alice's swimwear body): a part that lies on the game's vertices clearly better scaled
+    // or turned so is taken that way (column-major 3x3s)
+    let fixes: Vec<[f32; 9]> = {
+        let mut v: Vec<[f32; 9]> = Vec::new();
+        for m in &rig.meshes {
+            if (m.scale - 1.0).abs() > 1e-3 {
+                let k = m.scale;
+                v.push([k, 0.0, 0.0, 0.0, k, 0.0, 0.0, 0.0, k]);
+            }
+            v.extend(m.turn);
+        }
+        let mut out: Vec<[f32; 9]> = Vec::new();
+        for f in v {
+            if !out.iter().any(|o| o.iter().zip(&f).all(|(a, c)| (a - c).abs() < 1e-3)) {
+                out.push(f);
+            }
+        }
+        out
     };
-    if !scales.is_empty() {
+    let by = |f: &[f32; 9], p: [f32; 3]| -> [f32; 3] {
+        [f[0] * p[0] + f[3] * p[1] + f[6] * p[2], f[1] * p[0] + f[4] * p[1] + f[7] * p[2], f[2] * p[0] + f[5] * p[1] + f[8] * p[2]]
+    };
+    if !fixes.is_empty() {
         let mut groups: HashMap<u32, Vec<usize>> = HashMap::new();
         for v in 0..n {
             groups.entry(b.group[v]).or_default().push(v);
@@ -1202,20 +1254,32 @@ pub(crate) fn apply(b: &mut crate::mesh::Builder, dir: &Path) -> Result<Vec<Clip
         let far = 8.0 * CELL;
         for vs in groups.values() {
             let step = (vs.len() / 300).max(1);
-            let fit = |k: f32| -> f32 {
-                let picked: Vec<usize> = vs.iter().copied().step_by(step).collect();
-                picked.iter().map(|&v| grid.nearest_at(b.model.positions[v].map(|x| x * k)).map_or(far, |x| x.0.min(far))).sum::<f32>() / picked.len().max(1) as f32
+            let picked: Vec<usize> = vs.iter().copied().step_by(step).collect();
+            let fit = |f: Option<&[f32; 9]>| -> f32 {
+                picked
+                    .iter()
+                    .map(|&v| {
+                        let p = b.model.positions[v];
+                        grid.nearest_at(f.map_or(p, |f| by(f, p))).map_or(far, |x| x.0.min(far))
+                    })
+                    .sum::<f32>()
+                    / picked.len().max(1) as f32
             };
-            let now = fit(1.0);
+            let now = fit(None);
             if now < 0.05 {
                 continue;
             }
-            if let Some((k, d)) = scales.iter().map(|&k| (k, fit(k))).min_by(|a, c| a.1.total_cmp(&c.1))
+            if let Some((f, d)) = fixes.iter().map(|f| (f, fit(Some(f)))).min_by(|a, c| a.1.total_cmp(&c.1))
                 && d < CELL * 0.5
                 && d * 3.0 < now
             {
                 for &v in vs {
-                    b.model.positions[v] = b.model.positions[v].map(|x| x * k);
+                    b.model.positions[v] = by(f, b.model.positions[v]);
+                    if let Some(n) = b.model.normals.get_mut(v) {
+                        let t = by(f, *n);
+                        let l = (t[0] * t[0] + t[1] * t[1] + t[2] * t[2]).sqrt().max(1e-12);
+                        *n = t.map(|x| x / l);
+                    }
                 }
             }
         }
