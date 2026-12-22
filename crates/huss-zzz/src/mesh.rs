@@ -496,7 +496,7 @@ fn with_leftovers(src: &Source, dir: &str, text: &str) -> String {
         let name = &file[..comp.len()];
         let Some(n) = src.read(&source::join(dir, file)).ok().map(|b| b.len() / 40).filter(|&n| n > 0) else { continue };
         out += &format!("\n[Resource{name}Position]\ntype = Buffer\nstride = 40\nfilename = {file}\n");
-        for (kind, min) in [("Texcoord", 8), ("Blend", 32)] {
+        for (kind, min) in [("Texcoord", 8), ("Blend", 4)] {
             if let Some((_, f)) = here.iter().find(|(x, _)| *x == format!("{comp}{}.buf", kind.to_lowercase()))
                 && let Some(len) = src.read(&source::join(dir, f)).ok().map(|b| b.len())
                 && len % n == 0
@@ -825,19 +825,11 @@ fn load_text(src: &Source, dir: &str, text: &str, name: &str, step: Option<Box<d
             _ => b.warnings.push(format!("{cname}: no texture coordinates")),
         }
         // the skinning: four weights (floats), then four bone slots (u32)
-        let bsec = format!("resource{cname}blend{ctag}");
+        // (a tagged copy of the positions, such as a shape key's `.Flat`, skins as the untagged one when it has no Blend of its own)
+        let bsec = [format!("resource{cname}blend{ctag}"), format!("resource{cname}blend")].into_iter().find(|s| file_of(s).is_some()).unwrap_or_default();
         let blend: Option<Vec<Blend>> = file_of(&bsec).and_then(|f| src.read(&f).ok()).and_then(|bb| {
             let bs = ini.get(&bsec, "stride").and_then(|v| v.parse::<usize>().ok()).unwrap_or(if n > 0 { bb.len() / n } else { 0 });
-            (bs >= 32 && bb.len() >= bs * n).then(|| {
-                (0..n)
-                    .map(|i| {
-                        let o = i * bs;
-                        let w = [f32_at(&bb, o), f32_at(&bb, o + 4), f32_at(&bb, o + 8), f32_at(&bb, o + 12)];
-                        let j = [0, 1, 2, 3].map(|k| u32::from_le_bytes(bb[o + 16 + k * 4..o + 20 + k * 4].try_into().unwrap()));
-                        (j, w)
-                    })
-                    .collect()
-            })
+            read_blend(&bb, bs, n)
         });
         let first = b.vertices(&p, &nr, &uv, blend.as_deref());
         for (i, c) in col.into_iter().enumerate() {
@@ -1037,6 +1029,55 @@ fn load_text(src: &Source, dir: &str, text: &str, name: &str, step: Option<Box<d
 /* ------------------------------------------------------------------ frame dumps */
 
 /// One `<Name>-vb0=<hash>.txt` dump's vertices (and skinning, when the dump has it).
+/// A Blend buffer of `n` vertices, `stride` bytes each, laid out as the game's own buffer for that part is (the
+/// XXMI exporters keep the dump's layout): `k` weights (floats) then `k` bone slots (u32) for a stride of 8k
+/// (four for most parts, two for some props); a stride of 4 is one slot (a rigid prop, all its weight on one bone);
+/// a stride of 8 that is not a weight and a slot is a slot and a second word the game does not weigh by.
+pub(crate) fn read_blend(bb: &[u8], stride: usize, n: usize) -> Option<Vec<Blend>> {
+    if stride < 4 || stride % 4 != 0 || n == 0 || bb.len() < stride * n {
+        return None;
+    }
+    let u = |o: usize| u32::from_le_bytes(bb[o..o + 4].try_into().unwrap());
+    // four weights, four slots
+    if stride >= 32 {
+        return Some((0..n).map(|i| {
+            let o = i * stride;
+            ([0, 1, 2, 3].map(|k| u(o + 16 + k * 4)), [0, 1, 2, 3].map(|k| f32::from_bits(u(o + k * 4))))
+        }).collect());
+    }
+    // a slot: a small index into a part's bone list (the game's lists hold a few hundred at most)
+    let slot = |x: u32| x < 1024;
+    let weight = |x: u32| {
+        let f = f32::from_bits(x);
+        f == 0.0 || (f.is_normal() && (0.0..=1.001).contains(&f))
+    };
+    let k = (stride / 8).min(4);
+    let rows = 0..n;
+    // weights then slots, the way every skinned part has it
+    let paired = k >= 1 && rows.clone().all(|i| (0..k).all(|j| weight(u(i * stride + j * 4)) && slot(u(i * stride + (k + j) * 4))))
+        // (a part with all its weights zero is not weighed by them)
+        && rows.clone().any(|i| (0..k).any(|j| f32::from_bits(u(i * stride + j * 4)) > 0.0));
+    if paired {
+        return Some(
+            rows.map(|i| {
+                let o = i * stride;
+                let (mut j, mut w) = ([0u32; 4], [0f32; 4]);
+                for c in 0..k {
+                    w[c] = f32::from_bits(u(o + c * 4));
+                    j[c] = u(o + (k + c) * 4);
+                }
+                (j, w)
+            })
+            .collect(),
+        );
+    }
+    // one slot a vertex, first in its row, carrying all the weight
+    if stride <= 8 && rows.clone().all(|i| slot(u(i * stride))) {
+        return Some(rows.map(|i| ([u(i * stride), 0, 0, 0], [1.0, 0.0, 0.0, 0.0])).collect());
+    }
+    None
+}
+
 fn read_vb_txt(text: &str) -> (Vec<[f32; 3]>, Vec<[f32; 3]>, Vec<[f32; 2]>, Vec<Blend>) {
     let (mut p, mut n, mut t) = (Vec::new(), Vec::new(), Vec::new());
     let (mut bw, mut bi): (Vec<[f32; 4]>, Vec<[u32; 4]>) = (Vec::new(), Vec::new());
@@ -1188,6 +1229,36 @@ pub fn load_dump(src: &Source, dir: &str, name: &str) -> Result<Loaded, String> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn words(w: &[u32]) -> Vec<u8> {
+        w.iter().flat_map(|x| x.to_le_bytes()).collect()
+    }
+
+    #[test]
+    fn blend_layouts_of_every_stride() {
+        let f = |x: f32| x.to_bits();
+        // four weights, four slots
+        let b = read_blend(&words(&[f(0.75), f(0.25), 0, 0, 7, 3, 0, 0]), 32, 1).unwrap();
+        assert_eq!(b[0], ([7, 3, 0, 0], [0.75, 0.25, 0.0, 0.0]));
+        // two weights, two slots (a prop)
+        let b = read_blend(&words(&[f(1.0), 0, 4, 0, f(0.5), f(0.5), 2, 3]), 16, 2).unwrap();
+        assert_eq!(b[0], ([4, 0, 0, 0], [1.0, 0.0, 0.0, 0.0]));
+        assert_eq!(b[1], ([2, 3, 0, 0], [0.5, 0.5, 0.0, 0.0]));
+        // one slot a vertex (a rigid prop)
+        let b = read_blend(&words(&[0, 2, 1]), 4, 3).unwrap();
+        assert_eq!(b.iter().map(|x| x.0[0]).collect::<Vec<_>>(), vec![0, 2, 1]);
+        assert!(b.iter().all(|x| x.1 == [1.0, 0.0, 0.0, 0.0]));
+        // a slot and a word that is no weight (the knives, eyebrows and holsters XXMI writes)
+        let b = read_blend(&words(&[4, 1, 0, 1]), 8, 2).unwrap();
+        assert_eq!((b[0].0[0], b[1].0[0]), (4, 0));
+        assert_eq!(b[0].1, [1.0, 0.0, 0.0, 0.0]);
+        // a weight and a slot
+        let b = read_blend(&words(&[f(1.0), 5]), 8, 1).unwrap();
+        assert_eq!(b[0], ([5, 0, 0, 0], [1.0, 0.0, 0.0, 0.0]));
+        // too short, or not slots at all
+        assert!(read_blend(&words(&[0, 1]), 8, 2).is_none());
+        assert!(read_blend(&words(&[f(0.3)]), 4, 1).is_none());
+    }
 
     #[test]
     fn pack_joins_a_merged_toggle_mod() {
