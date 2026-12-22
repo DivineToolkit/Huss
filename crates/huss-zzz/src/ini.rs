@@ -149,8 +149,25 @@ impl Ini {
                 })
                 .collect();
         }
-        // what the modder wrote above the variable: ";Jacket [0 = Default] [1 = Off] [2 = Pulchra]"
-        let notes = self.var_notes();
+        // what the modder wrote above the variable (";Jacket [0 = Default] [1 = Off] [2 = Pulchra]"), else in the key
+        // section ("; 0 Original, 1 Blonde, 2 Dark Blue")
+        let mut notes = self.var_notes();
+        for s in self.sections.iter().filter(|s| s.name.to_lowercase().contains("key")) {
+            let vars: Vec<String> = s.lines.iter().filter_map(|l| match l {
+                Line::Set(k, _) => k.trim().strip_prefix('$').map(|v| v.to_lowercase()),
+                _ => None,
+            }).collect();
+            if vars.len() != 1 || notes.contains_key(&vars[0]) {
+                continue;
+            }
+            let found = s.lines.iter().find_map(|l| match l {
+                Line::Comment(c) => Some(var_note(c)).filter(|(_, n)| n.len() >= 2),
+                _ => None,
+            });
+            if let Some((_, names)) = found {
+                notes.insert(vars[0].clone(), (None, names));
+            }
+        }
         for t in &mut out {
             if let Some((label, names)) = notes.get(&t.var) {
                 if let Some(l) = label {
@@ -500,7 +517,9 @@ fn var_note(c: &str) -> (Option<String>, Vec<(f64, String)>) {
     };
     for part in rest.split(|ch| matches!(ch, '[' | ']' | ',' | '|' | ';')) {
         let part = part.trim();
-        let Some((n, name)) = part.split_once('=').or_else(|| part.split_once(" - ")).or_else(|| part.split_once(':')) else { continue };
+        // "0 = Default", "0 - Default", "0: Default", or "0 Default" (a number, then the name)
+        let plain = part.split_once(char::is_whitespace).filter(|(n, _)| n.parse::<f64>().is_ok());
+        let Some((n, name)) = part.split_once('=').or_else(|| part.split_once(" - ")).or_else(|| part.split_once(':')).or(plain) else { continue };
         let (Ok(v), name) = (n.trim().parse::<f64>(), name.trim()) else { continue };
         if !name.is_empty() && name.chars().count() <= 40 && !names.iter().any(|(x, _): &(f64, String)| *x == v) {
             names.push((v, name.to_string()));
@@ -615,6 +634,9 @@ mod tests {
         assert_eq!(t[0].label, "Jacket");
         assert_eq!(t[0].names, ["Default", "Off", "Pulchra"]);
         assert_eq!(var_note("Legs: 0 = Default, 1 = Stockings").1, [(0.0, "Default".into()), (1.0, "Stockings".into())]);
+        assert_eq!(var_note("0 Original, 1 Huohuo Blonde, 2 Dark Blue").1.len(), 3);
+        let k = Ini::parse("[KeySwapEyes]\nkey = 4\n$eyes = 0,1\n; 0 Original, 1 Red\n[TextureOverrideA]\nif $eyes == 1\nendif\n").toggles();
+        assert_eq!(k[0].names, ["Original", "Red"]);
         assert!(generic_key("Swap UP") && generic_key("Swap=") && generic_key("Swap A1") && !generic_key("Swap Jacket"));
     }
 

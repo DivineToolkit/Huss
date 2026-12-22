@@ -34,6 +34,12 @@ fn main() {
                 for i in &l.model.images { if i.width >= 2048 { print!("{}x{} ", i.width, i.height); } }
                 println!();
             }
+            Ok(l) if std::env::var_os("SUMS").is_some() => {
+                for p in &l.model.parts {
+                    let sum = p.texture.and_then(|t| l.model.images.get(t as usize)).map(|i| i.rgba.iter().step_by(97).fold(0u64, |a, &b| a.wrapping_mul(31).wrapping_add(b as u64)));
+                    println!("   part {} tex {:?}", p.name, sum);
+                }
+            }
             Ok(l) => println!("   -> agent {:?} {} parts: {:?}\n   warnings {:?}", l.agent, l.model.parts.len(), l.model.parts.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), l.warnings),
             Err(e) => println!("   -> ERROR {e}"),
         }

@@ -72,7 +72,7 @@ export async function openSkin(path) {
     const opened = await ctx.invoke('open_skin', { path }).finally(() => { clearInterval(watch); opening = false; });
     if (!opened.models?.length) throw new Error('No champion model was found in there. Open the .modpkg / .fantome file of the skin, or its unpacked folder.');
     const otherSkin = opened.root !== S.root;
-    Object.assign(S, { game: opened.game, root: opened.root, name: opened.name, models: opened.models, look: {} });
+    Object.assign(S, { game: opened.game, root: opened.root, name: opened.name, models: opened.models, zzzLook: {} });
     await rememberRecent(opened.root, opened.game, opened.models.find((m) => m.champion)?.champion);
     const restored = otherSkin && await useSkinSettings(settings, opened.root);
     if (otherSkin && opened.game === 'zzz') await gameLookOnce(opened.root);
@@ -107,7 +107,7 @@ function buildModelRow() {
     ui.select(row, 'Model', pick, 'id', S.models.map((m) => [m.id, m.label, m.duplicates ? `${m.duplicates} more like it` : undefined]), {
       onChange: async (id) => {
         // each model starts in the look its mod starts in
-        if (S.game === 'zzz') { S.look = {}; await ctx.invoke('zzz_set_look', { look: {} }); }
+        if (S.game === 'zzz') { S.zzzLook = {}; await ctx.invoke('zzz_set_look', { look: {} }); }
         loadModel(id, {});
       },
     });
@@ -208,13 +208,13 @@ async function buildLookRow(id) {
   if (S.game !== 'zzz') return;
   const looks = await ctx.invoke('zzz_looks', { id: Number(id) }).catch(() => []);
   if (S.modelId !== id || !looks.length) return;
-  S.look ||= {};
+  S.zzzLook ||= {};
   for (const t of looks) {
-    const pick = { v: t.var in S.look ? S.look[t.var] : t.start };
+    const pick = { v: t.var in S.zzzLook ? S.zzzLook[t.var] : t.start };
     ui.select(row, t.label, pick, 'v', t.values.map((v, i) => [v, t.names[i] || `Option ${i + 1}`]), {
       onChange: async (v) => {
-        S.look[t.var] = v;
-        await ctx.invoke('zzz_set_look', { look: S.look });
+        S.zzzLook[t.var] = v;
+        await ctx.invoke('zzz_set_look', { look: S.zzzLook });
         loadModel(id, {});
       },
     });
