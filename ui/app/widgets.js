@@ -183,7 +183,7 @@ function hideTip() {
 }
 
 // "Undo (Ctrl Z)" -> ["Undo", ["Ctrl", "Z"]]: a shortcut at the end of a title shows as key caps
-const KEY = /^(?:Ctrl|Shift|Alt|Space|Esc|Enter|Tab|Del|Delete|Home|End|Left|Right|Up|Down|PgUp|PgDn|F\d{1,2}|[A-Z0-9]|[[\]+\-=,./])$/;
+const KEY = /^(?:Num|Ctrl|Shift|Alt|Space|Esc|Enter|Tab|Del|Delete|Home|End|Left|Right|Up|Down|PgUp|PgDn|F\d{1,2}|[A-Z0-9]|[[\]+\-=,./])$/;
 function splitKeys(line) {
   const m = /^(.+?)\s*\(([^()]{1,24})\)$/.exec(line);
   if (!m) return [line, null];
