@@ -59,13 +59,19 @@ pub(crate) struct Builder {
     pub(crate) agent: Option<String>,
     /// The face's colour map (mods never draw the face, but carry its texture).
     pub(crate) face_tex: Option<u32>,
+    /// With no original from the asset repo: the game's own meshes are drawn for what the mod leaves to the game
+    /// (gamerig::add_body); these are the hashes the mod draws over or hides, with their index ranges.
+    pub(crate) game_body: Option<Vec<crate::extract::ModLayout>>,
+    /// The mod's textures that swap the game's own by hash (`this = ...`): their look and image, to put on the
+    /// game's meshes in place of the game texture they resemble.
+    pub(crate) swaps: Vec<(Vec<f32>, u32)>,
 }
 
 impl Builder {
     pub(crate) fn new(name: &str) -> Self {
         // cel shaded with outlines, as the game draws its characters
         let model = Model { name: name.to_string(), game: "zzz".into(), lit: false, toon: true, ..Default::default() };
-        Builder { model, blend: Vec::new(), group: Vec::new(), groups: 0, step: None, images: HashMap::new(), warnings: Vec::new(), agent: None, face_tex: None }
+        Builder { model, blend: Vec::new(), group: Vec::new(), groups: 0, step: None, images: HashMap::new(), warnings: Vec::new(), agent: None, face_tex: None, game_body: None, swaps: Vec::new() }
     }
 
     pub(crate) fn say(&self, s: &str) {
@@ -141,6 +147,20 @@ impl Builder {
         idx
     }
 
+    /// The mod's texture to use in place of game texture `img`, when the mod swaps one that looks like it (a recolour
+    /// keeps the picture's layout: its light and dark match).
+    pub(crate) fn swap_for(&self, img: &Image) -> Option<u32> {
+        let want = tone(img);
+        let aspect = |w: u32, h: u32| w as f32 / h.max(1) as f32;
+        self.swaps
+            .iter()
+            .filter(|(_, i)| self.model.images.get(*i as usize).is_some_and(|m| (aspect(m.width, m.height) - aspect(img.width, img.height)).abs() < 0.01))
+            .map(|(f, i)| (f.iter().zip(&want).map(|(a, b)| a * b).sum::<f32>() / want.len().max(1) as f32, *i))
+            .filter(|x| x.0 > 0.6)
+            .max_by(|a, b| a.0.total_cmp(&b.0))
+            .map(|x| x.1)
+    }
+
     /// The same pixels twice (Belle's hair, legs and jacket share one sheet) are kept once.
     pub(crate) fn push_image(&mut self, img: Image) -> u32 {
         if let Some(i) = self.model.images.iter().position(|o| o.width == img.width && o.height == img.height && o.linear == img.linear && o.rgba == img.rgba) {
@@ -183,8 +203,9 @@ impl Builder {
     }
 
     fn finish(mut self) -> Result<Loaded, String> {
-        if self.model.parts.is_empty() {
-            return Err("Nothing in this mod draws a model (it may only change textures).".into());
+        // a mod that draws nothing of its own still shows on the game's own meshes, when Huss knows whose
+        if self.model.parts.is_empty() && (self.game_body.is_none() || std::env::var_os("HUSS_NO_GAME_RIG").is_some() && self.agent.as_deref().and_then(crate::gamerig::find).is_none()) {
+            return Err(nothing_drawn(self.agent.as_deref()));
         }
         // the game's own skeleton, face and animations when the agent's rig was extracted; else a skeleton
         // fitted to the shape, with Huss's own standing loops
@@ -228,6 +249,10 @@ impl Builder {
                 self.warnings.push(e);
             }
         }
+        if self.model.parts.is_empty() && rig.is_none() {
+            return Err(nothing_drawn(self.agent.as_deref()));
+        }
+        let drawn_by_mod = !self.model.parts.is_empty();
         let clips = match rig.map(|d| crate::gamerig::apply(&mut self, &d)) {
             Some(Ok(clips)) => clips,
             other => {
@@ -238,6 +263,9 @@ impl Builder {
                 crate::clips::clips(&self.model)
             }
         };
+        if !self.model.parts.iter().any(|p| p.role == huss_core::model::Role::Normal && !p.name.to_lowercase().contains("face")) && !drawn_by_mod {
+            return Err(nothing_drawn(self.agent.as_deref()));
+        }
         self.game_materials();
         // every part keeps its normals as the game has them; a part turned inside out is fixed like League's
         self.warnings.extend(self.model.repair_normals());
@@ -273,6 +301,39 @@ impl Builder {
                 }
             }
         }
+    }
+}
+
+/// A texture's light and dark: 24 x 24 cells of brightness, made zero-mean and unit-spread (so two pictures' match
+/// is the mean of the products).
+pub(crate) fn tone(img: &Image) -> Vec<f32> {
+    const N: usize = 24;
+    let (w, h) = (img.width as usize, img.height as usize);
+    if w == 0 || h == 0 || img.rgba.len() < w * h * 4 {
+        return vec![0.0; N * N];
+    }
+    let mut sum = vec![0f32; N * N];
+    let mut n = vec![0u32; N * N];
+    let step = (w.max(h) / (N * 16)).max(1);
+    for y in (0..h).step_by(step) {
+        for x in (0..w).step_by(step) {
+            let o = (y * w + x) * 4;
+            let c = (y * N / h) * N + x * N / w;
+            sum[c] += 0.3 * img.rgba[o] as f32 + 0.59 * img.rgba[o + 1] as f32 + 0.11 * img.rgba[o + 2] as f32;
+            n[c] += 1;
+        }
+    }
+    let v: Vec<f32> = sum.iter().zip(&n).map(|(s, &k)| s / k.max(1) as f32).collect();
+    let mean = v.iter().sum::<f32>() / v.len() as f32;
+    let sd = (v.iter().map(|x| (x - mean).powi(2)).sum::<f32>() / v.len() as f32).sqrt().max(1e-3);
+    v.iter().map(|x| (x - mean) / sd).collect()
+}
+
+/// Why a mod shows nothing: it draws no model of its own, and Huss has no model of its character to put it on.
+fn nothing_drawn(agent: Option<&str>) -> String {
+    match agent {
+        Some(a) => format!("Nothing in this mod draws a model of its own (it changes textures or adds to another mod), and {a}'s model could not be read from the game here, so there is nothing to show it on."),
+        None => "Nothing in this mod draws a model of its own (it changes textures or adds to another mod), and Huss cannot tell which character it is for, so there is nothing to show it on.".into(),
     }
 }
 
@@ -338,11 +399,11 @@ fn nice_names(names: &[String]) -> Vec<String> {
 
 /// A component's vertex buffers, read once.
 /// A resource name and the ".<look>" after it: the GIMI merger numbers each look's copy of a resource in a merged
-/// mod ("resourceellenbodyaib.2" -> ("resourceellenbodyaib", ".2")), and some modders name them (".full", ".front").
-/// A part's position, index and texture resources of one look share it.
+/// mod ("resourceellenbodyaib.2" -> ("resourceellenbodyaib", ".2")), and some modders name them (".full", ".front",
+/// ".1-2" for outfit 1, variant 2). A part's position, index and texture resources of one look share it.
 fn split_tag(s: &str) -> (&str, &str) {
     match s.rsplit_once('.') {
-        Some((a, n)) if !a.is_empty() && !n.is_empty() && n.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') => (a, &s[a.len()..]),
+        Some((a, n)) if !a.is_empty() && !n.is_empty() && n.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-') => (a, &s[a.len()..]),
         _ => (s, ""),
     }
 }
@@ -354,6 +415,10 @@ struct Component {
     tag: String,
     first: u32,
     count: u32,
+    /// What did not read right in it: told only when something draws from it (a mod may carry buffers it does not
+    /// draw, such as the shapes a body slider blends).
+    notes: Vec<String>,
+    used: std::cell::Cell<bool>,
 }
 
 /// One `drawindexed` the mod makes, with what was bound when it ran.
@@ -380,6 +445,8 @@ struct State {
     diffuse: Option<String>,
     maps: [Option<String>; 3],
     label: Option<String>,
+    /// `handling = skip` ran: the game's own draw of this hash is left out.
+    skip: bool,
 }
 
 /// The names ZZMI binds the data maps by, in Maps order.
@@ -436,7 +503,9 @@ fn run(ini: &Ini, lines: &[Line], vars: &mut HashMap<String, f64>, st: &mut Stat
             }
             Line::Set(k, v) => {
                 let key = k.to_lowercase();
-                if key == "ib" {
+                if key == "handling" && v.trim().eq_ignore_ascii_case("skip") {
+                    st.skip = true;
+                } else if key == "ib" {
                     st.ib = (!v.eq_ignore_ascii_case("null")).then(|| resource_name(v));
                 } else if key == "drawindexed" {
                     if let Some(ib) = &st.ib {
@@ -574,17 +643,17 @@ struct GroupInfo {
 
 /// Reads a mod: `ini_rel` is its ini inside the source. The parts of the original character it leaves alone
 /// come from the asset repo (fetched once), with the mod's textures on them.
-pub fn load_mod(src: &Source, ini_rel: &str, name: &str, step: Option<Box<dyn Fn(&str) + Send>>, look: &HashMap<String, f64>) -> Result<Loaded, String> {
+pub fn load_mod(src: &Source, ini_rel: &str, name: &str, step: Option<Box<dyn Fn(&str) + Send>>, look: &HashMap<String, f64>, hint: Option<&str>) -> Result<Loaded, String> {
     let text = src.read(ini_rel).map_err(|e| e.to_string())?;
     let dir = source::parent(ini_rel).to_string();
     let text = with_leftovers(src, &dir, &String::from_utf8_lossy(&text));
-    load_text(src, &dir, &text, name, step, look)
+    load_text(src, &dir, &text, name, step, look, hint)
 }
 
 /// Reads several inis of one mod as one, the way the game loads every ini in a mod folder together (see `pack_text`).
-pub fn load_pack(src: &Source, inis: &[String], keep: &dyn Fn(usize) -> bool, name: &str, step: Option<Box<dyn Fn(&str) + Send>>, look: &HashMap<String, f64>) -> Result<Loaded, String> {
+pub fn load_pack(src: &Source, inis: &[String], keep: &dyn Fn(usize) -> bool, name: &str, step: Option<Box<dyn Fn(&str) + Send>>, look: &HashMap<String, f64>, hint: Option<&str>) -> Result<Loaded, String> {
     let text = pack_texts(src, inis, keep)?;
-    load_text(src, "", &text, name, step, look)
+    load_text(src, "", &text, name, step, look, hint)
 }
 
 /// The inis of a pack that `keep` keeps as one text, each rewritten by `pack_text` (its tag is its place in
@@ -725,7 +794,8 @@ fn pack_text(text: &str, tag: usize, rel: &str, look_name: &str, spaces: &HashMa
             }
             if c.is_ascii_alphabetic() && (i == 0 || !(word(ch[i - 1]) || ch[i - 1] == '-' || ch[i - 1] == '\\')) {
                 let mut j = i;
-                while j < ch.len() && (word(ch[j]) || ch[j] == '\\') {
+                // a look tag may hold a dash (ResourceHairAIB.1-2), a sum never follows a dot
+                while j < ch.len() && (word(ch[j]) || ch[j] == '\\' || (ch[j] == '-' && ch[i..j].contains(&'.') && ch.get(j + 1).is_some_and(|c| c.is_alphanumeric()))) {
                     j += 1;
                 }
                 let tok: String = ch[i..j].iter().collect();
@@ -762,7 +832,8 @@ pub(crate) fn untag(s: &str) -> &str {
     s.strip_prefix("__").and_then(|r| r.split_once('_')).filter(|(n, _)| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())).map_or(s, |(_, r)| r)
 }
 
-fn load_text(src: &Source, dir: &str, text: &str, name: &str, step: Option<Box<dyn Fn(&str) + Send>>, look: &HashMap<String, f64>) -> Result<Loaded, String> {
+/// `hint`: the agent the mod's names point at, for when its hashes and index ranges do not tell.
+fn load_text(src: &Source, dir: &str, text: &str, name: &str, step: Option<Box<dyn Fn(&str) + Send>>, look: &HashMap<String, f64>, hint: Option<&str>) -> Result<Loaded, String> {
     let dir = dir.to_string();
     let ini = Ini::parse(text);
     let file_of = |section: &str| -> Option<String> {
@@ -774,6 +845,7 @@ fn load_text(src: &Source, dir: &str, text: &str, name: &str, step: Option<Box<d
 
     // the vertex buffers: [Resource<Name>Position] (+ Texcoord, Blend)
     let mut comps: Vec<Component> = Vec::new();
+    let mut notes: Vec<String> = Vec::new();
     for s in &ini.sections {
         let full = s.name.to_lowercase();
         let (lower, ctag) = split_tag(&full);
@@ -818,11 +890,11 @@ fn load_text(src: &Source, dir: &str, text: &str, name: &str, step: Option<Box<d
                     }
                     col = (0..n).map(|i| [t[i * ts], t[i * ts + 1], t[i * ts + 2], t[i * ts + 3]]).collect();
                 } else {
-                    b.warnings.push(format!("{cname}: texture coordinates do not fit its vertices"));
+                    notes.push(format!("{cname}: texture coordinates do not fit its vertices"));
                 }
             }
-            Some(Err(e)) => b.warnings.push(format!("{cname}: {e}")),
-            _ => b.warnings.push(format!("{cname}: no texture coordinates")),
+            Some(Err(e)) => notes.push(format!("{cname}: {e}")),
+            _ => notes.push(format!("{cname}: no texture coordinates")),
         }
         // the skinning: four weights (floats), then four bone slots (u32)
         let bsec = format!("resource{cname}blend{ctag}");
@@ -843,7 +915,7 @@ fn load_text(src: &Source, dir: &str, text: &str, name: &str, step: Option<Box<d
         for (i, c) in col.into_iter().enumerate() {
             b.model.colors[first as usize + i] = c;
         }
-        comps.push(Component { name: cname.to_string(), tag: ctag.to_string(), first, count: n as u32 });
+        comps.push(Component { name: cname.to_string(), tag: ctag.to_string(), first, count: n as u32, notes: std::mem::take(&mut notes), used: std::cell::Cell::new(false) });
     }
 
     // what it draws: every TextureOverride, those that share a hash and first index run together
@@ -867,7 +939,45 @@ fn load_text(src: &Source, dir: &str, text: &str, name: &str, step: Option<Box<d
             None => groups.push((key, vec![s])),
         }
     }
-    let resource_file = |res: &str| ini.sections.iter().find(|x| x.name.eq_ignore_ascii_case(res)).and_then(|x| file_of(&x.name));
+    // a resource with no file of its own takes another's (`ResourceVirtualDiffuse = copy ResourceBase`, as mods that
+    // build a texture from layers start it)
+    let mut alias: HashMap<String, String> = HashMap::new();
+    for s in &ini.sections {
+        for l in &s.lines {
+            if let Line::Set(k, v) = l
+                && k.to_lowercase().starts_with("resource")
+                && !k.contains('\\')
+            {
+                let v = v.trim().to_lowercase();
+                if v.starts_with("copy resource") || v.starts_with("ref resource") {
+                    alias.entry(k.trim().to_lowercase()).or_insert_with(|| resource_name(&v));
+                }
+            }
+        }
+    }
+    let resource_file = |res: &str| {
+        let mut r = res.to_lowercase();
+        for _ in 0..4 {
+            if let Some(f) = ini.sections.iter().find(|x| x.name.eq_ignore_ascii_case(&r)).and_then(|x| file_of(&x.name)) {
+                return Some(f);
+            }
+            r = alias.get(&r)?.clone();
+        }
+        None
+    };
+    // a texture the old way: the game's own texture swapped by its hash (`[TextureOverrideBodyADiffuse] hash = ..
+    // this = ResourceBodyADiffuse`), found by the part's and the slot's names in the section's
+    let squash = |s: &str| s.to_lowercase().chars().filter(|c| c.is_ascii_alphanumeric()).collect::<String>();
+    let swaps: Vec<(String, String)> = ini
+        .sections
+        .iter()
+        .filter(|s| s.name.to_lowercase().starts_with("textureoverride"))
+        .filter_map(|s| ini.get(&s.name, "this").map(|v| (squash(untag(&s.name["textureoverride".len()..])), resource_name(v))))
+        .collect();
+    let swapped = |part: &str, slot: &str| -> Option<String> {
+        let (p, sl) = (squash(untag(part)), squash(slot));
+        swaps.iter().find(|(n, _)| n.starts_with(&format!("{p}{sl}"))).or_else(|| swaps.iter().find(|(n, _)| n.contains(&p) && n.contains(&sl))).and_then(|(_, r)| resource_file(r))
+    };
     let mut infos = Vec::new();
     for (_, sections) in &groups {
         let mut st = State::default();
@@ -888,7 +998,7 @@ fn load_text(src: &Source, dir: &str, text: &str, name: &str, step: Option<Box<d
             hash: ini.get(&first.name, "hash").map(|h| h.trim().to_lowercase()),
             first_index: ini.get(&first.name, "match_first_index").and_then(|v| v.trim().parse().ok()),
             drew: draws.len() > before,
-            skip: sections.iter().any(|s| s.lines.iter().any(|l| matches!(l, Line::Set(k, v) if k.eq_ignore_ascii_case("handling") && v.eq_ignore_ascii_case("skip")))),
+            skip: st.skip,
             diffuse: st.diffuse.as_deref().and_then(resource_file),
             maps: st.maps.clone().map(|m| m.as_deref().and_then(resource_file)),
         });
@@ -909,6 +1019,7 @@ fn load_text(src: &Source, dir: &str, text: &str, name: &str, step: Option<Box<d
             b.warnings.push(format!("{short}: no vertex buffer goes with it; left out"));
             continue;
         };
+        comp.used.set(true);
         if !ibs.contains_key(&d.ib) {
             let Some(sec) = ini.sections.iter().find(|s| s.name.eq_ignore_ascii_case(&d.ib)) else { continue };
             let Some(file) = file_of(&sec.name) else { continue };
@@ -933,7 +1044,7 @@ fn load_text(src: &Source, dir: &str, text: &str, name: &str, step: Option<Box<d
         let idx: Vec<u32> = all[start..end].iter().map(|&i| (i as i64 + d.base).max(0) as u32).collect();
         // the colour map: the resource bound as Diffuse, else <Part>Diffuse
         let tex_section = d.diffuse.clone().unwrap_or_else(|| format!("resource{short}diffuse{itag}"));
-        let texture = resource_file(&tex_section).and_then(|f| {
+        let texture = resource_file(&tex_section).or_else(|| d.diffuse.is_none().then(|| swapped(&short, "diffuse")).flatten()).and_then(|f| {
             if src.find(&f).is_none() {
                 b.warnings.push(format!("{f} is missing"));
                 return None;
@@ -944,7 +1055,7 @@ fn load_text(src: &Source, dir: &str, text: &str, name: &str, step: Option<Box<d
         let mut maps = Maps::default();
         for (k, m) in MAP_SLOTS.iter().enumerate() {
             let sec = d.maps[k].clone().unwrap_or_else(|| format!("resource{short}{m}{itag}"));
-            let got = resource_file(&sec).filter(|f| src.find(f).is_some()).and_then(|f| b.map(src, "mod", &f));
+            let got = resource_file(&sec).or_else(|| d.maps[k].is_none().then(|| swapped(&short, m)).flatten()).filter(|f| src.find(f).is_some()).and_then(|f| b.map(src, "mod", &f));
             *[&mut maps.light, &mut maps.material, &mut maps.normal][k] = got;
         }
         // a name for the Parts list: the object's, else the index buffer's; repeats get a number
@@ -958,8 +1069,41 @@ fn load_text(src: &Source, dir: &str, text: &str, name: &str, step: Option<Box<d
         b.part(name, &idx, comp.first, comp.count, texture, maps);
     }
 
+    for c in comps.iter().filter(|c| c.used.get()) {
+        b.warnings.extend(c.notes.iter().cloned());
+    }
     // the original character under it: the parts it does not replace, with the textures it gives them
     let hashes: Vec<String> = infos.iter().filter_map(|g| g.hash.clone()).collect();
+    // for the game's own meshes, when there is no original: the hashes the mod draws over or hides (one game mesh
+    // each), and the textures it swaps in by hash
+    let touched: Vec<crate::extract::ModLayout> = {
+        let mut by: Vec<(String, crate::extract::ModLayout)> = Vec::new();
+        for g in infos.iter().filter(|g| g.drew || g.skip) {
+            let Some(h) = &g.hash else { continue };
+            let i = match by.iter().position(|x| &x.0 == h) {
+                Some(i) => i,
+                None => {
+                    by.push((h.clone(), Default::default()));
+                    by.len() - 1
+                }
+            };
+            by[i].1.firsts.extend(g.first_index);
+        }
+        by.into_iter().map(|x| x.1).collect()
+    };
+    let game_body = |b: &mut Builder| {
+        b.game_body = Some(touched.clone());
+        let mut files: Vec<String> = swaps.iter().filter_map(|(_, r)| resource_file(r)).collect();
+        files.extend(infos.iter().filter(|g| !g.drew).filter_map(|g| g.diffuse.clone()));
+        files.sort();
+        files.dedup();
+        for f in files.iter().filter(|f| src.find(f).is_some()) {
+            if let Some(i) = b.image(src, "mod", f) {
+                let fp = tone(&b.model.images[i as usize]);
+                b.swaps.push((fp, i));
+            }
+        }
+    };
     match library::match_agent(&hashes) {
         Some((agent_name, agent)) => {
             b.agent = Some(agent_name.to_string());
@@ -1002,15 +1146,20 @@ fn load_text(src: &Source, dir: &str, text: &str, name: &str, step: Option<Box<d
                         let maps_of = |stem: &str| key(stem).and_then(|k| mod_maps.get(&k).cloned()).unwrap_or_default();
                         add_dump(&mut b, &base, "", &|stem| key(stem).is_none_or(|k| !replaced.contains(&k)), &|stem| key(stem).and_then(|k| tex.get(&k).cloned()), &maps_of, src);
                     }
-                    Err(e) if b.model.parts.is_empty() => return Err(e),
-                    Err(e) => b.warnings.push(e),
+                    Err(e) => {
+                        // no original to put under it: the game's own meshes, when its rig is there
+                        b.warnings.push(e);
+                        game_body(&mut b);
+                    }
                 }
             }
         }
-        None if let Some(agent) = game_agent(&ini) => {
-            // a character the library does not have yet, found in the user's game by the mod's index ranges: the
-            // game's skeleton, face and animations come with the rig (finish); the face keeps the mod's colour map
-            b.agent = Some(agent.to_string());
+        None if let Some(agent) = game_agent(&ini).map(str::to_string).or_else(|| hint.map(str::to_string)) => {
+            // a character the library does not have yet, found in the user's game by the mod's index ranges (or
+            // named by the mod): the game's skeleton, face, animations and the meshes the mod leaves to the game
+            // come with the rig (finish); the face keeps the mod's colour map
+            game_body(&mut b);
+            b.agent = Some(agent);
             let mut faces: Vec<&String> = src.files().iter().filter(|f| { let l = f.to_lowercase(); l.ends_with(".dds") && l.contains("face") && l.contains("diffuse") }).collect();
             faces.sort_by_key(|f| (f.to_lowercase().contains("eyebrow"), f.len()));
             if let Some(f) = faces.first().map(|f| f.to_string()) {
@@ -1164,6 +1313,32 @@ fn add_dump(b: &mut Builder, src: &Source, dir: &str, keep: &dyn Fn(&str) -> boo
     }
 }
 
+/// Textures with no ini, named after `agent`'s parts (`MiyabiHairADiffuse.dds`): the agent's original model with
+/// them on the parts they name.
+pub fn load_textures(src: &Source, agent: &str, name: &str, step: Option<Box<dyn Fn(&str) + Send>>) -> Result<Loaded, String> {
+    let mut b = Builder::new(name);
+    b.step = step;
+    b.agent = Some(agent.to_string());
+    let dir = {
+        let say = |s: &str| b.say(s);
+        library::ensure_agent(agent, &say)?
+    };
+    let base = Source::open(&dir).map_err(|e| e.to_string())?;
+    // a file of the mod by its name, wherever it is (the shortest path: not a copy in a variant folder)
+    let by_name = |want: String| -> Option<String> {
+        let want = want.to_lowercase();
+        src.files().iter().filter(|f| f.rsplit('/').next().is_some_and(|n| n.to_lowercase() == want)).min_by_key(|f| f.len()).cloned()
+    };
+    let face = by_name(format!("{agent}FaceADiffuse.dds"));
+    add_dump(&mut b, &base, "", &|_| true, &|stem| by_name(format!("{stem}Diffuse.dds")), &|stem| ["LightMap", "MaterialMap", "NormalMap"].map(|k| by_name(format!("{stem}{k}.dds"))), src);
+    b.face_tex = match face {
+        Some(f) => b.image_with(src, "mod", &f, true),
+        None => base.files().iter().find(|f| f.to_lowercase().ends_with("faceadiffuse.dds")).cloned().and_then(|f| b.image_with(&base, "orig", &f, true)),
+    };
+    b.warnings.push(format!("These textures came without an ini, so Huss put them on {agent}'s original model by their names. In game they only show with the mod they were made for."));
+    b.finish()
+}
+
 /// Reads the frame dump in folder `dir` (relative).
 pub fn load_dump(src: &Source, dir: &str, name: &str) -> Result<Loaded, String> {
     let mut b = Builder::new(name);
@@ -1208,10 +1383,51 @@ mod tests {
     }
 
     #[test]
+    fn pack_keeps_dashed_look_tags() {
+        let text = "[TextureOverrideHairA]\nib = ResourceHairAIB.1-2\n$x = 3-1\n[ResourceHairAIB.1-2]\nfilename = h.ib\n";
+        let out = pack_text(text, 1, "m/a.ini", "a", &HashMap::new());
+        assert!(out.contains("ib = Resource__1_HairAIB.1-2"), "{out}");
+        assert!(out.contains("[Resource__1_HairAIB.1-2]"), "{out}");
+    }
+
+    /// A mod that builds its colour map from layers: the part's texture is the game's swapped by hash (`this =`), a
+    /// resource with no file that starts as a copy of one with a file (a PNG).
+    #[test]
+    fn texture_swapped_by_hash_through_a_copy() {
+        let dir = std::env::temp_dir().join(format!("huss-swap-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut pos = Vec::new();
+        for p in [[0.0f32, 0.0, 0.0], [0.1, 0.0, 0.0], [0.0, 0.0, 0.1]] {
+            for v in p.iter().chain(&[0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0]) {
+                pos.extend(v.to_le_bytes());
+            }
+        }
+        std::fs::write(dir.join("BodyPosition.buf"), pos).unwrap();
+        std::fs::write(dir.join("BodyA.ib"), [0u32, 1, 2].iter().flat_map(|i| i.to_le_bytes()).collect::<Vec<u8>>()).unwrap();
+        let mut png_bytes = Vec::new();
+        {
+            let mut enc = png::Encoder::new(&mut png_bytes, 2, 2);
+            enc.set_color(png::ColorType::Rgba);
+            enc.set_depth(png::BitDepth::Eight);
+            enc.write_header().unwrap().write_image_data(&[200u8; 16]).unwrap();
+        }
+        std::fs::write(dir.join("base.png"), png_bytes).unwrap();
+        let ini = "[Constants]\nResourceBodyVirtualDiffuse = copy ResourceBodyBase\n[TextureOverrideBodyA]\nhash = 0badf00d\nmatch_first_index = 0\nib = ResourceBodyAIB\ndrawindexed = auto\n[TextureOverride.Body.A.Diffuse]\nhash = 0badcafe\nthis = ResourceBodyVirtualDiffuse\n[ResourceBodyPosition]\ntype = Buffer\nstride = 40\nfilename = BodyPosition.buf\n[ResourceBodyAIB]\ntype = Buffer\nformat = DXGI_FORMAT_R32_UINT\nfilename = BodyA.ib\n[ResourceBodyVirtualDiffuse]\n[ResourceBodyBase]\nfilename = base.png\n";
+        std::fs::write(dir.join("mod.ini"), ini).unwrap();
+        let src = Source::open(&dir).unwrap();
+        let l = load_mod(&src, "mod.ini", "t", None, &HashMap::new(), None).unwrap();
+        let body = l.model.parts.iter().find(|p| p.name.contains("Body")).unwrap();
+        let tex = body.texture.expect("the swapped texture");
+        assert_eq!(l.model.images[tex as usize].rgba[..3], [200, 200, 200]);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
     fn look_tags() {
         assert_eq!(split_tag("resourceellenbodyaib.2"), ("resourceellenbodyaib", ".2"));
         assert_eq!(split_tag("resourceerenhairposition.full"), ("resourceerenhairposition", ".full"));
         assert_eq!(split_tag("resourcebodyaib"), ("resourcebodyaib", ""));
+        assert_eq!(split_tag("resourceyanagihairaib.1-2"), ("resourceyanagihairaib", ".1-2"));
         assert_eq!(untag("__12_BodyA"), "BodyA");
         assert_eq!(untag("_53d3f4e5_Head"), "_53d3f4e5_Head");
     }

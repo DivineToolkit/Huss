@@ -57,10 +57,42 @@ impl GameAdapter for Zzz {
 }
 
 /// An ini next to vertex buffers or textures (a texture-only mod is claimed too, to say why it shows nothing),
-/// or a frame dump.
+/// a frame dump, a 3DMigoto helper ini (claimed to say what it is), or textures named after an agent's parts.
 fn looks_like_zzz(src: &Source) -> bool {
     let has = |end: &str| src.files().iter().any(|f| f.to_lowercase().ends_with(end));
-    (has(".ini") && (has(".buf") || has(".ib") || has(".dds"))) || src.files().iter().any(|f| f.to_lowercase().contains("-vb0=") && f.to_lowercase().ends_with(".txt"))
+    (has(".ini") && (has(".buf") || has(".ib") || has(".dds")))
+        || src.files().iter().any(|f| f.to_lowercase().contains("-vb0=") && f.to_lowercase().ends_with(".txt"))
+        || helper_inis(src).next().is_some()
+        || textures_agent(src).is_some()
+}
+
+/// Inis written for 3DMigoto that draw nothing of a character: shared command lists other mods call (SlotFix, ORFix,
+/// RabbitFX), menus and the like.
+fn helper_inis(src: &Source) -> impl Iterator<Item = &String> {
+    src.files().iter().filter(|f| f.to_lowercase().ends_with(".ini") && !f.to_lowercase().ends_with("desktop.ini")).take(16).filter(|f| {
+        let text = src.read(f).map(|b| String::from_utf8_lossy(&b).to_lowercase()).unwrap_or_default();
+        !text.contains("[textureoverride") && (text.contains("[commandlist") || text.contains("[customshader") || text.contains("[shaderoverride") || text.lines().any(|l| l.trim_start().starts_with("namespace")))
+    })
+}
+
+/// The agent a pile of textures with no ini is for: the library agent the most of whose part textures they are named
+/// after (`MiyabiHairADiffuse.dds`), with how many.
+fn textures_agent(src: &Source) -> Option<&'static str> {
+    if src.files().iter().any(|f| f.to_lowercase().ends_with(".ini")) {
+        return None;
+    }
+    let names: Vec<String> = src.files().iter().map(|f| last(f).to_lowercase()).filter(|f| f.ends_with(".dds")).collect();
+    if names.is_empty() {
+        return None;
+    }
+    let mut best: Option<(usize, &str)> = None;
+    for (agent, a) in &library::index().agents {
+        let n = a.files.iter().filter(|(f, _)| f.to_lowercase().ends_with(".dds") && names.contains(&f.to_lowercase())).count();
+        if n > 0 && best.is_none_or(|(b, name)| n > b || (n == b && agent.as_str() < name)) {
+            best = Some((n, agent.as_str()));
+        }
+    }
+    best.map(|(_, a)| a)
 }
 
 #[derive(Debug, Clone)]
@@ -71,6 +103,8 @@ pub enum Kind {
     Dump(String),
     /// Several inis of one mod for one character, loaded together (see `packs`).
     Pack { inis: Vec<String>, slots: Vec<Slot> },
+    /// Textures with no ini, named after a library agent's parts: shown on that agent's original model.
+    Textures(String),
 }
 
 /// Inis of a pack that draw the same part with nothing in the mod choosing between them: one is shown.
@@ -96,6 +130,8 @@ pub struct Prepared {
     pub name: String,
     pub models: Vec<Entry>,
     pub source: Source,
+    /// The agent the mod's names point at (its file, folder and ini names), for a mod whose hashes do not tell.
+    pub hint: Option<String>,
 }
 
 fn last(rel: &str) -> &str {
@@ -231,6 +267,55 @@ fn packs(source: &Source, inis: Vec<String>, helpers: Vec<String>, fallback: &st
     out
 }
 
+/// The agent whose name (Huss's, or the game's code name) the mod's path, ini names and section names hold most
+/// often as a word ("LindverneBodyA" -> Lindverne); None for none or a tie.
+pub fn name_hint(path: &str, source: &Source) -> Option<String> {
+    let mut text = path.to_string();
+    for f in source.files().iter().filter(|f| f.to_lowercase().ends_with(".ini")).take(64) {
+        text.push('/');
+        text.push_str(f);
+        let Ok(b) = source.read(f) else { continue };
+        for l in String::from_utf8_lossy(&b).lines().map(str::trim).filter(|l| l.starts_with('[')) {
+            text.push(' ');
+            text.push_str(l);
+        }
+    }
+    // words: split at anything but letters, and where a lower-case letter meets a capital (LindverneBody)
+    let mut count: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    let mut cur = String::new();
+    let mut prev_lower = false;
+    for c in text.chars().chain(std::iter::once(' ')) {
+        if !c.is_ascii_alphabetic() || (c.is_ascii_uppercase() && prev_lower) {
+            if cur.len() >= 3 {
+                *count.entry(cur.to_lowercase()).or_default() += 1;
+            }
+            cur.clear();
+        }
+        if c.is_ascii_alphabetic() {
+            cur.push(c);
+        }
+        prev_lower = c.is_ascii_lowercase();
+    }
+    let mut found: Vec<(usize, &str)> = Vec::new();
+    for name in extract::agents() {
+        let Some(e) = extract::entry(name) else { continue };
+        if e.base.is_some() {
+            continue;
+        }
+        let code = extract::code_of(&e.avatar).to_lowercase();
+        let n = count.get(&name.to_lowercase()).copied().unwrap_or(0).max(if code.len() >= 4 { count.get(&code).copied().unwrap_or(0) } else { 0 });
+        if n > 0 {
+            found.push((n, name));
+        }
+    }
+    found.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(b.1)));
+    match found.as_slice() {
+        [one] => Some(one.1.to_string()),
+        [a, b, ..] if a.0 > b.0 => Some(a.1.to_string()),
+        _ => None,
+    }
+}
+
 /// Opens a mod folder, zip or ini (or a dump folder) and lists its models.
 pub fn prepare(path: &Path) -> Result<Prepared, String> {
     let lower = path.to_string_lossy().to_lowercase();
@@ -289,13 +374,27 @@ pub fn prepare(path: &Path) -> Result<Prepared, String> {
             }
         }
     }
+    if models.is_empty()
+        && only_ini.is_none()
+        && let Some(agent) = textures_agent(&source)
+    {
+        models.push(Entry { label: fallback.clone(), kind: Kind::Textures(agent.to_string()) });
+    }
+    if models.is_empty() && !texture_only && only_ini.is_none() && helper_inis(&source).next().is_some() {
+        let what = helper_inis(&source).map(|f| stem(last(f)).to_string()).take(3).collect::<Vec<_>>().join(", ");
+        return Err(format!("This is not a skin: {what} is a helper other mods use (shared commands, no character in it). It goes in the game's Mods folder as it is. Open a character mod to see it in Huss."));
+    }
+    if models.is_empty() && only_ini.is_none() && !source.files().iter().any(|f| f.to_lowercase().ends_with(".ini")) && source.files().iter().any(|f| f.to_lowercase().ends_with(".dds")) {
+        return Err("This holds only textures, with no ini to tell the game where they go: it is an add-on for another mod. Put its files into the mod it was made for and open that mod.".into());
+    }
     if models.is_empty() && texture_only {
         return Err("This mod only changes textures, so it has no model in it to show. Huss shows mods that carry the model (made with XXMI Tools' Export Mod).".into());
     }
     if models.is_empty() {
         return Err("No ZZZ model was found in there. Open a mod made with XXMI Tools (its folder, .zip or .ini), or a character dump folder.".into());
     }
-    Ok(Prepared { root: path.to_string_lossy().into_owned(), name, models, source })
+    let hint = name_hint(&path.to_string_lossy(), &source);
+    Ok(Prepared { root: path.to_string_lossy().into_owned(), name, models, source, hint })
 }
 
 impl Prepared {
@@ -341,8 +440,9 @@ impl Prepared {
     pub fn load_look(&self, id: usize, step: Option<Box<dyn Fn(&str) + Send>>, look: &std::collections::HashMap<String, f64>) -> Result<mesh::Loaded, String> {
         let e = self.models.get(id).ok_or("That model is not in the skin.")?;
         match &e.kind {
-            Kind::Mod(ini) => mesh::load_mod(&self.source, ini, &e.label, step, look),
+            Kind::Mod(ini) => mesh::load_mod(&self.source, ini, &e.label, step, look, self.hint.as_deref()),
             Kind::Dump(dir) => mesh::load_dump(&self.source, dir, &e.label),
+            Kind::Textures(agent) => mesh::load_textures(&self.source, agent, &e.label, step),
             Kind::Pack { inis, slots } => {
                 // each slot shows the option picked (the first to start with)
                 let keep = |i: usize| {
@@ -351,7 +451,7 @@ impl Prepared {
                         Some(p) => p == look.get(&format!("__slot{n}")).map_or(0, |v| (*v as usize).min(s.options.len() - 1)),
                     })
                 };
-                mesh::load_pack(&self.source, inis, &keep, &e.label, step, look)
+                mesh::load_pack(&self.source, inis, &keep, &e.label, step, look, self.hint.as_deref())
             }
         }
     }
@@ -413,6 +513,50 @@ mod tests {
             let prep = prepare(p).unwrap();
             assert_eq!(prep.models.len(), 1);
         }
+    }
+
+    fn scratch(name: &str, files: &[(&str, &[u8])]) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("huss-zzz-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        for (f, b) in files {
+            let p = dir.join(f);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, b).unwrap();
+        }
+        dir
+    }
+
+    #[test]
+    fn a_helper_ini_says_what_it_is() {
+        let dir = scratch("helper", &[("SlotFix.ini", b"namespace = SlotFix\n[Constants]\nglobal $x = 0\n[CommandListSlotFix]\nrun = CommandListCleanUp\n")]);
+        assert_eq!(Zzz.claim(&dir), Claim::Yes);
+        let err = prepare(&dir).err().unwrap();
+        assert!(err.contains("not a skin") && err.contains("SlotFix"), "{err}");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn textures_without_an_ini() {
+        // named after Miyabi's parts: shown on her original model
+        let dir = scratch("tex", &[("Extra/MiyabiHairADiffuse.dds", b"DDS not really"), ("Extra/MiyabiHairADiffuse1.dds", b"DDS")]);
+        assert_eq!(Zzz.claim(&dir), Claim::Yes);
+        let prep = prepare(&dir).unwrap();
+        assert!(matches!(&prep.models[0].kind, Kind::Textures(a) if a == "Miyabi"));
+        std::fs::remove_dir_all(&dir).ok();
+        // named after nothing Huss knows: an add-on for another mod
+        let dir = scratch("tex2", &[("a/Glow.dds", b"DDS"), ("a/x.ini.bak", b"")]);
+        assert!(prepare(&dir).err().unwrap().contains("only textures"));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn names_point_at_an_agent() {
+        // the ini's names (LindverneBodyA) outweigh the other name in the download's
+        let dir = scratch("hint", &[("Modules/WildRanch/Lindverne_WildRanch.ini", b"[TextureOverrideLindverneBodyA]\nhash = c0975bbf\n[ResourceLindverneBodyAIB]\nfilename = a.ib\n")]);
+        let src = Source::open(&dir).unwrap();
+        assert_eq!(name_hint("dl/Lindverne_Sunbringer__749592.zip", &src).as_deref(), Some("Lindverne"));
+        assert_eq!(name_hint("dl/whatever.zip", &Source::open(&scratch("hint2", &[("a.ini", b"[TextureOverrideX]\n")])).unwrap()), None);
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

@@ -26,8 +26,63 @@ pub struct Source {
 }
 
 impl Source {
-    /// A folder, or a .zip, .rar or .7z file.
+    /// A folder, or a .zip, .rar or .7z file. One that holds no ini but an archive (a mod zipped once more, with a
+    /// readme beside it) is the archive inside.
     pub fn open(path: &Path) -> io::Result<Source> {
+        let mut src = Source::open_one(path)?;
+        for _ in 0..3 {
+            let has = |end: &str| src.files.iter().any(|f| f.to_lowercase().ends_with(end));
+            if has(".ini") || (has("-vb0=") && has(".txt")) {
+                break;
+            }
+            let packed = |f: &&String| {
+                let l = f.to_lowercase();
+                l.ends_with(".zip") || l.ends_with(".rar") || l.ends_with(".7z")
+            };
+            // the biggest one (the mod, not a bonus)
+            let Some(inner) = src.files.iter().filter(packed).max_by_key(|f| src.size(f)).cloned() else { break };
+            let path = match &src.kind {
+                Kind::Dir(root) => root.join(&inner),
+                Kind::Zip(..) => src.cached_copy(&inner)?,
+            };
+            match Source::open_one(&path) {
+                Ok(s) => src = s,
+                Err(_) => break,
+            }
+        }
+        Ok(src)
+    }
+
+    /// A file's size in bytes (0 when unknown).
+    fn size(&self, rel: &str) -> u64 {
+        match &self.kind {
+            Kind::Dir(root) => std::fs::metadata(root.join(rel)).map(|m| m.len()).unwrap_or(0),
+            Kind::Zip(_, map) => map.get(rel).map_or(0, |e| e.usize),
+        }
+    }
+
+    /// A file of a zip copied into the cache (once), keeping its name's extension.
+    fn cached_copy(&self, rel: &str) -> io::Result<PathBuf> {
+        let Kind::Zip(path, map) = &self.kind else { return Err(io::Error::other("not a zip")) };
+        let e = &map[rel];
+        let key = format!("{}|{}|{rel}|{}", path.to_string_lossy().to_lowercase(), std::fs::metadata(path)?.len(), e.usize);
+        let mut h: u64 = 0xcbf29ce484222325;
+        for c in key.bytes() {
+            h = (h ^ c as u64).wrapping_mul(0x100000001b3);
+        }
+        let ext = rel.rsplit_once('.').map_or("zip", |(_, x)| x).to_lowercase();
+        let dir = crate::library::cache_dir().join("unpacked");
+        std::fs::create_dir_all(&dir)?;
+        let out = dir.join(format!("{h:016x}.{ext}"));
+        if std::fs::metadata(&out).map(|m| m.len()).ok() != Some(e.usize) {
+            let part = out.with_extension("part");
+            std::fs::write(&part, zip::read(path, e)?)?;
+            std::fs::rename(&part, &out)?;
+        }
+        Ok(out)
+    }
+
+    fn open_one(path: &Path) -> io::Result<Source> {
         let unpacked;
         let path = if is_packed(path) {
             unpacked = unpack(path)?;
@@ -128,6 +183,19 @@ mod tests {
         assert_eq!(parent("a/b/c.ini"), "a/b");
         assert_eq!(parent("c.ini"), "");
         assert_eq!(join("", "x"), "x");
+    }
+
+    #[test]
+    fn opens_a_mod_zipped_inside_a_folder() {
+        let dir = std::env::temp_dir().join(format!("huss-nested-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("readme.txt"), b"thanks").unwrap();
+        let inner = zip::tests::make_zip(&[("Mod.ini", b"[TextureOverrideX]\nhash = 1\n", true), ("ModPosition.buf", &[0u8; 40], false)]);
+        std::fs::write(dir.join("mod.zip"), inner).unwrap();
+        let src = Source::open(&dir).unwrap();
+        assert!(src.files().iter().any(|f| f == "Mod.ini"), "{:?}", src.files());
+        assert_eq!(src.read("modposition.buf").unwrap().len(), 40);
+        std::fs::remove_dir_all(&dir).ok();
     }
 }
 
