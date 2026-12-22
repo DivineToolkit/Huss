@@ -110,7 +110,7 @@ ctx.restoreHistory = (dir) => {
       history.index = history.list.length - 1;
     }
   }
-  const i = history.index + dir;
+  const i = history.index + (dir > 0 ? 1 : -1);
   if (i < 0 || i >= history.list.length) return;
   history.index = i;
   history.restoring = true;
@@ -146,7 +146,7 @@ function syncUndo() {
 ctx.syncUndo = syncUndo;
 ctx.on('mode', syncUndo);
 ui.onRefresh(syncUndo);
-ctx.undo = (dir) => { if (ctx.state.mode === 'thumbnail') ctx.thumb?.undo?.(dir); else ctx.restoreHistory(dir); syncUndo(); };
+ctx.undo = (dir = -1) => { if (ctx.state.mode === 'thumbnail') ctx.thumb?.undo?.(dir); else ctx.restoreHistory(dir); syncUndo(); };
 $('btn-undo').addEventListener('click', () => ctx.undo(-1));
 $('btn-redo').addEventListener('click', () => ctx.undo(1));
 
