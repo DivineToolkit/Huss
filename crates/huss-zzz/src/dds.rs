@@ -34,6 +34,8 @@ enum Fmt {
     B5g6r5,
     /// Legacy 24-bit, blue first.
     Bgr8,
+    /// 32-bit floats, four a pixel.
+    Rgba32f,
 }
 
 /// A half float as 0..255.
@@ -83,6 +85,7 @@ pub fn decode(bytes: &[u8], alpha: bool) -> Result<Image, String> {
             60..=65 => Fmt::R8,
             48..=52 => Fmt::Rg8,
             10 => Fmt::Rgba16f,
+            2 => Fmt::Rgba32f,
             11 | 12 => Fmt::Rgba16,
             23..=25 => Fmt::Rgb10a2,
             85 => Fmt::B5g6r5,
@@ -96,6 +99,12 @@ pub fn decode(bytes: &[u8], alpha: bool) -> Result<Image, String> {
             b"DXT4" | b"DXT5" => Fmt::Bc3,
             b"ATI1" | b"BC4U" => Fmt::Bc4,
             b"ATI2" | b"BC5U" => Fmt::Bc5,
+            b"BC4S" => Fmt::Bc4,
+            b"BC5S" => Fmt::Bc5,
+            // D3D9 format numbers in the fourcc: A16B16G16R16, A16B16G16R16F, A32B32G32R32F
+            [36, 0, 0, 0] => Fmt::Rgba16,
+            [113, 0, 0, 0] => Fmt::Rgba16f,
+            [116, 0, 0, 0] => Fmt::Rgba32f,
             _ => return Err(format!("DDS format {} is not supported", String::from_utf8_lossy(fourcc))),
         };
         (f, 128)
@@ -126,6 +135,7 @@ pub fn decode(bytes: &[u8], alpha: bool) -> Result<Image, String> {
         Fmt::Rg8 | Fmt::B5g6r5 => width * height * 2,
         Fmt::Bgr8 => width * height * 3,
         Fmt::Rgba16f | Fmt::Rgba16 => width * height * 8,
+        Fmt::Rgba32f => width * height * 16,
         _ => width * height * 4,
     };
     if data.len() < need {
@@ -151,6 +161,7 @@ pub fn decode(bytes: &[u8], alpha: bool) -> Result<Image, String> {
             .collect(),
         Fmt::Rgba16f => data.chunks_exact(2).map(|c| half(u16::from_le_bytes([c[0], c[1]]))).collect(),
         Fmt::Rgba16 => data.chunks_exact(2).map(|c| c[1]).collect(),
+        Fmt::Rgba32f => data.chunks_exact(4).map(|c| (f32::from_le_bytes([c[0], c[1], c[2], c[3]]).clamp(0.0, 1.0) * 255.0 + 0.5) as u8).collect(),
         Fmt::Rgb10a2 => data
             .chunks_exact(4)
             .flat_map(|c| {
@@ -235,6 +246,10 @@ mod tests {
         // half floats 1.0, 0.5, 0, 1
         assert_eq!(dx10(10, 1, &[0x00, 0x3c, 0x00, 0x38, 0, 0, 0x00, 0x3c]), [255, 128, 0, 255]);
         assert_eq!(dx10(85, 1, &[0x00, 0xf8]), [255, 0, 0, 255]);
+        // a D3D9 format number in the fourcc: A16B16G16R16F
+        let mut b = header(&[113, 0, 0, 0], 1, 1);
+        b.extend_from_slice(&[0x00, 0x3c, 0x00, 0x00, 0x00, 0x3c, 0x00, 0x3c]);
+        assert_eq!(decode(&b, true).unwrap().rgba, [255, 0, 255, 255]);
     }
 
     #[test]
