@@ -223,7 +223,12 @@ pub fn kind(name: &str, shader: i64) -> &'static str {
 /// Reads a PNG as RGBA8; `flip` turns it upside down (the game's PNGs run bottom-up against the mods' textures).
 pub fn read_png(path: &Path, flip: bool) -> Result<Image, String> {
     let file = std::fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let mut dec = png::Decoder::new(std::io::BufReader::new(file));
+    png_from(std::io::BufReader::new(file), flip)
+}
+
+/// A PNG's pixels from any reader (`flip`: bottom row first).
+pub fn png_from<R: std::io::BufRead + std::io::Seek>(reader: R, flip: bool) -> Result<Image, String> {
+    let mut dec = png::Decoder::new(reader);
     dec.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
     let mut r = dec.read_info().map_err(|e| e.to_string())?;
     let mut buf = vec![0u8; r.output_buffer_size().ok_or("png too large")?];
