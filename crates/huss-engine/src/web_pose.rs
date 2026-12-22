@@ -275,6 +275,52 @@ impl Engine {
         Ok(())
     }
 
+    /// Names of the model's blend shapes (ZZZ: the `Fac_*` face shapes). Empty when the model has none.
+    #[wasm_bindgen(js_name = morphNames)]
+    pub fn morph_names(&self) -> Vec<String> {
+        self.pose.rig.as_ref().map_or_else(Vec::new, |r| r.morph_names().into_iter().map(String::from).collect())
+    }
+
+    /// Sets the expression: `{ name: weight }` replaces what the clip drives on those shapes (the clip keeps driving
+    /// the rest). ZZZ weights are clamped to 0 and up. An empty object clears it. Re-poses.
+    #[wasm_bindgen(js_name = setMorphs)]
+    pub fn set_morphs(&mut self, json: &str) -> Result<(), JsError> {
+        let v: Value = serde_json::from_str(json).map_err(|e| JsError::new(&e.to_string()))?;
+        let over: Vec<(String, f32)> =
+            v.as_object().map(|o| o.iter().filter_map(|(k, x)| x.as_f64().map(|w| (k.clone(), w as f32))).collect()).unwrap_or_default();
+        let r = self.rig()?;
+        r.set_morph_overrides(&over);
+        r.apply_pose();
+        push(self);
+        Ok(())
+    }
+
+    /// The expression overrides now in force, as `{ name: weight }`.
+    #[wasm_bindgen(js_name = morphs)]
+    pub fn morphs(&self) -> String {
+        let Some(r) = self.pose.rig.as_ref() else { return "{}".into() };
+        let m: serde_json::Map<String, Value> = r.morph_overrides().into_iter().map(|(n, w)| (n.to_string(), json!(w))).collect();
+        Value::Object(m).to_string()
+    }
+
+    /// Takes the expression overrides off and re-poses.
+    #[wasm_bindgen(js_name = clearMorphs)]
+    pub fn clear_morphs(&mut self) -> Result<(), JsError> {
+        let r = self.rig()?;
+        r.set_morph_overrides(&[]);
+        r.apply_pose();
+        push(self);
+        Ok(())
+    }
+
+    /// The weights on the model right now (clip + overrides), `{ name: weight }`, for the shapes that are not 0.
+    #[wasm_bindgen(js_name = morphWeights)]
+    pub fn morph_weights(&self) -> String {
+        let Some(r) = self.pose.rig.as_ref() else { return "{}".into() };
+        let m: serde_json::Map<String, Value> = r.morph_weights().filter(|(_, w)| w.abs() > 1e-4).map(|(n, w)| (n.to_string(), json!(w))).collect();
+        Value::Object(m).to_string()
+    }
+
     /// Re-poses with the current clip, time, sliders and tweaks (e.g. after settings.model.smooth changed).
     #[wasm_bindgen(js_name = repose)]
     pub fn repose(&mut self) -> Result<(), JsError> {
@@ -364,6 +410,21 @@ impl Engine {
     #[wasm_bindgen(js_name = boneName)]
     pub fn bone_name(&self, i: usize) -> String {
         self.pose.rig.as_ref().and_then(|r| r.bones.get(i)).map(|b| b.name.clone()).unwrap_or_default()
+    }
+
+    /// Every joint: `[{ n: name, p: parent index or -1, pos: [x,y,z], q: [x,y,z,w] }]` with the world position and
+    /// world rotation as posed now (hand presets use it to find the fingers and their bend axes).
+    #[wasm_bindgen(js_name = boneList)]
+    pub fn bone_list(&self) -> String {
+        let Some(r) = self.pose.rig.as_ref() else { return "[]".into() };
+        let v: Vec<Value> = (0..r.bone_count())
+            .map(|i| {
+                let p = r.world_position(i);
+                let q = pose::math::world_quat(&r.world(i));
+                json!({ "n": r.bones[i].name, "p": r.bones[i].parent.map_or(-1, |x| x as i64), "pos": [p.x, p.y, p.z], "q": [q.x, q.y, q.z, q.w] })
+            })
+            .collect();
+        Value::Array(v).to_string()
     }
 
     /// The joints that move visible parts, on the canvas: 6 floats each `[bone, x, y, depth, parent (-1), tweaked 0/1]`,

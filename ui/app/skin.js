@@ -118,6 +118,7 @@ export async function loadModel(id, { restored = false, otherSkin = false } = {}
   const seq = ++loadSeq;
   const stale = () => seq !== loadSeq;
   const label = S.models.find((m) => m.id === id)?.label || 'model';
+  ctx.holdPose?.();
   ctx.busy('Loading ' + label);
   try {
     const bytes = await ctx.invoke('load_model', { id: Number(id) });
@@ -153,6 +154,7 @@ export async function loadModel(id, { restored = false, otherSkin = false } = {}
     ctx.frameShot('Thumbnail', true);
     await autoExposure();
     if (stale()) return false;
+    ctx.restoreSkinPose?.(); // the pose, camera and expression this skin had last time (none for a new skin)
     ctx.syncTimeline(true);
     ctx.updateReadout();
     if (otherSkin) saveSettings(settings); // a skin seen for the first time keeps what it opened with
@@ -163,6 +165,7 @@ export async function loadModel(id, { restored = false, otherSkin = false } = {}
     return true;
   } catch (err) {
     console.error(err);
+    ctx.releasePose?.();
     if (!stale()) ctx.toast('Could not load this model: ' + (err.message || err), 'error');
     return false;
   } finally {

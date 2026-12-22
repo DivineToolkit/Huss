@@ -27,6 +27,7 @@
 import { icon } from '../app/icons.js';
 import * as ui from '../app/ui.js';
 import { openPose3D, posing } from './pose3d.js';
+import { drawZzz, zzzPreset, PRESETS as ZZZ_PRESETS } from './zzzbg.js';
 
 const FRAME_W = 1920, FRAME_H = 1080;
 const PLACED = (kind) => !['group', 'hue', 'levels', 'curves', 'balance', 'adjust-unsupported', 'dark'].includes(kind);
@@ -169,7 +170,7 @@ export async function openThumbnailEditor(host, opts = {}) {
   }
 
   /* ---------- template and session ---------- */
-  const edit = (id) => (id === '__dark' ? (T.edits.__dark ||= {}) : (T.edits[id] ||= {}));
+  const edit = (id) => (id === '__dark' ? (T.edits.__dark ||= {}) : id === '__zzz' ? (T.edits.__zzz ||= {}) : (T.edits[id] ||= {}));
   const extras = () => T.edits.__extras || [];
   const extraDef = (id) => extras().find((d) => d.id === id) || null;
   const setDef = (id, patch) => { T.edits.__extras = extras().map((d) => (d.id === id ? { ...d, ...patch } : d)); };
@@ -232,6 +233,27 @@ export async function openThumbnailEditor(host, opts = {}) {
       else if (buf) wv.releaseBuffer?.(buf);
     } catch (err) { console.info('shared picture memory unavailable:', err); }
   }
+  // the ZZZ menu background (zzzbg.js): drawn here and handed to the compositor as the background picture, again
+  // whenever its settings (kept in edits.__zzz) change, so the export has it at full size
+  let zzzKey = null;
+  async function syncZzz() {
+    const z = T.edits.__zzz, key = z?.on ? JSON.stringify(z) : null;
+    if (key === zzzKey) return;
+    zzzKey = key;
+    if (!key) {
+      if (T.hasZzz) { T.hasZzz = false; T.hasBg = false; await setImage('background', null); whole = true; }
+      return;
+    }
+    const cv = await drawZzz(z, FRAME_W, FRAME_H);
+    const d = cv.getContext('2d').getImageData(0, 0, FRAME_W, FRAME_H);
+    await setImage('background', new Uint8Array(d.data.buffer), FRAME_W, FRAME_H);
+    T.hasZzz = T.hasBg = true;
+  }
+  /** Something else is the background now (a picture, a map, the template's): the ZZZ menu is off. */
+  function zzzOff() {
+    if (T.edits.__zzz) T.edits.__zzz.on = false;
+    zzzKey = null; T.hasZzz = false;
+  }
   let inflight = false, again = false, whole = true, previewTimer = 0;
   async function render() {
     if (!T.tpl || T.closed) return;
@@ -240,6 +262,7 @@ export async function openThumbnailEditor(host, opts = {}) {
     try {
       do {
         again = false;
+        await syncZzz();
         const all = whole;
         whole = false;
         const ans = await invoke('thumb_view', { game, edits: T.edits, accent: T.accent, all, shared: !!shared }).catch((err) => { whole = true; throw err; });
@@ -312,7 +335,7 @@ export async function openThumbnailEditor(host, opts = {}) {
     const s = JSON.parse(hist.list[i]);
     T.edits = s.edits || {};
     T.accent = s.accent || null;
-    if (T.selected && T.selected !== '__dark' && !info(T.selected) && !extraDef(T.selected)) T.selected = null;
+    if (T.selected && T.selected !== '__dark' && T.selected !== '__zzz' && !info(T.selected) && !extraDef(T.selected)) T.selected = null;
     fillProps();
     render();
     save();
@@ -814,6 +837,7 @@ export async function openThumbnailEditor(host, opts = {}) {
   }
   function build() {
     const id = T.selected;
+    if (id === '__zzz') { zzzProps(); return; }
     const L = id === '__dark' ? { id, kind: 'dark', label: 'Dark shape' } : info(id) || (extraDef(id) ? { id, kind: 'custom', section: 'Added', label: 'Added' } : null);
     if (!L) { globalProps(); return; }
     const def = extraDef(id), M = modelOf(id), e = edit(id);
@@ -984,12 +1008,64 @@ export async function openThumbnailEditor(host, opts = {}) {
       { label: 'Use a picture…', onClick: () => pickBackground(), title: 'Use a picture\nA screenshot or any picture. It fills the frame' },
       opts.pickMap ? { label: 'Use a map…', onClick: () => renderScene(), title: 'Use a map\nOne of the scenes, or any spot on the map you walk to' } : null,
     ].filter(Boolean));
+    ui.buttons(g, [{ label: T.hasZzz ? 'ZZZ menu settings' : 'ZZZ menu…', icon: 'grid', onClick: () => openZzz(), title: 'ZZZ menu\nThe dark tiles, giant words and carbon stripes of the Zenless Zone Zero menu, tilted. You change everything' }]);
     if (T.hasBg) ui.buttons(g, [{ label: "Back to the template's", onClick: () => setBackground(null) }]);
+  }
+  function openZzz() {
+    const words = [T.cat?.zzzWords?.[0] || 'ZENLESS', 'ZONE ZERO', (opts.champion || opts.skin || 'BANGBOO').toUpperCase()];
+    if (!T.edits.__zzz) T.edits.__zzz = zzzPreset('grey', words);
+    T.edits.__zzz.on = true;
+    T.selected = '__zzz';
+    fillList();
+    changed({ panel: true });
+  }
+  function zzzProps() {
+    const z = () => T.edits.__zzz;
+    props.append(el('h2', {}, [el('span', { text: 'ZZZ menu' }), el('button', { type: 'button', text: 'Remove', title: 'Remove\nBack to the background it had', onclick: () => { zzzOff(); T.selected = null; changed({ panel: true }); } })]));
+    const preset = group(props, 'Look');
+    ui.buttons(preset, ZZZ_PRESETS.map(([k, l]) => ({ label: l, isOn: () => z().preset === k, onClick: () => {
+      const cur = z();
+      T.edits.__zzz = { ...zzzPreset(k, cur.words), seed: cur.seed, small: cur.small };
+      changed({ panel: true });
+    } })), { seg: true });
+    ui.buttons(preset, [{ label: 'Shuffle the tiles', icon: 'refresh', onClick: () => { z().seed = 1 + Math.floor(Math.random() * 9999); changed(); }, title: 'Shuffle\nA new layout of the tiles' }]);
+    const t = group(props, 'Tiles');
+    toggle(t, 'Tiles', () => z().tiles, (v) => { z().tiles = v; });
+    slider(t, 'Gap', () => z().gap, (v) => { z().gap = Math.round(v); }, { min: 0, max: 60, fmt: ' px' });
+    slider(t, 'Corner radius', () => z().radius, (v) => { z().radius = Math.round(v); }, { min: 0, max: 100, fmt: ' px' });
+    color(t, 'Tile colour', () => z().tileColor, (v) => { z().tileColor = v; });
+    color(t, 'Backdrop', () => z().backdrop, (v) => { z().backdrop = v; });
+    const w = group(props, 'Big words');
+    for (let i = 0; i < 3; i++) words(w, 'Line ' + (i + 1), () => z().words[i] ?? '', (v) => { z().words[i] = v; });
+    fontPick(w, () => z().wordFont || undefined, (v) => { z().wordFont = v || ''; }, { none: 'Arial Black', sample: () => z().words[0] });
+    slider(w, 'Size', () => z().wordSize, (v) => { z().wordSize = Math.round(v); }, { min: 80, max: 1000, fmt: ' px' });
+    slider(w, 'Tracking', () => z().tracking, (v) => { z().tracking = Math.round(v); }, { min: -60, max: 120, fmt: ' px' });
+    color(w, 'Colour', () => z().wordColor, (v) => { z().wordColor = v; });
+    const sm = group(props, 'Small text');
+    for (let i = 0; i < 3; i++) words(sm, 'Line ' + (i + 1), () => z().small[i] ?? '', (v) => { z().small[i] = v; });
+    fontPick(sm, () => z().smallFont || undefined, (v) => { z().smallFont = v || ''; }, { none: 'Arial Black', sample: () => z().small[0] });
+    slider(sm, 'Size', () => z().smallSize, (v) => { z().smallSize = Math.round(v); }, { min: 10, max: 80, fmt: ' px' });
+    slider(sm, 'Opacity', () => z().smallOpacity, (v) => { z().smallOpacity = v; }, { min: 0, max: 1, step: 0.01, fmt: 'pct' });
+    const st = group(props, 'Carbon stripes');
+    seg(st, [['lines', 'Lines'], ['cross', 'Cross'], ['dots', 'Dots']], () => z().stripeKind || 'lines', (v) => { z().stripeKind = v; });
+    seg(st, [['tiles', 'Tiles'], ['letters', 'Letters'], ['all', 'Everything']], () => z().stripeOn, (v) => { z().stripeOn = v; });
+    slider(st, 'Angle', () => z().stripeAngle, (v) => { z().stripeAngle = Math.round(v); }, { min: -90, max: 90, fmt: '°' });
+    slider(st, 'Period', () => z().stripePeriod, (v) => { z().stripePeriod = Math.round(v * 2) / 2; }, { min: 2, max: 40, step: 0.5, fmt: ' px' });
+    slider(st, 'Width', () => z().stripeDuty, (v) => { z().stripeDuty = v; }, { min: 0.1, max: 0.9, step: 0.01, fmt: 'pct', title: 'Width\nHow much of each period is the light stripe' });
+    slider(st, 'Contrast', () => z().stripeContrast, (v) => { z().stripeContrast = v; }, { min: 0, max: 1, step: 0.01, fmt: 'pct' });
+    color(st, 'Tint', () => z().stripeTint, (v) => { z().stripeTint = v; });
+    toggle(st, 'Dark gaps', () => !!z().stripeTwoTone, (v) => { z().stripeTwoTone = v; }, 'Dark gaps\nThe gaps between stripes are a darker tone of the tint, not clear');
+    const sc = group(props, 'Scene');
+    slider(sc, 'Tilt', () => z().rotation, (v) => { z().rotation = Math.round(v * 2) / 2; }, { min: -45, max: 45, step: 0.5, fmt: '°' });
+    slider(sc, 'Scroll across', () => z().offX, (v) => { z().offX = Math.round(v); }, { min: -1500, max: 1500, fmt: ' px' });
+    slider(sc, 'Scroll up/down', () => z().offY, (v) => { z().offY = Math.round(v); }, { min: -1500, max: 1500, fmt: ' px' });
+    slider(sc, 'Vignette', () => z().vignette, (v) => { z().vignette = v; }, { min: 0, max: 1, step: 0.01, fmt: 'pct' });
   }
 
   /* ---------- pictures into the session ---------- */
   const setImage = (kind, pixels, w, h) => invoke('thumb_set_image', pixels || new Uint8Array(0), { headers: { 'x-game': game, 'x-kind': kind, 'x-width': String(w || 0), 'x-height': String(h || 0) } });
   async function setBackground(img) {
+    zzzOff();
     if (!img) { await setImage('background', null); T.hasBg = false; changed({ panel: true }); return; }
     await setImage('background', img.pixels, img.width, img.height);
     T.hasBg = true;
