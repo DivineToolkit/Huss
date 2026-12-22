@@ -23,6 +23,15 @@ pub struct Source {
     files: Vec<String>,
     /// Lower-case path -> the path as listed.
     by_lower: HashMap<String, usize>,
+    /// The same with every folder or file name that is not plain ASCII as "?" (None: two paths share it). A zip
+    /// can name one folder two ways: some entries in UTF-8, others in the packer's own code page (GBK), which
+    /// reads as other characters, so a file the ini names is found by the rest of its path.
+    by_ascii: HashMap<String, Option<usize>>,
+}
+
+/// A path's "?" form for `Source::by_ascii`.
+fn ascii_key(lower: &str) -> String {
+    lower.split('/').map(|c| if c.is_ascii() { c } else { "?" }).collect::<Vec<_>>().join("/")
 }
 
 impl Source {
@@ -50,8 +59,14 @@ impl Source {
             let map = entries.into_iter().filter(|e| !e.name.ends_with('/')).map(|e| (e.name.trim_start_matches('/').to_string(), e)).collect();
             (Kind::Zip(path.to_path_buf(), map), files)
         };
-        let by_lower = files.iter().enumerate().map(|(i, f)| (f.to_lowercase(), i)).collect();
-        let src = Source { kind, files, by_lower };
+        let by_lower: HashMap<String, usize> = files.iter().enumerate().map(|(i, f)| (f.to_lowercase(), i)).collect();
+        let mut by_ascii: HashMap<String, Option<usize>> = HashMap::new();
+        for (l, &i) in &by_lower {
+            if !l.is_ascii() {
+                by_ascii.entry(ascii_key(l)).and_modify(|e| *e = None).or_insert(Some(i));
+            }
+        }
+        let src = Source { kind, files, by_lower, by_ascii };
         // a mod packed twice (the archive holds only another archive, maybe with a readme): the inner one
         if depth < 2 && !src.files.iter().any(|f| f.to_lowercase().ends_with(".ini")) {
             let inner = src
@@ -80,23 +95,28 @@ impl Source {
         Ok(src)
     }
 
-    /// A file's size, without reading it.
-    fn size(&self, rel: &str) -> Option<u64> {
-        let listed = self.find(rel)?;
-        match &self.kind {
-            Kind::Dir(root) => std::fs::metadata(root.join(listed)).ok().map(|m| m.len()),
-            Kind::Zip(_, map) => map.get(listed).map(|e| e.usize),
-        }
-    }
-
     pub fn files(&self) -> &[String] {
         &self.files
     }
 
     /// The listed path for `rel` (any case, `\` or `/`), with `.` and `..` worked out.
     pub fn find(&self, rel: &str) -> Option<&str> {
-        let norm = normalize(rel)?;
-        self.by_lower.get(&norm.to_lowercase()).map(|&i| self.files[i].as_str())
+        let norm = normalize(rel)?.to_lowercase();
+        let i = match self.by_lower.get(&norm) {
+            Some(&i) => i,
+            None if !norm.is_ascii() => (*self.by_ascii.get(&ascii_key(&norm))?)?,
+            None => return None,
+        };
+        Some(self.files[i].as_str())
+    }
+
+    /// The size in bytes of a listed file, without reading it.
+    pub fn size(&self, rel: &str) -> io::Result<u64> {
+        let listed = self.find(rel).ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, format!("{rel} is not in the mod")))?;
+        match &self.kind {
+            Kind::Dir(root) => std::fs::metadata(root.join(listed)).map(|m| m.len()),
+            Kind::Zip(_, map) => Ok(map[listed].usize),
+        }
     }
 
     /// What tells this file's bytes apart from any other's (its path on disk with its size and date, or the
@@ -179,6 +199,19 @@ fn walk(root: &Path, dir: &Path, depth: usize, out: &mut Vec<String>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn folder_named_two_ways() {
+        // the ini's entry names the folder in GBK (read as U+FFFD), the buffers' entries in UTF-8
+        let d = std::env::temp_dir().join(format!("huss-src-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("德蕾琪娜_2")).unwrap();
+        std::fs::write(d.join("德蕾琪娜_2").join("Body.ib"), b"x").unwrap();
+        let src = Source::open(&d).unwrap();
+        assert_eq!(src.find("\u{fffd}\u{fffd}_\u{fffd}2/body.IB"), Some("德蕾琪娜_2/Body.ib"));
+        assert_eq!(src.find("other/body.ib"), None);
+        let _ = std::fs::remove_dir_all(&d);
+    }
 
     #[test]
     fn paths() {
