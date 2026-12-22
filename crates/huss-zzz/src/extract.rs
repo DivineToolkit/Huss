@@ -39,6 +39,10 @@ pub struct Entry {
     /// Texture PathID -> (name, Blocks file): the agent's light maps and the face shadow maps.
     #[serde(default)]
     pub textures: HashMap<String, (String, String)>,
+    /// Mesh name -> its submeshes as (first index, index count): what a mod's match_first_index and
+    /// match_index_count point at (made by scripts/zzz-mesh-layouts.py).
+    #[serde(default)]
+    pub layouts: HashMap<String, Vec<[u32; 2]>>,
 }
 
 #[derive(Deserialize)]
@@ -98,6 +102,52 @@ pub fn game_blocks() -> Option<PathBuf> {
         }
     }
     games.into_iter().map(|g| blocks(&g)).find(|b| b.is_dir())
+}
+
+/// What a mod says of one game mesh it draws over (one hash): the first indices and index counts it matches.
+#[derive(Debug, Default, Clone)]
+pub struct ModLayout {
+    pub firsts: Vec<u32>,
+    pub counts: Vec<u32>,
+}
+
+/// The game's codename part of an avatar (`Avatar_Female_Size02_Pheony_Illness` -> "Pheony").
+fn code_of(avatar: &str) -> &str {
+    let rest = avatar.splitn(4, '_').nth(3).unwrap_or(avatar);
+    rest.split('_').next().unwrap_or(rest)
+}
+
+/// The agent whose game meshes a mod's index ranges fit, for a mod whose hashes Huss does not know (an agent newer
+/// than the asset repo, or a game update that changed the hashes). A mod keeps the game's submesh starts and counts
+/// (match_first_index, match_index_count) to say what it draws over, so the agent whose meshes have the same
+/// numbers is the one. None unless the answer is clear: a few numbers that fit, more than any other character.
+pub fn match_layout(groups: &[ModLayout]) -> Option<&'static str> {
+    let mut scores: Vec<(usize, &str)> = Vec::new();
+    for (name, e) in &index().agents {
+        let total: usize = groups
+            .iter()
+            .map(|g| {
+                e.layouts
+                    .values()
+                    .map(|subs| {
+                        let f = g.firsts.iter().filter(|&&x| x > 0 && subs.iter().any(|s| s[0] == x)).count();
+                        let c = g.counts.iter().filter(|&&x| x > 0 && subs.iter().any(|s| s[1] == x)).count();
+                        f + c
+                    })
+                    .max()
+                    .unwrap_or(0)
+            })
+            .sum();
+        if total > 0 {
+            scores.push((total, name.as_str()));
+        }
+    }
+    // ties (a character and its outfits share meshes): the shorter name, the base character
+    scores.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.len().cmp(&b.1.len())).then(a.1.cmp(b.1)));
+    let &(best, name) = scores.first()?;
+    let code = code_of(&index().agents[name].avatar);
+    let rival = scores.iter().skip(1).find(|s| code_of(&index().agents[s.1].avatar) != code).map_or(0, |s| s.0);
+    (best >= 3 && best > rival).then_some(name)
 }
 
 /// Whether Huss can pull this agent's rig from the game here.

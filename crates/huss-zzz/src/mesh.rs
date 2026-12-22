@@ -443,7 +443,7 @@ fn run(ini: &Ini, lines: &[Line], vars: &mut HashMap<String, f64>, st: &mut Stat
 fn with_leftovers(src: &Source, dir: &str, text: &str) -> String {
     let lower = text.to_lowercase();
     let hashes: Vec<String> = lower.lines().filter_map(|l| l.trim().strip_prefix("hash")).filter_map(|r| r.trim_start().strip_prefix('=')).map(|h| h.trim().to_string()).collect();
-    if library::match_agent(&hashes).is_some() {
+    if library::match_agent(&hashes).is_some() || game_agent(&Ini::parse(text)).is_some() {
         return text.to_string();
     }
     let rel = |f: &str| f.strip_prefix(dir).map(|r| r.trim_start_matches('/').to_string());
@@ -492,6 +492,24 @@ fn with_leftovers(src: &Source, dir: &str, text: &str) -> String {
         }
     }
     out
+}
+
+/// The mod's index ranges per hash (match_first_index, match_index_count), as the game meshes have them.
+fn layout_groups(ini: &Ini) -> Vec<crate::extract::ModLayout> {
+    let mut by: HashMap<String, crate::extract::ModLayout> = HashMap::new();
+    for s in ini.sections.iter().filter(|s| s.name.to_lowercase().starts_with("textureoverride")) {
+        let Some(h) = ini.get(&s.name, "hash") else { continue };
+        let g = by.entry(h.trim().to_lowercase()).or_default();
+        let num = |k: &str| ini.get(&s.name, k).and_then(|v| v.trim().parse::<u32>().ok());
+        g.firsts.extend(num("match_first_index"));
+        g.counts.extend(num("match_index_count"));
+    }
+    by.into_values().filter(|g| !g.firsts.is_empty() || !g.counts.is_empty()).collect()
+}
+
+/// A character from the user's game, for a mod whose hashes the library does not know, when Huss can pull its rig.
+fn game_agent(ini: &Ini) -> Option<&'static str> {
+    crate::extract::match_layout(&layout_groups(ini)).filter(|a| crate::extract::can_extract(a) || crate::gamerig::find(a).is_some())
 }
 
 /// What one TextureOverride group (sections sharing a hash and first index) did.
@@ -734,6 +752,16 @@ pub fn load_mod(src: &Source, ini_rel: &str, name: &str, step: Option<Box<dyn Fn
                     Err(e) if b.model.parts.is_empty() => return Err(e),
                     Err(e) => b.warnings.push(e),
                 }
+            }
+        }
+        None if let Some(agent) = game_agent(&ini) => {
+            // a character the library does not have yet, found in the user's game by the mod's index ranges: the
+            // game's skeleton, face and animations come with the rig (finish); the face keeps the mod's colour map
+            b.agent = Some(agent.to_string());
+            let mut faces: Vec<&String> = src.files().iter().filter(|f| { let l = f.to_lowercase(); l.ends_with(".dds") && l.contains("face") && l.contains("diffuse") }).collect();
+            faces.sort_by_key(|f| (f.to_lowercase().contains("eyebrow"), f.len()));
+            if let Some(f) = faces.first().map(|f| f.to_string()) {
+                b.face_tex = b.image_with(src, "mod", &f, true);
             }
         }
         None if comps.is_empty() => {
