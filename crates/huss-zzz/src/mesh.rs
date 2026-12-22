@@ -1490,17 +1490,31 @@ fn load_text(src: &Source, dir: &str, text: &str, name: &str, step: Option<Box<d
     let sources_for = |gi: usize, ib: &str| -> Vec<[Vec<String>; 3]> {
         let gi = home.get(ib).map_or(gi, |h| h.0);
         let g = &infos[gi];
-        let mut out = Vec::new();
-        if let Some(h) = &g.hash {
-            if let Some(vbs) = lib_vbs.get(h) {
-                out.push(merge(infos.iter().filter(|o| o.hash.as_ref().is_some_and(|x| vbs.contains(x)))));
-            }
-            out.push(merge(binders.iter().map(|&i| &infos[i]).filter(|o| has_token(&o.name, h))));
-        }
         let own = [stems[gi].clone(), ib_stem(ib)];
-        let named_len = by_name(ib).map_or(0, |n| n.0);
-        if let Some(best) = binders.iter().map(|&i| &stems[i]).filter(|s| s.len() >= 3 && s.len() >= named_len && own.iter().any(|x| x.starts_with(s.as_str()))).max_by_key(|s| s.len()) {
-            out.push(merge(binders.iter().filter(|&&i| &stems[i] == best).map(|&i| &infos[i])));
+        let named = by_name(ib);
+        let named_len = named.as_ref().map_or(0, |n| n.0);
+        let lib = g.hash.as_ref().and_then(|h| lib_vbs.get(h)).map(|vbs| merge(infos.iter().filter(|o| o.hash.as_ref().is_some_and(|x| vbs.contains(x)))));
+        let token = g.hash.as_ref().map(|h| merge(binders.iter().map(|&i| &infos[i]).filter(|o| has_token(&o.name, h))));
+        let stemmed = binders
+            .iter()
+            .map(|&i| &stems[i])
+            .filter(|s| s.len() >= 3 && s.len() >= named_len && own.iter().any(|x| x.starts_with(s.as_str())))
+            .max_by_key(|s| s.len())
+            .map(|best| merge(binders.iter().filter(|&&i| &stems[i] == best).map(|&i| &infos[i])));
+        // the library speaks for the hash's own part: an index buffer named for another part, drawn on this hash with
+        // vertices the game does not bind (RinaHair drawn on the body's hash), goes by its name first
+        let agree = own[1].starts_with(own[0].as_str()) || own[0].starts_with(own[1].as_str());
+        let mut out = Vec::new();
+        if agree {
+            out.extend(lib.clone());
+        }
+        out.extend(token);
+        out.extend(stemmed);
+        if !agree {
+            if let Some((_, r)) = named {
+                out.push([vec![r], Vec::new(), Vec::new()]);
+            }
+            out.extend(lib);
         }
         out
     };
