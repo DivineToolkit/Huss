@@ -2,7 +2,6 @@
 //   buildCameraView(host)  Camera tab: camera presets (with the number-pad keys), saved views, backdrop, guides
 //   buildLightView(host)   Lighting tab: the Look switch (ZZZ), key light directions
 //   lightDial(host)        the ruler that sets the key light's side (settings.light.keyAz)
-// The number-pad keys themselves belong to app/keys.js; the buttons here only show them.
 import { ctx, $ } from './core.js';
 import { settings, DEFAULTS, saveSettings, viewsHook } from './settings.js';
 import * as ui from './ui.js';
@@ -10,9 +9,21 @@ import { icon } from './icons.js';
 
 const S = ctx.state;
 const on = { onChange: () => ctx.changed() };
+const DEG = Math.PI / 180;
 
 /* ------------------------------------------------------------ camera */
 
+/** Turns the camera round the target to `turn` / `height` degrees, at the distance it has now (the engine's own setAngle maths). */
+function orbitTo(turn, height) {
+  const e = ctx.engine;
+  if (!e || !S.loaded) return;
+  const c = e.camera();
+  const [tx, ty, tz] = c.target, [ex, ey, ez] = c.eye;
+  const d = Math.hypot(ex - tx, ey - ty, ez - tz) || 1;
+  const t = turn * DEG, h = height * DEG;
+  e.setCamera(tx + d * Math.sin(t) * Math.cos(h), ty + d * Math.sin(h), tz + d * Math.cos(t) * Math.cos(h), tx, ty, tz);
+  afterCamera(null);
+}
 function afterCamera(angle) {
   S.angle = angle;
   ctx.recordHistory?.();
@@ -22,16 +33,15 @@ function afterCamera(angle) {
   ui.refreshAll();
 }
 
-// The buttons run the same camera moves as the number-pad keys (keys.js CAMERA_KEYS), so both always agree.
-const cam = (id) => () => ctx.applyCamera?.(id);
+// [label, what it does]. Front and Side are the same angles the Angle tiles use.
 export const CAMERA_PRESETS = [
-  { id: 'front', label: 'Front', key: 'Num 1', run: cam('front') },
-  { id: 'back', label: 'Back', key: 'Ctrl Num 1', run: cam('back') },
-  { id: 'side', label: 'Side', key: 'Num 3', run: cam('side') },
-  { id: 'other', label: 'Other side', key: 'Ctrl Num 3', run: cam('side2') },
-  { id: 'top', label: 'Top', key: 'Num 7', run: cam('top') },
-  { id: 'face', label: 'Face', key: 'Num .', run: cam('face') },
-  { id: 'default', label: 'Default', key: 'Num 0', run: cam('default') },
+  { id: 'front', label: 'Front', run: () => ctx.setAngle('Front') },
+  { id: 'back', label: 'Back', run: () => orbitTo(180, 4) },
+  { id: 'side', label: 'Side', run: () => ctx.setAngle('Side') },
+  { id: 'other', label: 'Other side', run: () => orbitTo(-85, 4) },
+  { id: 'top', label: 'Top', run: () => orbitTo(0, 80) },
+  { id: 'face', label: 'Face', run: () => ctx.frameShot('Close-up', true) },
+  { id: 'default', label: 'Default', run: () => ctx.frameShot('Thumbnail', true) },
 ];
 ctx.cameraPresets = Object.fromEntries(CAMERA_PRESETS.map((p) => [p.id, () => { if (S.loaded) p.run(); }]));
 
@@ -70,7 +80,7 @@ export function buildCameraView(host) {
   let g = ui.group(host, 'View');
   const grid = ui.el('div', { class: 'view-grid' });
   for (const p of CAMERA_PRESETS) {
-    grid.append(ui.el('button', { type: 'button', class: 'view-btn', 'data-id': p.id, title: `${p.label} (${p.key})`, onclick: p.run }, [ui.el('span', { text: p.label }), ui.el('kbd', { text: p.key })]));
+    grid.append(ui.el('button', { type: 'button', class: 'view-btn', 'data-id': p.id, title: p.label, onclick: p.run }, [ui.el('span', { text: p.label })]));
   }
   grid.append(ui.el('button', { type: 'button', class: 'view-btn save', title: 'Keeps this camera so you can come back to it', onclick: saveView }, [icon('bookmark', 16), ui.el('span', { text: 'Save view' })]));
   g.append(grid);

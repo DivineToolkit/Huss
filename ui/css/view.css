@@ -50,7 +50,6 @@
 #right .view-btn:hover:not(:disabled) { background: var(--bg-3); color: var(--text); }
 #right .view-btn:disabled { opacity: .5; }
 #right .view-btn span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-#right .view-btn kbd { flex: none; color: var(--text-3); font: 400 10.5px/16px "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; }
 #right .view-btn.save { justify-content: flex-start; gap: 6px; padding-left: 10px; color: var(--text); }
 #right .view-btn.save svg { color: var(--icon); }
 .view-saved { display: block; }

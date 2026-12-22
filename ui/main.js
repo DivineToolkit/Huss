@@ -23,8 +23,6 @@ import { buildPanel, buildModeSwitch, showTool, setMode, TOOLS } from './app/pan
 import { openSkin, loadRecent, pickSkin } from './app/skin.js';
 import './app/exporter.js';
 import './app/turntable.js';
-import { installKeys } from './app/keys.js';
-import './app/ctxmenus.js';
 import { setupWhatsNew } from './app/whatsnew.js';
 
 const S = ctx.state;
@@ -148,9 +146,38 @@ function watchUpdates() {
   listen('huss://update', ({ payload }) => show(payload));
 }
 
-/* ------------------------------------------------------------ keys: the list is in app/keys.js */
+/* ------------------------------------------------------------ keys (app.js) */
 
-installKeys();
+window.addEventListener('keydown', (e) => {
+  const t = e.target;
+  const typing = (t instanceof HTMLInputElement && t.type !== 'range' && t.type !== 'checkbox') || t instanceof HTMLSelectElement || t instanceof HTMLTextAreaElement;
+  const ctrl = e.ctrlKey || e.metaKey;
+  if (document.querySelector('.wn-veil:not([hidden])')) return; // a dialog is open: it has the keyboard
+  if (ctrl && e.code === 'KeyO') { e.preventDefault(); pickSkin('file'); return; }
+  if (ctrl && e.code === 'KeyE') { e.preventDefault(); if (e.shiftKey || S.mode !== 'picture') ctx.exportPicture(); else ctx.openExport(); return; }
+  if (ctrl && e.shiftKey && e.code === 'KeyC' && !typing) { e.preventDefault(); ctx.copyPicture?.(); return; }
+  if (S.mode === 'thumbnail' && ctrl && (e.code === 'KeyS' || e.code === 'KeyF')) { e.preventDefault(); return; }
+  if (ctrl && e.code === 'KeyF') { e.preventDefault(); showTool('pose'); $('pose-search')?.focus(); return; }
+  if (typing) return;
+  // a slider keeps the keys that move it; everything else (Space on a focused button too) is the app's shortcut
+  if (t.type === 'range' && /^(Arrow|Home$|End$|Page)/.test(e.code)) return;
+  const redo = ctrl && (e.code === 'KeyY' || (e.code === 'KeyZ' && e.shiftKey)), undo = ctrl && e.code === 'KeyZ' && !e.shiftKey;
+  if (undo || redo) { e.preventDefault(); ctx.undo(redo ? 1 : -1); return; }
+  if (ctrl || e.altKey) return;
+  if (S.mode === 'thumbnail') {
+    const tool = TOOLS.thumbnail.find((x) => 'Key' + x.key === e.code);
+    if (tool) showTool(tool.value);
+    return;
+  }
+  if (ctx.timelineKey(e)) { /* Space, frame steps, Home / End, B, I / O / X, S, Shift L: see timeline.js */ }
+  else if (e.code === 'Escape') { if (S.pickFocus) ctx.setPickFocus(false); else if (S.poseMode) ctx.setPoseMode(false); }
+  else if (e.code === 'KeyG') ctx.toggleGuides();
+  else if (e.code === 'KeyD') ctx.setPickFocus(!S.pickFocus);
+  else {
+    const tool = TOOLS[S.mode].find((x) => 'Key' + x.key === e.code);
+    if (tool) showTool(tool.value);
+  }
+});
 
 // the drop card shows while a file is dragged over the window (the path itself arrives as huss://dropped)
 window.addEventListener('dragover', (e) => { e.preventDefault(); if (e.dataTransfer?.types.includes('Files')) $('drop').hidden = false; });
