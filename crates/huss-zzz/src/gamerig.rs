@@ -791,6 +791,7 @@ pub fn load_clips(dir: &Path, rig: &GameRig) -> (Vec<Clip>, Vec<String>) {
     }
     weapon_in_use(&mut clips, rig);
     parked_out_of_sight(&mut clips, rig);
+    keep_resized_bones(&mut clips, rig);
     // the face expressions ("Facial" clips) hold the body in its rest pose: the game plays them over the
     // body's own clip, so here they keep only the head and what hangs on it, and take the idle for the rest
     let head = biped(&rig.bones, "head");
@@ -846,6 +847,29 @@ pub fn load_clips(dir: &Path, rig: &GameRig) -> (Vec<Clip>, Vec<String>) {
     }
     clips.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
     (clips, warn)
+}
+
+/// An outfit's skeleton can set a helper bone at another size and place than its agent's (Phoenix's costume shrinks
+/// and moves her chest bones), and the outfit plays its agent's clips, keyed at the agent's size: such a key (scale
+/// held near 1 where the outfit's rest scale is far from it) would throw the bone, and what hangs on it, off by the
+/// difference. The outfit's own rest place and size are kept for it (its turns still play).
+fn keep_resized_bones(clips: &mut [Clip], rig: &GameRig) {
+    let off = |s: [f32; 3]| s.iter().any(|v| (v - 1.0).abs() > 0.1);
+    let resized: HashMap<u32, [f32; 3]> = rig.bones.iter().filter(|b| off(b.s)).map(|b| (b.hash, b.s)).collect();
+    if resized.is_empty() {
+        return;
+    }
+    for c in clips.iter_mut() {
+        for t in c.tracks.iter_mut() {
+            let Some(rest) = resized.get(&t.bone_hash) else { continue };
+            let unit = !t.s.is_empty() && t.s.values.iter().all(|v| v.iter().all(|x| (x - 1.0).abs() < 0.02));
+            let far = |v: &[f32; 3]| v.iter().zip(rest).any(|(x, r)| (x / r - 1.0).abs() > 0.25);
+            if unit && t.s.values.iter().all(far) {
+                t.t = Keys::default();
+                t.s = Keys::default();
+            }
+        }
+    }
 }
 
 /// The weapon's bones ("Skn_R_Wpn_01", "Loc_LWpn_RHand", ...) sit beside the body in the bind pose: a clip that uses
@@ -2055,12 +2079,29 @@ fn game_mesh_of(sizes: &HashMap<String, crate::extract::MeshSize>, index_count: 
     found.next().is_none().then_some(first)
 }
 
+/// The game mesh and submesh a section matched by `match_first_index` (and `match_index_count`) draws over: the one
+/// submesh in `sizes` starting there (with that many indices, when given).
+fn submesh_at(sizes: &HashMap<String, crate::extract::MeshSize>, first: u32, count: Option<u32>) -> Option<(&str, u32)> {
+    let mut found = sizes.iter().flat_map(|(name, m)| m.subs.iter().enumerate().filter(move |(_, s)| s[0] == first && count.is_none_or(|c| s[1] == c)).map(move |(i, _)| (name.as_str(), i as u32)));
+    let first = found.next()?;
+    found.next().is_none().then_some(first)
+}
+
 /// Gives a part the mod draws with no colour map anywhere (not in the mod, not in the asset repo: a weapon or shield
 /// the mod moves but leaves the game's texture on) the game's own colour map of the game mesh it is, found by its size.
 fn dress_bare_parts(b: &mut crate::mesh::Builder, dir: &Path) {
     let agent = b.agent.clone().unwrap_or_default();
     let Some(e) = crate::extract::entry(&agent) else { return };
-    let bare: Vec<(usize, &str, u32)> = b.model.parts.iter().enumerate().filter(|(_, p)| p.texture.is_none() && p.index_count >= 3).filter_map(|(i, p)| game_mesh_of(&e.mesh_sizes, p.index_count, p.vertex_count).map(|(m, slot)| (i, m, slot))).collect();
+    // by its size, else by the submesh its section is matched to (a part the modder remade, drawn where the game's
+    // submesh was with the game's textures left on)
+    let bare: Vec<(usize, &str, u32)> = b
+        .model
+        .parts
+        .iter()
+        .enumerate()
+        .filter(|(_, p)| p.texture.is_none() && p.index_count >= 3)
+        .filter_map(|(i, p)| game_mesh_of(&e.mesh_sizes, p.index_count, p.vertex_count).or_else(|| b.submesh.get(&i).and_then(|&(f, c)| submesh_at(&e.mesh_sizes, f, c))).map(|(m, slot)| (i, m, slot)))
+        .collect();
     if bare.is_empty() {
         return;
     }
@@ -2173,6 +2214,22 @@ mod body_tests {
     use super::*;
 
     #[test]
+    fn a_section_names_the_game_submesh_it_draws_over() {
+        let sizes: HashMap<String, crate::extract::MeshSize> = [
+            ("X_Body", crate::extract::MeshSize { verts: 9000, subs: vec![[0, 14934, 4000], [14934, 25275, 5000], [40209, 36999, 9000]] }),
+            ("X_Hair", crate::extract::MeshSize { verts: 2000, subs: vec![[0, 6078, 2000]] }),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v))
+        .collect();
+        assert_eq!(submesh_at(&sizes, 40209, Some(36999)), Some(("X_Body", 2)));
+        assert_eq!(submesh_at(&sizes, 14934, None), Some(("X_Body", 1)));
+        // first index 0 is every mesh's: only its count tells
+        assert_eq!(submesh_at(&sizes, 0, None), None);
+        assert_eq!(submesh_at(&sizes, 0, Some(6078)), Some(("X_Hair", 0)));
+    }
+
+    #[test]
     fn a_part_is_the_game_mesh_of_its_size() {
         let make = || -> HashMap<String, crate::extract::MeshSize> { [
             ("X_Weapon_01", crate::extract::MeshSize { verts: 704, subs: vec![[0, 2211, 704]] }),
@@ -2213,6 +2270,20 @@ mod body_tests {
 
     /// A weapon-only mod: its blade, lying across under the floor in a space of its own, stands upright on the floor
     /// beside the character, held still; a mod that also dresses the body keeps its pieces where they are.
+    #[test]
+    fn an_outfits_resized_bone_keeps_its_rest_under_the_agents_clips() {
+        let bone = |name: &str, parent: i32, t: [f32; 3]| Bone { name: name.into(), hash: huss_core::hash::elf(name), parent, t, r: [0.0, 0.0, 0.0, 1.0], s: [1.0; 3] };
+        let mut chest = bone("Skn_L_Chest_Cj_01", 0, [-10.0, -52.0, -2.0]);
+        chest.s = [0.39, 0.39, 0.39];
+        let r = GameRig { bones: vec![bone("Bip001", -1, [0.0; 3]), chest, bone("Bip001 Spine", 0, [1.0, 0.0, 0.0])], meshes: Vec::new(), paths: HashMap::new() };
+        let key = |h: u32| Track { bone_hash: h, t: Keys { times: vec![0.0], values: vec![[1.17, 0.0, 0.0]] }, r: Keys::default(), s: Keys { times: vec![0.0], values: vec![[1.0; 3]] } };
+        let mut clips = vec![Clip { name: "Idle".into(), duration: 1.0, tracks: vec![key(r.bones[1].hash), key(r.bones[2].hash)], ..Default::default() }];
+        keep_resized_bones(&mut clips, &r);
+        // the resized bone: its rest; a bone at its usual size: the clip's key
+        assert!(clips[0].tracks[0].t.is_empty() && clips[0].tracks[0].s.is_empty());
+        assert_eq!(clips[0].tracks[1].t.values, vec![[1.17, 0.0, 0.0]]);
+    }
+
     #[test]
     fn a_loose_weapon_stands_beside_the_character() {
         let column: Vec<[f32; 3]> = (0..=100).flat_map(|y| [[-10.0, y as f32, 0.0], [10.0, y as f32, 0.0]]).collect();
