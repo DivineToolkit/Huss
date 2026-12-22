@@ -1,0 +1,22 @@
+/* Adjust pose: the Edited chip, the tab bar, preset tiles and the joint finder (right panel) */
+#right .pane > h2 .hact { display: flex; align-items: center; gap: 8px; }
+#right .pane > h2 .edited { display: inline-flex; align-items: center; gap: 6px; height: 20px; padding: 0 8px 0 7px; border-radius: 6px; background: var(--bg-3); color: var(--text-2); font: 500 11.5px/20px "Segoe UI", system-ui, sans-serif; cursor: default; }
+#right .pane > h2 .edited i { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); }
+#right .pane > h2 .hact button:disabled { opacity: .45; }
+
+#right .ptabs { margin-top: 14px; }
+#right .ptiles { display: grid; grid-template-columns: repeat(var(--cols, 3), minmax(0, 1fr)); gap: var(--row-gap); margin: var(--row-gap) 0; }
+#right .ptile { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; height: 56px; min-height: 56px; padding: 0 4px; border-radius: var(--r); background: var(--bg-2); color: var(--text-2); font: 500 12px/16px "Segoe UI", system-ui, sans-serif; box-shadow: none; }
+#right .ptile > svg { color: var(--icon); transition: color .15s; }
+#right .ptile > span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#right .ptile:hover:not(:disabled) { background: var(--bg-3); color: var(--text); }
+#right .ptile:hover:not(:disabled) > svg { color: var(--text); }
+#right .ptile.on { background: var(--bg-3); color: var(--text); box-shadow: inset 0 0 0 2px var(--accent); }
+#right .ptile.on > svg { color: var(--text); }
+
+#right .pfind { flex: none; width: 100%; height: var(--row); margin: var(--row-gap) 0; }
+#right .jlist { height: 160px; margin: var(--row-gap) 0; padding: 4px; border-radius: var(--r); background: var(--bg-2); overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; }
+#right .jrow { display: block; width: 100%; height: 28px; min-height: 28px; padding: 0 8px; border-radius: 5px; background: transparent; color: var(--text-2); font: 400 12.5px/28px "Segoe UI", system-ui, sans-serif; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; box-shadow: none; }
+#right .jrow:hover:not(:disabled) { background: var(--bg-3); color: var(--text); }
+#right .jrow.on { background: var(--bg-3); color: var(--text); box-shadow: inset 0 0 0 2px var(--accent); }
+#right .jnone { padding: 8px; color: var(--text-3); font-size: 12px; }
