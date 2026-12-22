@@ -222,13 +222,13 @@ pub fn kind(name: &str, shader: i64) -> &'static str {
 
 /// Reads a PNG as RGBA8; `flip` turns it upside down (the game's PNGs run bottom-up against the mods' textures).
 pub fn read_png(path: &Path, flip: bool) -> Result<Image, String> {
-    let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    decode_png(&bytes, flip)
+    let file = std::fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    png_from(std::io::BufReader::new(file), flip)
 }
 
-/// A PNG's bytes as RGBA8 (see `read_png`).
-pub fn decode_png(bytes: &[u8], flip: bool) -> Result<Image, String> {
-    let mut dec = png::Decoder::new(std::io::Cursor::new(bytes));
+/// A PNG's pixels from any reader (`flip`: bottom row first).
+pub fn png_from<R: std::io::BufRead + std::io::Seek>(reader: R, flip: bool) -> Result<Image, String> {
+    let mut dec = png::Decoder::new(reader);
     dec.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
     let mut r = dec.read_info().map_err(|e| e.to_string())?;
     let mut buf = vec![0u8; r.output_buffer_size().ok_or("png too large")?];
@@ -324,4 +324,9 @@ mod tests {
         let faces = Set { mats: vec![Mat { name: "MAT_X_Eyebrows".into(), shader: "face".into(), ..Default::default() }, Mat { name: "MAT_X_Face".into(), shader: "face".into(), ..Default::default() }] };
         assert_eq!(faces.face().unwrap().name, "MAT_X_Face");
     }
+}
+
+/// A PNG's bytes as RGBA8 (see `read_png`).
+pub fn decode_png(bytes: &[u8], flip: bool) -> Result<Image, String> {
+    png_from(std::io::Cursor::new(bytes), flip)
 }

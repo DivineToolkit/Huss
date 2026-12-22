@@ -65,12 +65,20 @@ pub fn entries(f: &mut File) -> io::Result<Vec<Entry>> {
         let xlen = u16_at(&cd, o + 30) as usize;
         let clen = u16_at(&cd, o + 32) as usize;
         let mut local = u32_at(&cd, o + 42) as u64;
-        let name = String::from_utf8_lossy(&cd[o + 46..(o + 46 + nlen).min(cd.len())]).replace('\\', "/");
+        let flags = u16_at(&cd, o + 8);
+        let raw = &cd[o + 46..(o + 46 + nlen).min(cd.len())];
+        let mut name = file_name(raw, flags & 0x0800 != 0).replace('\\', "/");
         // zip64 extra field: the sizes and offset that did not fit, in this order
         let mut x = o + 46 + nlen;
         let xend = (x + xlen).min(cd.len());
         while x + 4 <= xend {
             let (id, sz) = (u16_at(&cd, x), u16_at(&cd, x + 2) as usize);
+            // Info-ZIP's Unicode path: the name in UTF-8, for a tool that wrote the other one in its code page
+            if id == 0x7075 && sz > 5 && x + 4 + sz <= xend {
+                if let Ok(n) = std::str::from_utf8(&cd[x + 9..x + 4 + sz]) {
+                    name = n.replace('\\', "/");
+                }
+            }
             if id == 1 {
                 let mut p = x + 4;
                 if usize_ == 0xffff_ffff && p + 8 <= xend {
@@ -91,6 +99,24 @@ pub fn entries(f: &mut File) -> io::Result<Vec<Entry>> {
         o += 46 + nlen + xlen + clen;
     }
     Ok(out)
+}
+
+/// A zip entry's name: UTF-8 when flagged or valid, else the code page of the Windows that zipped it. Chinese
+/// (GBK) and Japanese (Shift-JIS) mods are common; the one that reads cleanly wins.
+fn file_name(raw: &[u8], utf8: bool) -> String {
+    if utf8 || raw.is_ascii() {
+        return String::from_utf8_lossy(raw).into_owned();
+    }
+    if let Ok(s) = std::str::from_utf8(raw) {
+        return s.to_string();
+    }
+    for enc in [encoding_rs::GBK, encoding_rs::SHIFT_JIS, encoding_rs::BIG5] {
+        let (s, _, bad) = enc.decode(raw);
+        if !bad {
+            return s.into_owned();
+        }
+    }
+    String::from_utf8_lossy(raw).into_owned()
 }
 
 /// Lists a zip by path.
@@ -154,6 +180,15 @@ pub fn extract_all(path: &Path, dir: &Path) -> io::Result<()> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    #[test]
+    fn names_in_old_code_pages() {
+        // "新建文件夹" in GBK, as Chinese Windows zips it without the UTF-8 flag
+        let gbk = [0xd0, 0xc2, 0xbd, 0xa8, 0xce, 0xc4, 0xbc, 0xfe, 0xbc, 0xd0];
+        assert_eq!(file_name(&gbk, false), "新建文件夹");
+        assert_eq!(file_name("新建".as_bytes(), true), "新建");
+        assert_eq!(file_name(b"Mod/a.ini", false), "Mod/a.ini");
+    }
 
     /// A minimal zip with stored and deflated entries.
     pub fn make_zip(files: &[(&str, &[u8], bool)]) -> Vec<u8> {

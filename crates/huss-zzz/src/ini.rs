@@ -355,7 +355,12 @@ pub fn object_name(c: &str) -> Option<String> {
     } else {
         c
     };
-    if c.is_empty() || c.contains("---") || c.contains('=') {
+    // (a sentence is a note to the modder, not a name: "Add slot check here to ...")
+    if c.is_empty() || c.contains("---") || c.contains('=') || c.chars().count() > 48 || c.split_whitespace().count() > 6 {
+        return None;
+    }
+    // a note, not an object's name ("Add slot check here to ... match_first_index.", "Modding Studio: end")
+    if c.split_whitespace().count() > 6 || c.ends_with('.') || c.to_lowercase().starts_with("modding studio") {
         return None;
     }
     let c = c.rsplit_once(" (").filter(|(_, n)| n.trim().trim_end_matches(')').chars().all(|c| c.is_ascii_digit())).map_or(c, |(a, _)| a);
@@ -421,6 +426,10 @@ mod tests {
         assert_eq!(object_name("[TextureOverrideErenBodyALightMap.LOD1]"), None);
         assert_eq!(object_name("Resources -------------------------"), None);
         assert_eq!(object_name("hash = 5c33833e"), None);
+        assert_eq!(object_name("Add slot check here to compatible with ZZMI if you manually add more ps slot"), None);
+        assert_eq!(object_name("Add slot check here to compatible with ZZMI if you manually add more ps slot replace."), None);
+        assert_eq!(object_name("Modding Studio: end"), None);
+        assert_eq!(object_name("Belt.001").as_deref(), Some("Belt.001"));
     }
 
     #[test]

@@ -1,8 +1,10 @@
 //! The game's own rig for an agent, from what AnimeStudio exports of the installed game: the character's model
 //! (`<Animator>.fbx`: skeleton, body, hair and the face with its bones) and its animation clips (Unity `.anim`).
 //!
-//! A mod's vertices keep slots into each part's bone palette; which game bone a slot means is found by voting:
-//! each mod vertex looks up the nearest vertex of the game's mesh and its slot gets that vertex's bones.
+//! A mod's vertices keep slots into each part's bone palette: the bone list of the game renderer the part replaces.
+//! Which renderer that is is found by voting (each mod vertex looks up the nearest vertex of the game's mesh and its
+//! slot gets that vertex's bones): the renderer whose list agrees with the votes names every slot's bone
+//! (`slot_bones`); without one, the vote does.
 //!
 //! Space: the FBX holds right-handed, +Y up, facing +Z metres (AnimeStudio mirrors Unity's X), which is Huss's
 //! space at ZZZ_SCALE units per metre. Unity clips are mirrored the same way: t (-x, y, z), q (x, -y, -z, w).
@@ -142,8 +144,12 @@ pub struct RigMesh {
     pub turn: Option<[f32; 9]>,
     /// Its submeshes, one per material slot: (slot, first index, index count) into `indices`.
     pub subs: Vec<(u32, u32, u32)>,
+    /// The renderer's bone list, as the game skins it (a vertex's blend index is a place in it): the bone index of
+    /// each, `u16::MAX` for one this rig lacks. Empty when the rig does not know it (meshes from the FBX).
+    pub palette: Vec<u16>,
 }
 
+#[derive(Clone)]
 pub struct GameRig {
     pub bones: Vec<Bone>,
     pub meshes: Vec<RigMesh>,
@@ -302,6 +308,8 @@ pub fn load_rig(path: &Path, extra: &[JsonMesh]) -> Result<GameRig, String> {
 
     // the JSON meshes, on their renderers' empty nodes; their clusters' bones by path hash
     let mut drawn_scaled: HashMap<usize, f32> = HashMap::new();
+    // each dumped mesh's bone list (bone model ids, in the renderer's order), by its geometry id
+    let mut palettes: HashMap<i64, Vec<Option<i64>>> = HashMap::new();
     if !extra.is_empty() {
         let mut path_hash: HashMap<u32, i64> = HashMap::new();
         let mut path_of: HashMap<usize, String> = HashMap::new();
@@ -340,6 +348,7 @@ pub fn load_rig(path: &Path, extra: &[JsonMesh]) -> Result<GameRig, String> {
             next_id -= 1;
             g.model = Some(scene.models[mi].id);
             // Unity's bindpose = bone world^-1 * renderer world, so the bone's bind world = renderer world * bindpose^-1
+            palettes.insert(g.id, jm.bone_hashes.iter().map(|h| path_hash.get(h).copied()).collect());
             g.clusters = g
                 .clusters
                 .iter()
@@ -435,6 +444,10 @@ pub fn load_rig(path: &Path, extra: &[JsonMesh]) -> Result<GameRig, String> {
             let mi = *by_id.get(&g.model?)?;
             let mut m = mesh(g, &scene.models[mi].name, &world[mi], &by_id, &index_of);
             m.scale = drawn_scaled.get(&mi).copied().unwrap_or(1.0);
+            m.palette = palettes
+                .get(&g.id)
+                .map(|p| p.iter().map(|id| id.and_then(|id| by_id.get(&id)).and_then(|i| index_of.get(i)).map_or(u16::MAX, |&b| b as u16)).collect())
+                .unwrap_or_default();
             // this renderer's turn after undoing the common one (whose inverse is its transpose)
             if let Some(c) = common {
                 let t = turn_of(mi);
@@ -634,6 +647,15 @@ pub fn clip_label(name: &str) -> String {
 /// The weapon Animator's FBX in a rig folder (extract.rs): a copy of the agent's skeleton with the weapon's bones.
 pub const WEAPON_FBX: &str = "weapon.fbx";
 
+/// A 3ds Max Biped bone by its part ("head", "l upperarm"): "Bip001 Head" on most agents, Bip002 or Bip003 on some
+/// newer ones (Lindverne, the Campus Lead). The first biped's when a rig has two.
+fn biped(bones: &[Bone], part: &str) -> Option<usize> {
+    bones.iter().position(|b| {
+        let l = b.name.to_lowercase();
+        l.strip_prefix("bip").and_then(|r| r.split_once(' ')).is_some_and(|(n, rest)| !n.is_empty() && n.bytes().all(|c| c.is_ascii_digit()) && rest == part)
+    })
+}
+
 /// Each node's path under its scene's top node ("Bone_Root/Bip001/..."), parents first.
 fn node_paths(s: &fbx::Scene) -> (Option<i64>, Vec<(usize, String)>) {
     let root = s.models.iter().find(|m| m.parent.is_none() && m.kind != "Mesh").map(|m| m.id);
@@ -681,7 +703,32 @@ fn graft(scene: &mut fbx::Scene, weapon: &fbx::Scene) {
     }
 }
 
+/// The rig in an extracted rig folder: the last one read is kept (a look switch reads it again), until its files
+/// change.
 pub fn load_dir(dir: &Path) -> Result<GameRig, String> {
+    type Kept = Option<(String, GameRig)>;
+    static LAST: std::sync::Mutex<Kept> = std::sync::Mutex::new(None);
+    // the folder and the size and date of each file read
+    let stamp = |p: &Path| std::fs::metadata(p).ok().map(|m| format!("{}:{}", m.len(), m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos())));
+    let mut key = format!("{}|{:?}", dir.to_string_lossy(), stamp(&dir.join("model.fbx")));
+    if let Ok(rd) = std::fs::read_dir(dir.join("meshes")) {
+        let mut files: Vec<PathBuf> = rd.flatten().map(|e| e.path()).collect();
+        files.sort();
+        for f in files {
+            key.push_str(&format!("|{}:{:?}", f.to_string_lossy(), stamp(&f)));
+        }
+    }
+    if let Some((k, rig)) = LAST.lock().unwrap().as_ref()
+        && *k == key
+    {
+        return Ok(rig.clone());
+    }
+    let rig = read_dir(dir)?;
+    *LAST.lock().unwrap() = Some((key, rig.clone()));
+    Ok(rig)
+}
+
+fn read_dir(dir: &Path) -> Result<GameRig, String> {
     let mut extra = Vec::new();
     if let Ok(rd) = std::fs::read_dir(dir.join("meshes")) {
         let mut files: Vec<PathBuf> = rd.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("json"))).collect();
@@ -740,9 +787,10 @@ pub fn load_clips(dir: &Path, rig: &GameRig) -> (Vec<Clip>, Vec<String>) {
         }
     }
     weapon_in_use(&mut clips, rig);
+    parked_out_of_sight(&mut clips, rig);
     // the face expressions ("Facial" clips) hold the body in its rest pose: the game plays them over the
     // body's own clip, so here they keep only the head and what hangs on it, and take the idle for the rest
-    let head = rig.bones.iter().position(|b| b.name.eq_ignore_ascii_case("Bip001 Head"));
+    let head = biped(&rig.bones, "head");
     let under_head = |mut b: usize| -> bool {
         loop {
             if Some(b) == head {
@@ -776,9 +824,11 @@ pub fn load_clips(dir: &Path, rig: &GameRig) -> (Vec<Clip>, Vec<String>) {
         }
     }
     // clips that never move her (helper and prop clips, the vent crawl where the game hides her) are left out
-    let arms: Vec<&Bone> = rig.bones.iter().filter(|b| ["bip001 l upperarm", "bip001 r upperarm", "bip001 l forearm", "bip001 r forearm", "bip001 spine"].contains(&b.name.to_lowercase().as_str())).collect();
+    let arms: Vec<&Bone> = ["l upperarm", "r upperarm", "l forearm", "r forearm", "spine"].iter().filter_map(|p| biped(&rig.bones, p)).map(|i| &rig.bones[i]).collect();
+    // (no arm bones found: nothing to tell by, so every clip moves her)
     let still = |c: &Clip| {
-        (0..=8).all(|f| {
+        !arms.is_empty()
+            && (0..=8).all(|f| {
             let t = c.duration * f as f32 / 8.0;
             arms.iter().all(|b| {
                 c.track_of(b.hash).and_then(|k| c.sample(k, t).r).is_none_or(|q| (q[0] * b.r[0] + q[1] * b.r[1] + q[2] * b.r[2] + q[3] * b.r[3]).abs() > 0.9997)
@@ -822,6 +872,56 @@ fn weapon_in_use(clips: &mut [Clip], rig: &GameRig) {
         }
         c.tracks.retain(|t| !weapon.contains(&t.bone_hash));
         c.tracks.extend(hung.iter().map(|&h| gone(h)));
+        c.tracks.sort_by_key(|t| t.bone_hash);
+    }
+}
+
+/// How far under the floor (units) a clip puts what the game keeps out of sight there.
+const PARKED_BELOW: f32 = 60.0;
+
+/// Each bone's world position in a clip's first frame (the rest where the clip leaves a channel alone).
+pub fn first_frame(c: &Clip, rig: &GameRig) -> Vec<[f64; 3]> {
+    let mut world: Vec<M> = Vec::with_capacity(rig.bones.len());
+    for b in &rig.bones {
+        let s = c.track_of(b.hash).map(|k| c.sample(k, 0.0)).unwrap_or_default();
+        let (t, r, sc) = (s.t.unwrap_or(b.t), s.r.unwrap_or(b.r), s.s.unwrap_or(b.s));
+        let local = trs(t.map(f64::from), &quat_mat(r.map(f64::from)), sc.map(f64::from));
+        // (bones come parents first)
+        let w = match usize::try_from(b.parent).ok().and_then(|p| world.get(p)) {
+            Some(pw) => mul(pw, &local),
+            None => local,
+        };
+        world.push(w);
+    }
+    world.iter().map(|w| [w[12], w[13], w[14]]).collect()
+}
+
+/// What a clip parks under the floor is out of sight in the game (Seed's mech below the city while she idles): the
+/// top bone of each such branch shrinks to nothing in that clip, as `weapon_in_use` hides a weapon, so it is not
+/// drawn under the character nor framed with her (it shrinks onto its parent bone).
+fn parked_out_of_sight(clips: &mut [Clip], rig: &GameRig) {
+    // shrunk onto its parent (which is above the floor), so nothing of it is left down there to frame
+    let gone = |h: u32| Track { bone_hash: h, t: Keys { times: vec![0.0], values: vec![[0.0; 3]] }, s: Keys { times: vec![0.0], values: vec![[1e-4; 3]] }, ..Default::default() };
+    for c in clips.iter_mut() {
+        let at = first_frame(c, rig);
+        let under = |b: usize| (at[b][1] as f32) < -PARKED_BELOW;
+        let tops: Vec<u32> = (0..rig.bones.len())
+            .filter(|&b| under(b) && usize::try_from(rig.bones[b].parent).ok().is_none_or(|p| !under(p)))
+            .map(|b| rig.bones[b].hash)
+            .collect();
+        if tops.is_empty() {
+            continue;
+        }
+        for h in tops {
+            match c.tracks.iter_mut().find(|t| t.bone_hash == h) {
+                Some(t) => {
+                    let g = gone(h);
+                    t.t = g.t;
+                    t.s = g.s;
+                }
+                None => c.tracks.push(gone(h)),
+            }
+        }
         c.tracks.sort_by_key(|t| t.bone_hash);
     }
 }
@@ -1243,6 +1343,133 @@ impl<'a> Grid<'a> {
     }
 }
 
+/// The mod's vertex groups that are not on this character: a model the game draws apart from it (a skill's effect
+/// such as Dialyn's portal legs, a companion such as Seed's mech), in its own space. Such a group lies wholly off the
+/// character's box (with a margin of a third of its height), or is far bigger than the character with next to none
+/// of it on the character's mesh. Wings, tails and props that reach out from the character are neither.
+fn stray_groups(rig: &GameRig, grid: &Grid, positions: &[[f32; 3]], group: &[u32]) -> Vec<u32> {
+    let (mut lo, mut hi) = ([f32::MAX; 3], [f32::MIN; 3]);
+    for m in rig.meshes.iter().filter(|m| !is_face(&m.name)) {
+        for p in &m.positions {
+            for k in 0..3 {
+                lo[k] = lo[k].min(p[k]);
+                hi[k] = hi[k].max(p[k]);
+            }
+        }
+    }
+    if lo[0] > hi[0] {
+        return Vec::new();
+    }
+    let diag = |lo: &[f32; 3], hi: &[f32; 3]| ((hi[0] - lo[0]).powi(2) + (hi[1] - lo[1]).powi(2) + (hi[2] - lo[2]).powi(2)).sqrt();
+    let size = diag(&lo, &hi);
+    let margin = (hi[1] - lo[1]) / 3.0;
+    let mut groups: HashMap<u32, Vec<usize>> = HashMap::new();
+    for (v, &g) in group.iter().enumerate().take(positions.len()) {
+        groups.entry(g).or_default().push(v);
+    }
+    let mut out = Vec::new();
+    for (g, vs) in groups {
+        let (mut glo, mut ghi) = ([f32::MAX; 3], [f32::MIN; 3]);
+        for &v in &vs {
+            for k in 0..3 {
+                glo[k] = glo[k].min(positions[v][k]);
+                ghi[k] = ghi[k].max(positions[v][k]);
+            }
+        }
+        let apart = (0..3).any(|k| glo[k] > hi[k] + margin || ghi[k] < lo[k] - margin);
+        let step = (vs.len() / 300).max(1);
+        let picked: Vec<usize> = vs.iter().copied().step_by(step).collect();
+        let on = picked.iter().filter(|&&v| grid.nearest_at(positions[v]).is_some_and(|x| x.0 <= 4.0 * CELL)).count() as f32 / picked.len().max(1) as f32;
+        let huge = diag(&glo, &ghi) > 3.0 * size && on < 0.1;
+        if std::env::var("HUSS_ZZZ_DIAG").is_ok() {
+            eprintln!("HUSSSTRAY part={g} size={:.0} of {size:.0} on={on:.2} apart={apart} huge={huge}", diag(&glo, &ghi));
+        }
+        if apart || huge {
+            out.push(g);
+        }
+    }
+    out
+}
+
+/// The game draws a part without skinning (no Blend buffer: a halo, a hairpin) whole on one node: such a part, when
+/// it is small beside the character, goes whole on the bone that most of the game vertices it lies on hang from,
+/// rather than each vertex on its nearest one's (which tears it between bones as they move).
+fn rigid_groups(rig: &GameRig, positions: &[[f32; 3]], group: &[u32], blend: &[Option<crate::mesh::Blend>], near: &[Option<&[(u16, f32)]>]) -> HashMap<u32, u16> {
+    let (lo, hi) = rig.meshes.iter().filter(|m| !is_face(&m.name)).flat_map(|m| m.positions.iter()).fold((f32::MAX, f32::MIN), |a, p| (a.0.min(p[1]), a.1.max(p[1])));
+    let height = hi - lo;
+    let mut parts: HashMap<u32, (bool, [f32; 3], [f32; 3], HashMap<u16, f32>)> = HashMap::new();
+    for v in 0..positions.len().min(group.len()).min(blend.len()).min(near.len()) {
+        let e = parts.entry(group[v]).or_insert((true, [f32::MAX; 3], [f32::MIN; 3], HashMap::new()));
+        e.0 &= blend[v].is_none();
+        for k in 0..3 {
+            e.1[k] = e.1[k].min(positions[v][k]);
+            e.2[k] = e.2[k].max(positions[v][k]);
+        }
+        for &(bone, w) in near[v].unwrap_or(&[]) {
+            *e.3.entry(bone).or_default() += w;
+        }
+    }
+    parts
+        .into_iter()
+        .filter(|(_, (none, lo, hi, _))| *none && height > 0.0 && ((0..3).map(|k| (hi[k] - lo[k]).powi(2)).sum::<f32>()).sqrt() < height / 2.0)
+        .filter_map(|(g, (_, _, _, w))| w.into_iter().max_by(|a, c| a.1.total_cmp(&c.1)).map(|(bone, _)| (g, bone)))
+        .collect()
+}
+
+/// Each (part, slot) of the mod's skinning to a bone of the rig. A part's slots are places in the bone list of the
+/// game renderer it replaces (the game skins every renderer with its own list): when the votes (each slot's bones
+/// from the game vertices its vertices lie on) agree with one renderer's list for most of a part's weight, that
+/// renderer is the one, and its list says every slot's bone, those its vertices vote for wrongly (a slot whose
+/// vertices sit nearer another bone's: a made-over body) or not at all (geometry of the mod's own) included.
+/// Otherwise, and for slots past the list or on a bone this rig lacks, the vote stands.
+fn slot_bones(rig: &GameRig, votes: &HashMap<(u32, u32), HashMap<u16, f32>>, group: &[u32], blend: &[Option<crate::mesh::Blend>]) -> HashMap<(u32, u32), u16> {
+    let mut map: HashMap<(u32, u32), u16> = votes.iter().filter_map(|(k, m)| m.iter().max_by(|a, c| a.1.total_cmp(c.1)).map(|(&bone, _)| (*k, bone))).collect();
+    // each part's slots in use, and how many vertices weigh on each
+    let mut used: HashMap<u32, HashMap<u32, usize>> = HashMap::new();
+    for (v, bl) in blend.iter().enumerate() {
+        let Some((idx, w)) = bl else { continue };
+        for k in 0..4 {
+            if w[k] > 1e-4 {
+                *used.entry(group[v]).or_default().entry(idx[k]).or_default() += 1;
+            }
+        }
+    }
+    let diag = std::env::var("HUSS_ZZZ_DIAG").is_ok();
+    for (&g, slots) in &used {
+        // a slot's weight in the vote: how much its vertices voted; a renderer's list agrees on it when the bone it
+        // names there got at least half the votes of the slot's favourite (a vertex between two bones votes both)
+        let mass = |s: u32| votes.get(&(g, s)).map_or(0.0, |m| m.values().sum::<f32>());
+        let total: f32 = slots.keys().map(|&s| mass(s)).sum();
+        if total <= 0.0 {
+            continue;
+        }
+        let top = slots.keys().copied().max().unwrap_or(0) as usize;
+        let score = |m: &RigMesh| -> f32 {
+            slots
+                .keys()
+                .filter(|&&s| {
+                    let Some(v) = votes.get(&(g, s)) else { return false };
+                    let best = v.values().copied().fold(0.0, f32::max);
+                    m.palette.get(s as usize).and_then(|b| v.get(b)).is_some_and(|&x| x >= best * 0.5)
+                })
+                .map(|&s| mass(s))
+                .sum::<f32>()
+                / total
+        };
+        let best = rig.meshes.iter().filter(|m| m.palette.len() > top).map(|m| (m, score(m))).max_by(|a, c| a.1.total_cmp(&c.1));
+        if diag {
+            eprintln!("HUSSPAL part={g} slots={} renderer={:?}", slots.len(), best.map(|(m, s)| format!("{} {s:.2}", m.name)));
+        }
+        let Some((m, _)) = best.filter(|b| b.1 >= 0.6) else { continue };
+        for &slot in slots.keys() {
+            if let Some(&bone) = m.palette.get(slot as usize).filter(|&&b| (b as usize) < rig.bones.len()) {
+                map.insert((g, slot), bone);
+            }
+        }
+    }
+    map
+}
+
 /// Puts the mod on the game's skeleton (each palette slot voted to a bone), adds the face, and returns the clips.
 pub(crate) fn apply(b: &mut crate::mesh::Builder, dir: &Path) -> Result<Vec<Clip>, String> {
     b.say("Reading the game rig");
@@ -1316,51 +1543,7 @@ pub(crate) fn apply(b: &mut crate::mesh::Builder, dir: &Path) -> Result<Vec<Clip
         }
     }
 
-    // a part far bigger than the character and nowhere on it is one the game draws for a skill, away from the
-    // character (Dialyn's giant portal boots): it starts hidden, to switch on in the Parts list
-    {
-        let (mut lo, mut hi) = ([f32::MAX; 3], [f32::MIN; 3]);
-        for m in rig.meshes.iter().filter(|m| body_mesh(&m.name)) {
-            for p in &m.positions {
-                for k in 0..3 {
-                    lo[k] = lo[k].min(p[k]);
-                    hi[k] = hi[k].max(p[k]);
-                }
-            }
-        }
-        let tall = hi[1] - lo[1];
-        let mut groups: HashMap<u32, Vec<usize>> = HashMap::new();
-        for v in 0..n {
-            groups.entry(b.group[v]).or_default().push(v);
-        }
-        let mut away: Vec<u32> = Vec::new();
-        for (g, vs) in &groups {
-            let (mut glo, mut ghi) = ([f32::MAX; 3], [f32::MIN; 3]);
-            for &v in vs {
-                let p = b.model.positions[v];
-                for k in 0..3 {
-                    glo[k] = glo[k].min(p[k]);
-                    ghi[k] = ghi[k].max(p[k]);
-                }
-            }
-            let size = (0..3).map(|k| ghi[k] - glo[k]).fold(0.0, f32::max);
-            if tall <= 0.0 || size < tall * 2.0 {
-                continue;
-            }
-            let step = (vs.len() / 300).max(1);
-            let d: Vec<f32> = vs.iter().step_by(step).map(|&v| grid.nearest_at(b.model.positions[v]).map_or(f32::MAX, |x| x.0)).collect();
-            if d.iter().filter(|&&x| x > 4.0 * CELL).count() * 10 >= d.len() * 9 {
-                away.push(*g);
-            }
-        }
-        for p in b.model.parts.iter_mut() {
-            if b.group.get(p.start_vertex as usize).is_some_and(|g| away.contains(g)) && p.visible {
-                p.visible = false;
-                b.warnings.push(format!("{}: drawn far from the character and much bigger (a skill's effect in game), so it starts hidden; switch it on in Parts.", crate::mesh::untag(&p.name)));
-            }
-        }
-    }
-
+    let mut stray = stray_groups(&rig, &grid, &b.model.positions, &b.group);
     // HUSS_ZZZ_DIAG=1: how far each part lies from the game's mesh (the sweep example reads these lines)
     if std::env::var("HUSS_ZZZ_DIAG").is_ok() {
         let mut groups: HashMap<u32, Vec<usize>> = HashMap::new();
@@ -1392,8 +1575,7 @@ pub(crate) fn apply(b: &mut crate::mesh::Builder, dir: &Path) -> Result<Vec<Clip
             }
         }
     }
-    let map: HashMap<(u32, u32), u16> = votes.into_iter().filter_map(|(k, m)| m.into_iter().max_by(|a, c| a.1.total_cmp(&c.1)).map(|(bone, _)| (k, bone))).collect();
-
+    let map = slot_bones(&rig, &votes, &b.group, &b.blend);
     let pack = |l: &mut Vec<(u16, f32)>| -> ([u16; 4], [f32; 4]) {
         l.sort_by(|a, c| c.1.total_cmp(&a.1));
         l.truncate(4);
@@ -1405,11 +1587,15 @@ pub(crate) fn apply(b: &mut crate::mesh::Builder, dir: &Path) -> Result<Vec<Clip
         }
         (j, w)
     };
-    let root = rig.bones.iter().position(|x| x.name.eq_ignore_ascii_case("Bip001 Pelvis")).unwrap_or(0) as u16;
+    let root = biped(&rig.bones, "pelvis").unwrap_or(0) as u16;
+    let rigid = rigid_groups(&rig, &b.model.positions[..n], &b.group[..n], &b.blend[..n], &near);
     b.model.joints.clear();
     b.model.weights.clear();
     for v in 0..n {
         let mut l: Vec<(u16, f32)> = Vec::new();
+        if let Some(&bone) = rigid.get(&b.group[v]) {
+            l.push((bone, 1.0));
+        }
         if let Some((idx, w)) = b.blend[v] {
             for k in 0..4 {
                 if w[k] > 1e-4
@@ -1436,7 +1622,9 @@ pub(crate) fn apply(b: &mut crate::mesh::Builder, dir: &Path) -> Result<Vec<Clip
         eprintln!("HUSSLOOSE game_body={} pieces={:?}", b.game_body.is_some(), b.pieces);
     }
     if b.game_body.is_some() || b.pieces.is_some() {
-        place_loose(b, &rig, b.pieces.unwrap_or(u32::MAX - 1));
+        // what it stands beside the character is no longer apart from it
+        let moved = place_loose(b, &rig, b.pieces.unwrap_or(u32::MAX - 1));
+        stray.retain(|g| !moved.contains(g));
     }
     if let Some(touched) = b.game_body.clone() {
         add_body(b, &rig, dir, &touched, root);
@@ -1511,6 +1699,20 @@ pub(crate) fn apply(b: &mut crate::mesh::Builder, dir: &Path) -> Result<Vec<Clip
             });
         }
     }
+    // what the game draws apart from the character (a skill's effect, a companion) starts hidden
+    if !stray.is_empty() {
+        let mut hidden = Vec::new();
+        for p in b.model.parts.iter_mut() {
+            let first = b.model.indices.get(p.start_index as usize).map(|&i| i as usize);
+            if p.visible && first.is_some_and(|v| b.group.get(v).is_some_and(|g| stray.contains(g))) {
+                p.visible = false;
+                hidden.push(crate::mesh::untag(&p.name).to_string());
+            }
+        }
+        if !hidden.is_empty() {
+            b.warnings.push(format!("Hidden, as they lie far from the character (the game draws them apart from it): {}", hidden.join(", ")));
+        }
+    }
     b.model.bones = rig.bones.clone();
 
     b.say("Reading the game animations");
@@ -1525,7 +1727,7 @@ pub(crate) fn apply(b: &mut crate::mesh::Builder, dir: &Path) -> Result<Vec<Clip
 /// often be out of sight (most poses put the weapon away) or bent between the hand's and the body's bones, and a
 /// piece remade in a space of its own lies nowhere on the game's model at all. Pieces that lie together (a blade in
 /// its sheath) move together.
-fn place_loose(b: &mut crate::mesh::Builder, rig: &GameRig, mine: u32) {
+fn place_loose(b: &mut crate::mesh::Builder, rig: &GameRig, mine: u32) -> Vec<u32> {
     type Cells = HashMap<(i32, i32, i32), Vec<[f32; 3]>>;
     let near_in = |cells: &Cells, p: [f32; 3], r: f32| {
         let (cx, cy, cz) = cell(p);
@@ -1550,7 +1752,7 @@ fn place_loose(b: &mut crate::mesh::Builder, rig: &GameRig, mine: u32) {
         }
     }
     if lo[0] > hi[0] {
-        return;
+        return Vec::new();
     }
     let mut groups: HashMap<u32, Vec<usize>> = HashMap::new();
     for v in 0..b.model.positions.len() {
@@ -1589,6 +1791,10 @@ fn place_loose(b: &mut crate::mesh::Builder, rig: &GameRig, mine: u32) {
         if std::env::var("HUSS_ZZZ_DIAG").is_ok() {
             eprintln!("HUSSLOOSE group={g} on={on} weapon={off_body} far={far} of={all} low={} floor={}", glo[1], lo[1]);
         }
+        // far bigger than the character: a skill's effect, left to be hidden as one
+        if (0..3).any(|k| ghi[k] - glo[k] > 2.0 * (hi[1] - lo[1])) {
+            return Vec::new();
+        }
         if !(off_body > on || far * 10 >= all * 9 || glo[1] < lo[1] - 2.0 * CELL) {
             continue;
         }
@@ -1597,7 +1803,7 @@ fn place_loose(b: &mut crate::mesh::Builder, rig: &GameRig, mine: u32) {
     // only a mod of such pieces alone (a weapon mod): one that also dresses the body may hang a cape or wings far
     // from it, which stay where the mod puts them
     if loose.is_empty() || loose.len() < groups.keys().filter(|&&g| shown(b, g)).count() {
-        return;
+        return Vec::new();
     }
     // pieces whose boxes touch go together
     let mut set: Vec<usize> = (0..loose.len()).collect();
@@ -1658,6 +1864,7 @@ fn place_loose(b: &mut crate::mesh::Builder, rig: &GameRig, mine: u32) {
             b.model.weights[v] = [1.0, 0.0, 0.0, 0.0];
         }
     }
+    loose.iter().map(|l| l.0).collect()
 }
 
 fn body_mesh(name: &str) -> bool {
@@ -1947,5 +2154,85 @@ mod body_tests {
         let mut b = build(&[hair, blade.clone()]);
         place_loose(&mut b, &rig, u32::MAX - 1);
         assert_eq!(b.model.positions[b.model.positions.len() - 1], blade[60]);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn bone(name: &str, parent: i32, t: [f32; 3]) -> Bone {
+        Bone { name: name.into(), hash: huss_core::hash::elf(name), parent, t, r: [0.0, 0.0, 0.0, 1.0], s: [1.0; 3] }
+    }
+
+    fn rig(meshes: Vec<RigMesh>) -> GameRig {
+        let bones = (0..6).map(|i| bone(&format!("B{i}"), i as i32 - 1, [0.0, 1.0, 0.0])).collect();
+        GameRig { bones, meshes, paths: HashMap::new() }
+    }
+
+    #[test]
+    fn a_parts_slots_follow_the_renderers_bone_list() {
+        let r = rig(vec![
+            RigMesh { name: "A".into(), palette: vec![2, 3, 4], ..Default::default() },
+            RigMesh { name: "B".into(), palette: vec![4, 3, 2], ..Default::default() },
+        ]);
+        let mut votes: HashMap<(u32, u32), HashMap<u16, f32>> = HashMap::new();
+        votes.insert((0, 0), [(2, 1.0), (1, 0.3)].into());
+        votes.insert((0, 1), [(3, 1.0)].into());
+        // slot 2's vertices lie nearer bone 1 (a made-over body), but A's list says 4
+        votes.insert((0, 2), [(1, 1.0), (4, 0.2)].into());
+        // part 1 agrees with no list: its votes stand
+        votes.insert((1, 0), [(5, 1.0)].into());
+        votes.insert((1, 1), [(0, 1.0)].into());
+        let blend = vec![Some(([0, 1, 2, 0], [0.5, 0.3, 0.2, 0.0])), Some(([2, 0, 0, 0], [1.0, 0.0, 0.0, 0.0])), Some(([0, 1, 0, 0], [0.5, 0.5, 0.0, 0.0]))];
+        let map = slot_bones(&r, &votes, &[0, 0, 1], &blend);
+        assert_eq!((map[&(0, 0)], map[&(0, 1)], map[&(0, 2)]), (2, 3, 4));
+        assert_eq!((map[&(1, 0)], map[&(1, 1)]), (5, 0));
+    }
+
+    #[test]
+    fn a_model_drawn_apart_starts_hidden() {
+        let body = RigMesh { name: "Body".into(), positions: (0..=10).flat_map(|y| (0..=4).map(move |x| [x as f32 * 10.0 - 20.0, y as f32 * 12.0, 0.0])).collect(), ..Default::default() };
+        let n = body.positions.len();
+        let r = GameRig { meshes: vec![RigMesh { skin: vec![vec![(0, 1.0)]; n], ..body }], ..rig(Vec::new()) };
+        let grid = Grid::new(&r);
+        // 0: on the body, 1: a wing reaching far out of it, 2: well under the floor, 3: a giant around it
+        let mut pos = vec![[0.0, 50.0, 0.0], [10.0, 60.0, 0.0], [20.0, 80.0, -10.0], [150.0, 90.0, -40.0], [0.0, -400.0, 0.0], [10.0, -300.0, 0.0]];
+        pos.extend([[-300.0, -100.0, 0.0], [300.0, 700.0, 50.0], [0.0, 1000.0, 300.0]]);
+        let group = vec![0, 0, 1, 1, 2, 2, 3, 3, 3];
+        let mut stray = stray_groups(&r, &grid, &pos, &group);
+        stray.sort();
+        assert_eq!(stray, vec![2, 3]);
+    }
+
+    #[test]
+    fn a_part_drawn_without_skinning_goes_whole_on_one_bone() {
+        let body = RigMesh { name: "Body".into(), positions: vec![[0.0, 0.0, 0.0], [0.0, 120.0, 0.0]], ..Default::default() };
+        let r = GameRig { meshes: vec![body], ..rig(Vec::new()) };
+        let head: &[(u16, f32)] = &[(3, 1.0)];
+        let hair: &[(u16, f32)] = &[(4, 1.0)];
+        // 0: a halo on the head (one vertex on a hair bone), 1: a long unskinned piece, 2: a skinned part
+        let pos = [[0.0, 110.0, 0.0], [1.0, 111.0, 0.0], [2.0, 112.0, 0.0], [0.0, 10.0, 0.0], [0.0, 115.0, 0.0], [0.0, 110.0, 0.0]];
+        let skinned = Some(([0, 0, 0, 0], [1.0, 0.0, 0.0, 0.0]));
+        let rigid = rigid_groups(&r, &pos, &[0, 0, 0, 1, 1, 2], &[None, None, None, None, None, skinned], &[Some(head), Some(hair), Some(head), Some(hair), Some(hair), Some(hair)]);
+        assert_eq!(rigid.get(&0), Some(&3));
+        assert!(!rigid.contains_key(&1));
+        assert!(!rigid.contains_key(&2));
+    }
+
+    #[test]
+    fn what_a_clip_parks_under_the_floor_is_hidden() {
+        let mut r = rig(Vec::new());
+        r.bones = vec![bone("Root", -1, [0.0; 3]), bone("Bip001 Pelvis", 0, [0.0, 90.0, 0.0]), bone("Bip002", 0, [0.0, 80.0, -180.0]), bone("Bip002 Pelvis", 2, [0.0, 5.0, 0.0])];
+        let park = Track { bone_hash: r.bones[2].hash, t: Keys { times: vec![0.0], values: vec![[0.0, -220.0, -180.0]] }, ..Default::default() };
+        let mut clips = vec![
+            Clip { name: "Idle".into(), duration: 1.0, fps: 30.0, tracks: vec![park], ..Default::default() },
+            Clip { name: "Main menu".into(), duration: 1.0, fps: 30.0, ..Default::default() },
+        ];
+        parked_out_of_sight(&mut clips, &r);
+        let hidden = |c: &Clip, b: usize| c.track_of(r.bones[b].hash).and_then(|k| c.sample(k, 0.0).s).is_some_and(|s| s[0] < 0.01);
+        assert!(hidden(&clips[0], 2));
+        assert!(!hidden(&clips[0], 3) && !hidden(&clips[0], 1));
+        assert!(!hidden(&clips[1], 2));
     }
 }

@@ -13,3 +13,7 @@ serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1"
 png = "0.18.1"
 ureq = "3.5.0"
+unrar = "0.5.8"
+sevenz-rust2 = "0.29"
+encoding_rs = "0.8.44"
+zune-jpeg = "0.5"

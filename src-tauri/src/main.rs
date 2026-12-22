@@ -49,8 +49,9 @@ fn identify_path(app: &App, path: PathBuf) -> Identified {
 
 /// Which game a path belongs to.
 #[tauri::command]
-fn identify(path: String, app: tauri::State<'_, App>) -> Identified {
-    identify_path(&app, PathBuf::from(path))
+async fn identify(path: String, app: tauri::AppHandle) -> Result<Identified, String> {
+    // off the window's thread: a .rar or .7z is unpacked to look inside
+    tauri::async_runtime::spawn_blocking(move || identify_path(&app.state::<App>(), PathBuf::from(path))).await.map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -203,6 +204,7 @@ fn main() {
             shell::create_main(app.handle())?;
             updater::setup(app.handle());
             live::init(app.handle());
+            zzz::init(app.handle());
             Ok(())
         })
         .manage(thumb::ThumbState::default())
@@ -214,10 +216,14 @@ fn main() {
         .manage(zzz::ZzzState::default())
         .on_window_event(|window, event| {
             // Dropped files arrive here with real paths; tell the page which game each is.
+            // Off the window's thread: a dropped .rar or .7z is unpacked to look inside, which can take a while.
             if let WindowEvent::DragDrop(tauri::DragDropEvent::Drop { paths, .. }) = event {
-                let app = window.state::<App>();
-                let found: Vec<Identified> = paths.iter().cloned().map(|p| identify_path(&app, p)).collect();
-                let _ = window.emit("huss://dropped", found);
+                let (paths, window) = (paths.clone(), window.clone());
+                std::thread::spawn(move || {
+                    let app = window.state::<App>();
+                    let found: Vec<Identified> = paths.into_iter().map(|p| identify_path(&app, p)).collect();
+                    let _ = window.emit("huss://dropped", found);
+                });
             }
         })
         .register_asynchronous_uri_scheme_protocol("huss-scene", |ctx, request, responder| scene::protocol(ctx.app_handle(), request, responder))
