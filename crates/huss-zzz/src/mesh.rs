@@ -72,6 +72,8 @@ pub(crate) struct Builder {
     /// Part index -> the game submesh its section matches (`match_first_index`, `match_index_count`): where the mod
     /// leaves the game's textures on, the game's own of that submesh are the part's.
     pub(crate) submesh: HashMap<usize, (u32, Option<u32>)>,
+    /// Each set of vertex buffers read (see `Loaded::links`).
+    links: Vec<(String, Option<String>, Option<String>)>,
     /// Textures decoded ahead, side by side (`prefetch`), by file identity: held for this load.
     pre: HashMap<String, std::sync::Arc<Image>>,
 }
@@ -80,7 +82,7 @@ impl Builder {
     pub(crate) fn new(name: &str) -> Self {
         // cel shaded with outlines, as the game draws its characters
         let model = Model { name: name.to_string(), game: "zzz".into(), lit: false, toon: true, ..Default::default() };
-        Builder { model, blend: Vec::new(), group: Vec::new(), groups: 0, step: None, images: HashMap::new(), warnings: Vec::new(), agent: None, face_tex: None, game_body: None, swaps: Vec::new(), pieces: None, missing: Vec::new(), submesh: HashMap::new(), pre: HashMap::new() }
+        Builder { model, blend: Vec::new(), group: Vec::new(), groups: 0, step: None, images: HashMap::new(), warnings: Vec::new(), agent: None, face_tex: None, game_body: None, swaps: Vec::new(), pieces: None, missing: Vec::new(), submesh: HashMap::new(), links: Vec::new(), pre: HashMap::new() }
     }
 
     pub(crate) fn say(&self, s: &str) {
@@ -332,7 +334,7 @@ impl Builder {
         for (p, n) in self.model.parts.iter_mut().zip(nice_names(&names)) {
             p.name = n;
         }
-        Ok(Loaded { agent: self.agent.clone(), model: self.model, warnings: self.warnings, clips })
+        Ok(Loaded { agent: self.agent.clone(), model: self.model, warnings: self.warnings, clips, links: self.links })
     }
 }
 
@@ -431,6 +433,8 @@ pub struct Loaded {
     pub clips: Vec<huss_core::anim::Clip>,
     /// The agent it is (the index's name, "Pheony"), when Huss knows.
     pub agent: Option<String>,
+    /// Each set of vertex buffers read, as (positions, texture coordinates, skinning) resource names.
+    pub links: Vec<(String, Option<String>, Option<String>)>,
 }
 
 /// Names for the Parts list: the agent's name they all start with goes ("BelleBodyA" -> "Body A"), words are
@@ -539,6 +543,11 @@ struct State {
     /// `ResourceA = copy vb0` where the game binds that buffer, not the mod: (a, the slot, the index buffer bound
     /// then). A is the buffer the mod binds for that index buffer, found once all is run.
     copied: Vec<(String, usize, Option<String>)>,
+    /// The stream-output buffer bound (`so0 = ref ResourceX`): the skinning pass writes the vertices it draws there.
+    so: Option<String>,
+    /// Each stream-output buffer a skinning pass filled (`draw = <n>, 0` with `so0` bound), with the vertex buffers
+    /// bound then: the mod's own unskinned vertices, which its later draws read back posed from that buffer.
+    streamed: Vec<(String, [Vec<String>; 3])>,
 }
 
 /// One `if` as `run` walks it.
@@ -734,6 +743,14 @@ fn run(ini: &Ini, lines: &[Line], vars: &mut HashMap<String, f64>, st: &mut Stat
                     }
                 } else if key == "draw" && v.trim().eq_ignore_ascii_case("from_caller") {
                     st.native = true;
+                } else if key == "so0" {
+                    st.so = resolve(ini, st, v).flatten();
+                } else if key == "draw"
+                    && let Some(so) = st.so.clone()
+                {
+                    // the skinning pass, its output kept in a buffer of the mod's
+                    st.streamed.push((so, st.vb.clone()));
+                    bind(st, &key, v, true);
                 } else if key == "drawindexed" {
                     if st.ib.is_none() {
                         st.native = true;
@@ -954,6 +971,13 @@ fn resolve_buffer(name: &str, files: &HashMap<String, String>, aliases: &HashMap
     fills.get(name)?.iter().find_map(|f| resolve_buffer(f, files, aliases, fills, depth + 1))
 }
 
+/// The size a resource with no file is declared at: `byte_width`, else `array` elements of `stride` bytes (4 for a
+/// 32-bit format).
+fn declared_bytes(ini: &Ini, res: &str) -> Option<usize> {
+    let num = |k: &str| ini.get(res, k).and_then(|v| v.trim().parse::<usize>().ok());
+    num("byte_width").or_else(|| Some(num("array")? * num("stride").unwrap_or(4)))
+}
+
 /// A part's vertex buffers: positions, texture coordinates and skinning (resources holding a file).
 #[derive(Clone, PartialEq, Eq, Hash)]
 struct VbSet {
@@ -1110,6 +1134,7 @@ impl Buffers<'_> {
         }
         let got = (first, n as u32);
         self.added.insert(set.clone(), got);
+        b.links.push((set.pos.clone(), set.tex.clone(), set.blend.clone()));
         Some(got)
     }
 }
@@ -1460,6 +1485,24 @@ fn load_text(src: &Source, dir: &str, text: &str, name: &str, hint: &str, step: 
             }
         }
     }
+    // a compute shader that writes a buffer as long as the one it reads (`cs-t0`, `cs-u0`): a pass over the vertices
+    // (a jiggle, a morph) whose output a draw reads as positions; unposed, they are its input's
+    for s in ini.sections.iter().filter(|s| s.name.to_lowercase().starts_with("customshader")) {
+        let first = |slot: &str| s.lines.iter().find_map(|l| match l {
+            Line::Set(k, v) if k.eq_ignore_ascii_case(slot) && !v.trim().to_lowercase().starts_with("ref ") && !v.trim().eq_ignore_ascii_case("null") => Some(resource_name(v)),
+            _ => None,
+        });
+        if let (Some(inp), Some(out)) = (first("cs-t0"), first("cs-u0"))
+            && inp != out
+            && declared_bytes(&ini, &inp).is_some()
+            && declared_bytes(&ini, &inp) == declared_bytes(&ini, &out)
+        {
+            let e = fills.entry(out).or_default();
+            if !e.contains(&inp) {
+                e.push(inp);
+            }
+        }
+    }
     // the position buffers by name, for a part whose buffers the ini does not say: [Resource<Name>Position]
     // (name, look tag, resource)
     let mut named: Vec<(String, String, String)> = Vec::new();
@@ -1504,6 +1547,8 @@ fn load_text(src: &Source, dir: &str, text: &str, name: &str, hint: &str, step: 
     let mut this_of: HashMap<String, Option<String>> = HashMap::new();
     let mut alias: HashMap<String, Option<String>> = HashMap::new();
     let mut copied: Vec<(String, usize, usize, Option<String>)> = Vec::new();
+    // stream-output buffer -> the vertex buffers its skinning pass read
+    let mut streamed: HashMap<String, [Vec<String>; 3]> = HashMap::new();
     for (gi, (_, sections)) in groups.iter().enumerate() {
         let mut st = State { alias: std::mem::take(&mut alias), ..Default::default() };
         let before = draws.len();
@@ -1539,6 +1584,9 @@ fn load_text(src: &Source, dir: &str, text: &str, name: &str, hint: &str, step: 
             d.group = infos.len();
         }
         copied.extend(st.copied.drain(..).map(|(k, slot, ib)| (k, slot, gi, ib)));
+        for (so, vb) in st.streamed.drain(..) {
+            streamed.entry(so).or_insert(vb);
+        }
         if let Some(t) = st.this.take()
             && let Some(h) = ini.get(&sections[0].name, "hash")
         {
@@ -1635,6 +1683,12 @@ fn load_text(src: &Source, dir: &str, text: &str, name: &str, hint: &str, step: 
 
     // the resources one was given as run (`ResourceA = ref ResourceB`, a copy of vb0), for the vertex buffers
     let mut aliases: HashMap<String, String> = alias.iter().filter(|(k, _)| k.starts_with("resource") && !k.contains('\\')).filter_map(|(k, v)| Some((k.clone(), v.clone()?))).filter(|(k, v)| k != v).collect();
+    // a stream-output buffer holds, posed, the positions its skinning pass drew: those (with a file) stand for it
+    for (so, vb) in &streamed {
+        if let Some(p) = vb[0].iter().find(|c| files.contains_key(*c)) {
+            aliases.entry(so.clone()).or_insert_with(|| p.clone());
+        }
+    }
     // the groups that bind vertex buffers for others (the sections on a part's vertex buffer hashes: what a group
     // that draws binds goes with its own draws), and their name stems
     let binders: Vec<usize> = (0..infos.len()).filter(|&i| !infos[i].drew && infos[i].vb.iter().any(|v| !v.is_empty())).collect();
@@ -1775,6 +1829,19 @@ fn load_text(src: &Source, dir: &str, text: &str, name: &str, hint: &str, step: 
 
         // its vertex buffers, as the ini binds them: those bound with the draw itself, then as `sources_for` finds
         let mut sources: Vec<[Vec<String>; 3]> = vec![d.vb.clone()];
+        // drawn from a stream-output buffer: the skinning pass's buffers, its blend with them
+        let mut through = d.vb[0].clone();
+        let mut seen_so = std::collections::HashSet::new();
+        while let Some(c) = through.pop() {
+            if !seen_so.insert(c.clone()) {
+                continue;
+            }
+            if let Some(vb) = streamed.get(&c) {
+                sources.insert(0, vb.clone());
+            }
+            through.extend(aliases.get(&c).cloned());
+            through.extend(fills.get(&c).into_iter().flatten().cloned());
+        }
         sources.extend(sources_for(d.group, &d.ib));
         // of a merged mod's look, its own resources first
         let pack = untag_prefix(&d.ib);
@@ -2809,6 +2876,75 @@ run = CommandListTone\ndrawindexed = 3, 6, 0\n\
         let _ = std::fs::remove_dir_all(&d);
         let m = &l.model;
         (m.parts.iter().map(|p| (p.name.clone(), p.vertex_count, m.uvs[p.start_vertex as usize][0])).collect(), l.warnings)
+    }
+
+    #[test]
+    fn stream_output_draws_read_their_skinning_pass() {
+        // the skinning pass streams the mod's vertices into a buffer with no file; the draws read them back from it,
+        // one through a compute pass that writes a buffer as long as its input
+        let ini = "[TextureOverrideSkin]\nhash = aa000001\nhandling = skip\nResourceSaved = ref vb0\nso0 = ref ResourceSO\nvb1 = ResourceTex\nvb2 = ResourceBlend\nif DRAW_TYPE == 1\nvb0 = ResourcePos\ndraw = 4, 0\nendif\nvb0 = ref ResourceSaved\n\
+            [TextureOverrideDraw]\nhash = aa000002\nmatch_first_index = 0\nvb0 = ref ResourceSO\nvb1 = ResourceTex\nib = ResourceIB\ndrawindexed = 3, 0, 0\nResourceIn = copy ResourceSO\nrun = CustomShaderJiggle\nvb0 = ref ResourceOut\ndrawindexed = 3, 3, 0\n\
+            [CustomShaderJiggle]\ncs-t0 = ResourceIn\ncs-u0 = ResourceOut\ndispatch = 1, 1, 1\n\
+            [ResourceSO]\ntype = Buffer\nstride = 40\narray = 4\nbind_flags = vertex_buffer stream_output\n[ResourceSaved]\n\
+            [ResourceIn]\ntype = Buffer\narray = 40\nformat = R32_UINT\n[ResourceOut]\ntype = RWBuffer\narray = 40\nformat = R32_UINT\n\
+            [ResourcePos]\ntype = Buffer\nstride = 40\nfilename = p.buf\n[ResourceTex]\ntype = Buffer\nstride = 20\nfilename = t.buf\n\
+            [ResourceBlend]\ntype = Buffer\nstride = 32\nfilename = b.buf\n[ResourceIB]\nformat = DXGI_FORMAT_R32_UINT\nfilename = i.ib\n";
+        let files = [("p.buf", positions(4, 1.0)), ("t.buf", texcoords(4)), ("b.buf", blends(4)), ("i.ib", indices(&[0, 1, 2, 2, 1, 3]))];
+        let (parts, _) = load("so", ini, &files, &[]);
+        assert_eq!(parts.len(), 2);
+        assert!(parts.iter().all(|p| p.1 == 4 && p.2 == 0.5), "{parts:?}");
+    }
+
+    #[test]
+    fn a_draw_after_the_games_waits_on_flags_raised_while_drawn() {
+        // `pre handling = skip` / `post run = ...` draw the mod's part after the game's; `$seen` is raised by the
+        // skinning pass behind a check only the game answers, and [Present] lowers it every frame
+        let ini = "[Constants]\nglobal $seen = 0\n[Present]\npost $seen = 0\n\
+            [TextureOverrideBlend]\nhash = bb000001\nif DRAW_TYPE == 1 && vs-t0 !== null\n$seen = 1\nendif\n\
+            [TextureOverrideBody]\nhash = bb000002\nmatch_first_index = 0\nif $seen\npre handling = skip\npost run = CommandListOurs\nendif\n\
+            [CommandListOurs]\nvb0 = ResourcePos\nvb1 = ResourceTex\nib = ResourceIB\ndrawindexed = 6, 0, 0\n\
+            [ResourcePos]\ntype = Buffer\nstride = 40\nfilename = p.buf\n[ResourceTex]\ntype = Buffer\nstride = 20\nfilename = t.buf\n\
+            [ResourceIB]\nformat = DXGI_FORMAT_R32_UINT\nfilename = i.ib\n";
+        let files = [("p.buf", positions(4, 1.0)), ("t.buf", texcoords(4)), ("i.ib", indices(&[0, 1, 2, 2, 1, 3]))];
+        let (parts, _) = load("post", ini, &files, &[]);
+        assert_eq!(parts.len(), 1);
+        assert_eq!(command_key("post run").as_deref(), Some("run"));
+        assert_eq!(command_key("pre handling").as_deref(), Some("handling"));
+        assert_eq!(command_key("post $seen"), None);
+    }
+
+    #[test]
+    fn the_games_own_draw_made_again_is_not_a_hidden_part() {
+        let ini = Ini::parse("[TextureOverrideHair]\nhash = cc000001\npre handling = skip\npost run = CommandListNative\n[CommandListNative]\nResourceSavedIB = ref ib\nib = ref ResourceSavedIB\ndraw = from_caller\n[TextureOverrideHairB]\nhash = cc000001\nhandling = skip\ndrawindexed = 30, 60, 0\n[ResourceSavedIB]\n");
+        for sec in ["TextureOverrideHair", "TextureOverrideHairB"] {
+            let mut st = State::default();
+            let mut draws = Vec::new();
+            run(&ini, &ini.section(sec).unwrap().lines, &mut HashMap::new(), &mut st, &mut draws, 0);
+            assert!(st.skip && st.native, "{sec}");
+            assert!(draws.is_empty(), "{sec}");
+        }
+    }
+
+    #[test]
+    fn skinning_bound_for_other_vertices_is_left_off() {
+        // a splice mod draws its own vertices (no skinning bound with them) where the game mesh's skinning, for many
+        // more vertices, is bound on the same hash: that one is not theirs
+        let ini = "[TextureOverrideBodyBlend]\nhash = dd000001\nvb2 = ResourceGameBlend\nvb0 = ResourceGamePos\ndraw = 8, 0\n\
+            [TextureOverrideBodyA]\nhash = dd000002\nmatch_first_index = 0\nvb0 = ResourceOurs\nvb1 = ResourceTex\nib = ResourceIB\ndrawindexed = 6, 0, 0\n\
+            [ResourceGameBlend]\ntype = Buffer\nstride = 32\nfilename = gb.buf\n[ResourceGamePos]\ntype = Buffer\nstride = 40\nfilename = gp.buf\n\
+            [ResourceOurs]\ntype = Buffer\nstride = 40\nfilename = p.buf\n[ResourceTex]\ntype = Buffer\nstride = 20\nfilename = t.buf\n\
+            [ResourceIB]\nformat = DXGI_FORMAT_R32_UINT\nfilename = i.ib\n";
+        let half: Vec<u8> = (0..8).flat_map(|_| [0.5f32, 0.5, 0.0, 0.0].iter().flat_map(|w| w.to_le_bytes()).chain([0u8, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]).collect::<Vec<u8>>()).collect();
+        let files = [("gb.buf", half), ("gp.buf", positions(8, 2.0)), ("p.buf", positions(4, 1.0)), ("t.buf", texcoords(4)), ("i.ib", indices(&[0, 1, 2, 2, 1, 3]))];
+        let d = mod_dir("foreign", &files);
+        let src = Source::open(&d).unwrap();
+        let l = load_text(&src, "", ini, "test", "test", None, &HashMap::new(), None).unwrap();
+        let _ = std::fs::remove_dir_all(&d);
+        assert_eq!(l.model.parts.len(), 1);
+        let p = &l.model.parts[0];
+        assert_eq!(p.vertex_count, 4);
+        // left unskinned: not the game mesh's skinning
+        assert_eq!(l.links, vec![("resourceours".to_string(), Some("resourcetex".to_string()), None)]);
     }
 
     #[test]

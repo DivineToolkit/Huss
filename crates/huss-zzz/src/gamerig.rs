@@ -2217,6 +2217,29 @@ mod body_tests {
     use super::*;
 
     #[test]
+    fn a_hash_with_the_faces_index_ranges_is_the_face_though_it_reaches_the_hair() {
+        let block = |y0: f32| -> Vec<[f32; 3]> { (0..5).flat_map(|i| (0..5).map(move |j| [i as f32 * 3.0, y0 + j as f32 * 3.0, 0.0])).collect() };
+        let mesh = |name: &str, y0: f32| RigMesh { name: name.into(), positions: block(y0), indices: vec![0, 1, 2], ..Default::default() };
+        let r = GameRig { meshes: vec![mesh("X_Body", 0.0), mesh("X_Hair", 140.0), mesh("X_Face", 140.0)], bones: Vec::new(), paths: HashMap::new() };
+        let layouts: HashMap<String, Vec<[u32; 2]>> = [("X_Body", vec![[0, 300]]), ("X_Hair", vec![[0, 90], [90, 60]]), ("X_Face", vec![[0, 30], [30, 12], [42, 6]])].into_iter().map(|(k, v)| (k.to_string(), v)).collect();
+        // the mod's body on the body, and its face (drawn on the face's hash) reaching up over where the hair is
+        let mut b = crate::mesh::Builder::new("t");
+        for (y0, _) in [(0.0f32, 0), (149.0, 1)] {
+            let first = b.model.positions.len() as u32;
+            b.model.positions.extend(block(y0));
+            let start = b.model.indices.len() as u32;
+            b.model.indices.extend((0..25).map(|i| first + i));
+            b.model.parts.push(huss_core::model::Part { start_index: start, index_count: 24, start_vertex: first, vertex_count: 25, ..Default::default() });
+        }
+        let touched = vec![
+            crate::mesh::Touched { layout: crate::extract::ModLayout { firsts: vec![0], counts: vec![300] }, parts: vec![0] },
+            crate::mesh::Touched { layout: crate::extract::ModLayout { firsts: vec![0, 30, 42], counts: vec![30, 12, 6] }, parts: vec![1] },
+        ];
+        // the hair, not touched by any hash, still shows
+        assert_eq!(left_to_game(&r, &b, &touched, Some(&layouts)), vec![1]);
+    }
+
+    #[test]
     fn a_section_names_the_game_submesh_it_draws_over() {
         let sizes: HashMap<String, crate::extract::MeshSize> = [
             ("X_Body", crate::extract::MeshSize { verts: 9000, subs: vec![[0, 14934, 4000], [14934, 25275, 5000], [40209, 36999, 9000]] }),
