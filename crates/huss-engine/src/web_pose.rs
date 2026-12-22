@@ -201,8 +201,9 @@ impl Engine {
     #[wasm_bindgen(js_name = setClips)]
     pub fn set_clips(&mut self, data: &[u8]) -> Result<JsValue, JsError> {
         let mut clips = huss_core::pack::unpack_clips(data).map_err(|e| JsError::new(&e))?;
-        // Huss 2.0 works with idle animations only; a skin without any idle keeps everything so it still poses.
-        if clips.iter().any(|c| pose::pose_group(&c.name) == pose::PoseGroup::Idle) {
+        // Huss 2.0 works with idle animations only; a skin without any idle keeps everything so it still poses, and
+        // so does a short list the backend already picked (a ZZZ agent's idle, AFK, walk, run and sprint)
+        if clips.len() > 6 && clips.iter().any(|c| pose::pose_group(&c.name) == pose::PoseGroup::Idle) {
             clips.retain(|c| pose::pose_group(&c.name) == pose::PoseGroup::Idle);
         }
         let out = js_sys::Array::new();

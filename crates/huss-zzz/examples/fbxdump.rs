@@ -8,7 +8,7 @@ fn main() {
     let s = huss_zzz::fbx::scene(&root).unwrap();
     println!("unit {}", s.unit);
     let name = |id: i64| s.models.iter().find(|m| m.id == id).map(|m| m.name.clone()).unwrap_or_default();
-    for m in s.models.iter().take(8) {
+    for m in s.models.iter().take(std::env::var("FBX_ALL").map_or(8, |_| usize::MAX)) {
         println!("model {:30} {:10} parent {:20} t {:?} r {:?} pre {:?} s {:?}", m.name, m.kind, m.parent.map(name).unwrap_or_default(), m.t, m.r, m.pre, m.s);
     }
     for g in &s.geometries {

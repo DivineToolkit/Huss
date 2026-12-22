@@ -43,6 +43,17 @@ pub struct Entry {
     /// match_index_count point at (made by scripts/zzz-mesh-layouts.py).
     #[serde(default)]
     pub layouts: HashMap<String, Vec<[u32; 2]>>,
+    /// The agent's weapon rig, when it has one: its Animator (`<avatar>_Weapon_Model`, a copy of the agent's
+    /// skeleton plus the weapon's bones under the hands) and the Blocks files holding it
+    /// (made by scripts/zzz-weapon-index.py).
+    #[serde(default)]
+    pub weapon: Option<Weapon>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct Weapon {
+    pub animator: String,
+    pub blks: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -276,6 +287,14 @@ pub fn extract(agent: &str, step: &dyn Fn(&str)) -> Result<PathBuf, String> {
             }
         }
     }
+    // 2b. the weapon: its bones (under the hands) and meshes, so a mod's weapon follows the hands
+    if e.weapon.is_some() {
+        say(1, "weapon");
+        let _ = std::fs::remove_dir_all(&out);
+        if let Err(err) = weapon_into(&exe, &blocks, e, &inp, &out, &part) {
+            let _ = std::fs::write(part.join("weapon-error.txt"), err);
+        }
+    }
     let rig_now = gamerig::load_dir(&part)?;
 
     // 3. the clips, a Blocks file at a time, each turned into a small clip file as it comes
@@ -319,6 +338,45 @@ pub fn extract(agent: &str, step: &dyn Fn(&str)) -> Result<PathBuf, String> {
     let _ = std::fs::remove_dir_all(&rig);
     std::fs::rename(&part, &rig).map_err(|e| format!("{}: {e}", rig.display()))?;
     Ok(rig)
+}
+
+/// Exports `e`'s weapon Animator into `dir` as weapon.fbx and the meshes its renderers draw into dir\meshes.
+fn weapon_into(exe: &Path, blocks: &Path, e: &Entry, inp: &Path, out: &Path, dir: &Path) -> Result<(), String> {
+    let w = e.weapon.as_ref().ok_or("This agent has no weapon in the game.")?;
+    stage(blocks, &w.blks.iter().map(|s| s.as_str()).collect(), inp)?;
+    run(exe, inp, out, "Animator", &format!("^{}$", exact(&w.animator)), false)?;
+    let fbx = files_with(out, "fbx").into_iter().next().ok_or("The game file reader found no weapon for this agent.")?;
+    std::fs::copy(&fbx, dir.join(gamerig::WEAPON_FBX)).map_err(|e| format!("{}: {e}", fbx.display()))?;
+    let scene = crate::fbx::scene(&crate::fbx::parse(&std::fs::read(dir.join(gamerig::WEAPON_FBX)).map_err(|e| e.to_string())?)?)?;
+    let root = scene.models.iter().find(|m| m.parent.is_none() && m.kind != "Mesh").map(|m| m.id);
+    let renderers: Vec<&str> = scene.models.iter().filter(|m| m.parent == root && root.is_some()).map(|m| m.name.as_str()).filter(|n| e.meshes.contains_key(*n)).collect();
+    if renderers.is_empty() {
+        return Ok(());
+    }
+    let files: BTreeSet<&str> = renderers.iter().filter_map(|n| e.meshes.get(*n)).map(|s| s.as_str()).collect();
+    stage(blocks, &files, inp)?;
+    let _ = std::fs::remove_dir_all(out);
+    run(exe, inp, out, "Mesh", &format!("^({})$", renderers.iter().map(|n| exact(n)).collect::<Vec<_>>().join("|")), true)?;
+    std::fs::create_dir_all(dir.join("meshes")).map_err(|e| e.to_string())?;
+    for f in files_with(out, "json") {
+        if let Some(name) = f.file_name() {
+            std::fs::copy(&f, dir.join("meshes").join(name)).map_err(|e| format!("{}: {e}", f.display()))?;
+        }
+    }
+    Ok(())
+}
+
+/// Adds the weapon to a rig pulled before Huss read weapons (once; a failure is kept in weapon-error.txt).
+pub fn extract_weapon(agent: &str, dir: &Path, step: &dyn Fn(&str)) -> Result<(), String> {
+    let e = entry(agent).ok_or("Huss does not know this agent's game files.")?;
+    let blocks = game_blocks().ok_or("Zenless Zone Zero is not installed where Huss can find it.")?;
+    let exe = tool(step)?;
+    step(&format!("Reading {agent}'s weapon from the game (once)"));
+    let work = library::cache_dir().join("work").join(format!("{agent}-weapon"));
+    let _ = std::fs::remove_dir_all(&work);
+    let r = weapon_into(&exe, &blocks, e, &work.join("in"), &work.join("out"), dir);
+    let _ = std::fs::remove_dir_all(&work);
+    r
 }
 
 /// A regex alternative for an exact name.

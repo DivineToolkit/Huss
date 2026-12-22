@@ -1256,6 +1256,12 @@ impl Rig {
             return &self.sample_cache.as_ref().unwrap().1;
         }
         let nv = self.mesh.positions.len();
+        // a held weapon (ZZZ's swords on "Skn_R_Wpn_01" and the like) reaches past the body: it is no measure of it
+        let weapon: Vec<bool> = self.bones.iter().map(|b| { let l = b.name.to_lowercase(); l.contains("wpn") || l.contains("weapon") }).collect();
+        let held = |v: usize| self.mesh.joints.get(v).zip(self.mesh.weights.get(v)).is_some_and(|(j, w)| {
+            let k = (0..4).max_by(|&a, &c| w[a].total_cmp(&w[c])).unwrap_or(0);
+            w[k] > 0.0 && weapon.get(j[k] as usize).copied().unwrap_or(false)
+        });
         let pick = |test: &dyn Fn(&PartInfo) -> bool| {
             let mut seen = vec![false; nv];
             let mut list = Vec::new();
@@ -1266,7 +1272,7 @@ impl Rig {
                 let s = (p.start_index as usize).min(self.mesh.indices.len());
                 let e = (s + p.index_count as usize).min(self.mesh.indices.len());
                 for &v in &self.mesh.indices[s..e] {
-                    if (v as usize) < nv && !seen[v as usize] {
+                    if (v as usize) < nv && !seen[v as usize] && !held(v as usize) {
                         seen[v as usize] = true;
                         list.push(v);
                     }

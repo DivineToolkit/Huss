@@ -214,6 +214,20 @@ impl Builder {
                 self.warnings.push(e);
             }
         }
+        // a rig read before Huss read weapons: its weapon now, once
+        if let (Some(d), Some(agent)) = (rig.as_ref(), self.agent.clone())
+            && !d.join(crate::gamerig::WEAPON_FBX).exists()
+            && !d.join("weapon-error.txt").exists()
+            && std::env::var_os("HUSS_NO_GAME_RIG").is_none()
+            && crate::extract::entry(&agent).is_some_and(|e| e.weapon.is_some())
+            && crate::extract::can_extract(&agent)
+        {
+            let say = |s: &str| self.say(s);
+            if let Err(e) = crate::extract::extract_weapon(&agent, d, &say) {
+                let _ = std::fs::write(d.join("weapon-error.txt"), &e);
+                self.warnings.push(e);
+            }
+        }
         let clips = match rig.map(|d| crate::gamerig::apply(&mut self, &d)) {
             Some(Ok(clips)) => clips,
             other => {

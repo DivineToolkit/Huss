@@ -172,7 +172,7 @@ export function prettyName(name) {
   if (cut) while (cut < words.length - 1 && /^[a-z]{1,2}\d*$/i.test(words[cut])) cut++;
   s = words.slice(cut).join(' ');
   s = s.replace(new RegExp(`([a-z0-9])to(?=(${ACTIONS})\\b)`, 'gi'), '$1 to ').replace(new RegExp(`\\bto(?=(${ACTIONS})\\b)`, 'gi'), 'to ');
-  s = s.replace(new RegExp(`\\b(${ACTIONS})to\\b`, 'gi'), '$1 to').toLowerCase();
+  s = s.replace(new RegExp(`\\b(${ACTIONS})to\\b`, 'gi'), '$1 to').toLowerCase().replace(/\bafk\b/g, 'AFK');
   return s.charAt(0).toUpperCase() + s.slice(1);
 }
 

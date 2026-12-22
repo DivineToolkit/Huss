@@ -135,6 +135,8 @@ pub struct RigMesh {
     pub skin: Vec<Vec<(u16, f32)>>,
     /// Blend shapes: name and (vertex, offset) for each vertex it moves.
     pub shapes: Vec<(String, Vec<(u32, [f32; 3])>)>,
+    /// The scale its renderer draws it at (1 but for the weapons): a mod's buffer for it is this much smaller.
+    pub scale: f32,
 }
 
 pub struct GameRig {
@@ -262,6 +264,12 @@ pub fn read_mesh_json(bytes: &[u8]) -> Result<JsonMesh, String> {
 pub fn load_rig(path: &Path, extra: &[JsonMesh]) -> Result<GameRig, String> {
     let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let mut scene = fbx::scene(&fbx::parse(&bytes)?)?;
+    // the weapon's own bones (under the hands) and renderers, beside the agent's
+    if let Ok(wb) = std::fs::read(path.with_file_name(WEAPON_FBX))
+        && let Ok(ws) = fbx::parse(&wb).and_then(|p| fbx::scene(&p))
+    {
+        graft(&mut scene, &ws);
+    }
     let by_id: HashMap<i64, usize> = scene.models.iter().enumerate().map(|(i, m)| (m.id, i)).collect();
     let kids = |id: Option<i64>| -> Vec<usize> { scene.models.iter().enumerate().filter(|(_, m)| m.parent == id).map(|(i, _)| i).collect() };
     // the Animator's root: the top node that is not a mesh
@@ -284,6 +292,7 @@ pub fn load_rig(path: &Path, extra: &[JsonMesh]) -> Result<GameRig, String> {
     }
 
     // the JSON meshes, on their renderers' empty nodes; their clusters' bones by path hash
+    let mut drawn_scaled: HashMap<usize, f32> = HashMap::new();
     if !extra.is_empty() {
         let mut path_hash: HashMap<u32, i64> = HashMap::new();
         let mut path_of: HashMap<usize, String> = HashMap::new();
@@ -307,6 +316,17 @@ pub fn load_rig(path: &Path, extra: &[JsonMesh]) -> Result<GameRig, String> {
             let id = scene.models[mi].id;
             scene.geometries.retain(|g| g.model != Some(id));
             let mut g = jm.geometry.clone();
+            // a renderer drawn scaled (the weapons, at 2.54): skinning goes through the bind poses alone, which
+            // match the dump's points, so the node's scale goes (a mod's buffer for it is the points over the scale)
+            let sc = len3([world[mi][0], world[mi][1], world[mi][2]]);
+            if (sc - 1.0).abs() > 1e-3 && sc > 1e-6 {
+                for k in 0..12 {
+                    if k % 4 != 3 {
+                        world[mi][k] /= sc;
+                    }
+                }
+                drawn_scaled.insert(mi, sc as f32);
+            }
             g.id = next_id;
             next_id -= 1;
             g.model = Some(scene.models[mi].id);
@@ -383,7 +403,9 @@ pub fn load_rig(path: &Path, extra: &[JsonMesh]) -> Result<GameRig, String> {
         .iter()
         .filter_map(|g| {
             let mi = *by_id.get(&g.model?)?;
-            Some(mesh(g, &scene.models[mi].name, &world[mi], &by_id, &index_of))
+            let mut m = mesh(g, &scene.models[mi].name, &world[mi], &by_id, &index_of);
+            m.scale = drawn_scaled.get(&mi).copied().unwrap_or(1.0);
+            Some(m)
         })
         .collect();
     Ok(GameRig { bones, meshes, paths })
@@ -559,6 +581,56 @@ pub fn clip_label(name: &str) -> String {
 /// Where Huss keeps an agent's game rig: `<cache>/rigs/<Agent>/` with `model.fbx` and `anims/*.anim`.
 /// A rig folder: `model.fbx` (the Animator: skeleton, and the meshes AnimeStudio could attach) and
 /// `meshes\*.json` (mesh dumps, for the renderers it could not; any dump also replaces the FBX's mesh).
+/// The weapon Animator's FBX in a rig folder (extract.rs): a copy of the agent's skeleton with the weapon's bones.
+pub const WEAPON_FBX: &str = "weapon.fbx";
+
+/// Each node's path under its scene's top node ("Bone_Root/Bip001/..."), parents first.
+fn node_paths(s: &fbx::Scene) -> (Option<i64>, Vec<(usize, String)>) {
+    let root = s.models.iter().find(|m| m.parent.is_none() && m.kind != "Mesh").map(|m| m.id);
+    let mut out: Vec<(usize, String)> = Vec::new();
+    let mut by_id: HashMap<i64, String> = HashMap::new();
+    let mut frontier = vec![root];
+    while let Some(p) = frontier.pop() {
+        for (i, m) in s.models.iter().enumerate().filter(|(_, m)| m.parent == p && p.is_some()) {
+            let path = match p.and_then(|p| by_id.get(&p)) {
+                Some(pp) => format!("{pp}/{}", m.name),
+                None => m.name.clone(),
+            };
+            by_id.insert(m.id, path.clone());
+            out.push((i, path));
+            frontier.push(Some(m.id));
+        }
+    }
+    (root, out)
+}
+
+/// Adds the nodes of the weapon's scene the agent's lacks (the weapon's bones under the hands, its renderers under
+/// the top), each under the agent's node with the same path as its parent; the shared skeleton stays the agent's.
+fn graft(scene: &mut fbx::Scene, weapon: &fbx::Scene) {
+    let (Some(root), mine) = node_paths(scene) else { return };
+    let mut have: HashMap<String, i64> = mine.into_iter().map(|(i, p)| (p, scene.models[i].id)).collect();
+    let (_, theirs) = node_paths(weapon);
+    let mut next = scene.models.iter().map(|m| m.id).chain(scene.geometries.iter().map(|g| g.id)).min().unwrap_or(0).min(0) - 1_000_000;
+    for (i, path) in theirs {
+        if have.contains_key(&path) {
+            continue;
+        }
+        let parent = match path.rsplit_once('/') {
+            Some((pp, _)) => match have.get(pp) {
+                Some(&id) => id,
+                None => continue,
+            },
+            None => root,
+        };
+        let mut m = weapon.models[i].clone();
+        m.id = next;
+        next -= 1;
+        m.parent = Some(parent);
+        have.insert(path, m.id);
+        scene.models.push(m);
+    }
+}
+
 pub fn load_dir(dir: &Path) -> Result<GameRig, String> {
     let mut extra = Vec::new();
     if let Ok(rd) = std::fs::read_dir(dir.join("meshes")) {
@@ -612,6 +684,7 @@ pub fn load_clips(dir: &Path, rig: &GameRig) -> (Vec<Clip>, Vec<String>) {
             Err(e) => warn.push(e),
         }
     }
+    hold_weapon(&mut clips, rig);
     // the face expressions ("Facial" clips) hold the body in its rest pose: the game plays them over the
     // body's own clip, so here they keep only the head and what hangs on it, and take the idle for the rest
     let head = rig.bones.iter().position(|b| b.name.eq_ignore_ascii_case("Bip001 Head"));
@@ -665,6 +738,80 @@ pub fn load_clips(dir: &Path, rig: &GameRig) -> (Vec<Clip>, Vec<String>) {
     }
     clips.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
     (clips, warn)
+}
+
+/// The weapon's bones ("Skn_R_Wpn_01", "Loc_LWpn_RHand", ...) sit beside the body in the bind pose; only the combat
+/// clips key them into the hands, and the city and gallery idles leave them out or park them out of sight. Every clip
+/// that does not hold the weapon takes the grip of the agent's own combat idle (its first frame), so it stays in hand.
+fn hold_weapon(clips: &mut [Clip], rig: &GameRig) {
+    let wpn = |b: &Bone| b.name.to_lowercase().contains("wpn");
+    let weapon: std::collections::HashSet<u32> = rig.bones.iter().filter(|b| wpn(b)).map(|b| b.hash).collect();
+    if weapon.is_empty() {
+        return;
+    }
+    // the bones that carry it: weapon bones hung on a body bone ("Loc_" ones are the game's helpers)
+    let roots: Vec<u32> = rig.bones.iter()
+        .filter(|b| wpn(b) && !b.name.to_lowercase().starts_with("loc") && b.parent >= 0 && !wpn(&rig.bones[b.parent as usize]))
+        .map(|b| b.hash)
+        .collect();
+    // of those, the ones the rest hangs from (a sword's root; a ribbon's loose bones reach far from the hand)
+    let carries = |h: u32| rig.bones.iter().any(|b| b.parent >= 0 && rig.bones[b.parent as usize].hash == h && wpn(b));
+    let roots: Vec<u32> = if roots.iter().any(|&h| carries(h)) { roots.into_iter().filter(|&h| carries(h)).collect() } else { roots };
+    let keyed = |c: &Clip| c.tracks.iter().filter(|t| weapon.contains(&t.bone_hash)).count();
+    let holds = |c: &Clip| {
+        !roots.is_empty() && roots.iter().all(|h| c.track_of(*h).and_then(|k| c.sample(k, 0.0).t).is_some_and(|t| len3(t.map(f64::from)) < 80.0))
+    };
+    let grip = {
+        let l = |c: &Clip| c.name.to_lowercase();
+        let ok = |c: &&Clip| holds(c) && keyed(c) * 2 >= weapon.len();
+        clips.iter().filter(ok).find(|c| l(c) == "idle loop")
+            .or_else(|| clips.iter().filter(ok).filter(|c| l(c).contains("idle")).min_by_key(|c| l(c)))
+            .or_else(|| clips.iter().filter(ok).max_by_key(|c| keyed(c)))
+    };
+    let Some(grip) = grip else { return };
+    fn one<T: Default>(v: Option<T>) -> Keys<T> {
+        v.map_or_else(Keys::default, |v| Keys { times: vec![0.0], values: vec![v] })
+    }
+    let pose: Vec<Track> = grip.tracks.iter().enumerate().filter(|(_, t)| weapon.contains(&t.bone_hash)).map(|(i, t)| {
+        let s = grip.sample(i, 0.0);
+        Track {
+            bone_hash: t.bone_hash,
+            t: if t.t.values.is_empty() { Keys::default() } else { one(s.t) },
+            r: if t.r.values.is_empty() { Keys::default() } else { one(s.r) },
+            s: if t.s.values.is_empty() { Keys::default() } else { one(s.s) },
+        }
+    }).collect();
+    for c in clips.iter_mut() {
+        if holds(c) {
+            continue;
+        }
+        c.tracks.retain(|t| !weapon.contains(&t.bone_hash));
+        c.tracks.extend(pose.iter().cloned());
+        c.tracks.sort_by_key(|t| t.bone_hash);
+    }
+}
+
+/// The few clips a viewer shows (as skowt.cc does): the combat idle (weapon in hand), the AFK idle, walk, run and
+/// sprint, each from the agent's own clip or, for rigs read with fewer clips, the city one. With under two of
+/// them found the list stays as it was.
+pub fn main_set(clips: Vec<Clip>) -> Vec<Clip> {
+    const SET: &[(&str, &[&str])] = &[
+        ("Idle", &["idle loop", "idle", "maincity idle", "maincity idle loop", "mc idle loop", "maincity idle01", "maincity stand idle", "maincity stand idle01", "mc stand idle01 loop"]),
+        ("Idle (AFK)", &["idle afk"]),
+        ("Walk", &["walk loop", "walk", "maincity walk loop", "mc walk loop"]),
+        ("Run", &["run loop", "run", "maincity run loop", "mc run loop"]),
+        ("Sprint", &["maincity sprint loop", "mc sprint loop", "sprint loop", "maincity sprint", "sprint"]),
+    ];
+    let picked: Vec<Clip> = SET
+        .iter()
+        .filter_map(|(label, names)| {
+            let c = names.iter().find_map(|n| clips.iter().find(|c| c.name.to_lowercase() == *n))?;
+            let mut c = c.clone();
+            c.name = label.to_string();
+            Some(c)
+        })
+        .collect();
+    if picked.len() < 2 { clips } else { picked }
 }
 
 /// Reads a Unity `.anim` and keeps it as a small `.hclip` beside it (Unity's text is huge: Belle's idle is
@@ -1011,6 +1158,11 @@ impl<'a> Grid<'a> {
 
     /// The skin of the nearest game vertex (searching outwards up to ~16 units).
     fn nearest(&self, p: [f32; 3]) -> Option<&'a [(u16, f32)]> {
+        self.nearest_at(p).map(|x| x.1)
+    }
+
+    /// How far the nearest game vertex is, and its skin.
+    fn nearest_at(&self, p: [f32; 3]) -> Option<(f32, &'a [(u16, f32)])> {
         let (cx, cy, cz) = cell(p);
         let mut best: Option<(f32, usize, usize)> = None;
         for r in 1..=8i32 {
@@ -1034,7 +1186,7 @@ impl<'a> Grid<'a> {
                 break;
             }
         }
-        best.map(|(_, mi, vi)| self.rig.meshes[mi].skin[vi].as_slice())
+        best.map(|(d, mi, vi)| (d.sqrt(), self.rig.meshes[mi].skin[vi].as_slice()))
     }
 }
 
@@ -1044,6 +1196,41 @@ pub(crate) fn apply(b: &mut crate::mesh::Builder, dir: &Path) -> Result<Vec<Clip
     let rig = load_dir(dir)?;
     let grid = Grid::new(&rig);
     let n = b.model.positions.len();
+
+    // a part the mod draws in a scaled renderer's own space (the weapons) is that much smaller than the game's
+    // mesh: a part that lies on the game's vertices clearly better at such a scale is taken at it
+    let scales: Vec<f32> = {
+        let mut v: Vec<f32> = rig.meshes.iter().map(|m| m.scale).filter(|s| (s - 1.0).abs() > 1e-3).collect();
+        v.sort_by(f32::total_cmp);
+        v.dedup_by(|a, c| (*a - *c).abs() < 1e-3);
+        v
+    };
+    if !scales.is_empty() {
+        let mut groups: HashMap<u32, Vec<usize>> = HashMap::new();
+        for v in 0..n {
+            groups.entry(b.group[v]).or_default().push(v);
+        }
+        let far = 8.0 * CELL;
+        for vs in groups.values() {
+            let step = (vs.len() / 300).max(1);
+            let fit = |k: f32| -> f32 {
+                let picked: Vec<usize> = vs.iter().copied().step_by(step).collect();
+                picked.iter().map(|&v| grid.nearest_at(b.model.positions[v].map(|x| x * k)).map_or(far, |x| x.0.min(far))).sum::<f32>() / picked.len().max(1) as f32
+            };
+            let now = fit(1.0);
+            if now < 0.05 {
+                continue;
+            }
+            if let Some((k, d)) = scales.iter().map(|&k| (k, fit(k))).min_by(|a, c| a.1.total_cmp(&c.1))
+                && d < CELL * 0.5
+                && d * 3.0 < now
+            {
+                for &v in vs {
+                    b.model.positions[v] = b.model.positions[v].map(|x| x * k);
+                }
+            }
+        }
+    }
 
     // vote: each mod vertex's slots get the bones of the nearest game vertex
     let mut votes: HashMap<(u32, u32), HashMap<u16, f32>> = HashMap::new();
@@ -1173,5 +1360,5 @@ pub(crate) fn apply(b: &mut crate::mesh::Builder, dir: &Path) -> Result<Vec<Clip
     b.say("Reading the game animations");
     let (clips, warn) = load_clips(dir, &rig);
     b.warnings.extend(warn);
-    Ok(clips)
+    Ok(main_set(clips))
 }
