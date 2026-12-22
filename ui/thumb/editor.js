@@ -1008,11 +1008,13 @@ export async function openThumbnailEditor(host, opts = {}) {
       { label: 'Use a picture…', onClick: () => pickBackground(), title: 'Use a picture\nA screenshot or any picture. It fills the frame' },
       opts.pickMap ? { label: 'Use a map…', onClick: () => renderScene(), title: 'Use a map\nOne of the scenes, or any spot on the map you walk to' } : null,
     ].filter(Boolean));
-    ui.buttons(g, [{ label: T.hasZzz ? 'ZZZ menu settings' : 'ZZZ menu…', icon: 'grid', onClick: () => openZzz(), title: 'ZZZ menu\nThe dark tiles, giant words and carbon stripes of the Zenless Zone Zero menu, tilted. You change everything' }]);
+    ui.buttons(g, [{ label: T.hasZzz ? 'ZZZ menu settings' : 'ZZZ menu…', icon: 'grid', onClick: () => openZzz(), title: 'ZZZ menu\nGiant striped block letters on black, as the Zenless Zone Zero menu has them, tilted. You change everything' }]);
     if (T.hasBg) ui.buttons(g, [{ label: "Back to the template's", onClick: () => setBackground(null) }]);
   }
   function openZzz() {
-    const words = [T.cat?.zzzWords?.[0] || 'ZENLESS', 'ZONE ZERO', (opts.champion || opts.skin || 'BANGBOO').toUpperCase()];
+    // the name's first word (a mod folder such as phoenix_butterscotch_sweetheart gives PHOENIX)
+    const name = String(opts.champion || opts.skin || '').replace(/[_\-.]+/g, ' ').trim().split(/\s+/)[0] || 'BANGBOO';
+    const words = [T.cat?.zzzWords?.[0] || 'ZENLESS', 'ZONE ZERO', name.toUpperCase()];
     if (!T.edits.__zzz) T.edits.__zzz = zzzPreset('grey', words);
     T.edits.__zzz.on = true;
     T.selected = '__zzz';
@@ -1025,30 +1027,27 @@ export async function openThumbnailEditor(host, opts = {}) {
     const preset = group(props, 'Look');
     ui.buttons(preset, ZZZ_PRESETS.map(([k, l]) => ({ label: l, isOn: () => z().preset === k, onClick: () => {
       const cur = z();
-      T.edits.__zzz = { ...zzzPreset(k, cur.words), seed: cur.seed, small: cur.small };
+      T.edits.__zzz = { ...zzzPreset(k, cur.words), seed: cur.seed, small: cur.small, tag: cur.tag };
       changed({ panel: true });
     } })), { seg: true });
-    ui.buttons(preset, [{ label: 'Shuffle the tiles', icon: 'refresh', onClick: () => { z().seed = 1 + Math.floor(Math.random() * 9999); changed(); }, title: 'Shuffle\nA new layout of the tiles' }]);
-    const t = group(props, 'Tiles');
-    toggle(t, 'Tiles', () => z().tiles, (v) => { z().tiles = v; });
-    slider(t, 'Gap', () => z().gap, (v) => { z().gap = Math.round(v); }, { min: 0, max: 60, fmt: ' px' });
-    slider(t, 'Corner radius', () => z().radius, (v) => { z().radius = Math.round(v); }, { min: 0, max: 100, fmt: ' px' });
-    color(t, 'Tile colour', () => z().tileColor, (v) => { z().tileColor = v; });
-    color(t, 'Backdrop', () => z().backdrop, (v) => { z().backdrop = v; });
+    ui.buttons(preset, [{ label: 'Shuffle', icon: 'refresh', onClick: () => { z().seed = 1 + Math.floor(Math.random() * 9999); changed(); }, title: 'Shuffle\nSlides each row of letters to a new place' }]);
     const w = group(props, 'Big words');
     for (let i = 0; i < 3; i++) words(w, 'Line ' + (i + 1), () => z().words[i] ?? '', (v) => { z().words[i] = v; });
-    fontPick(w, () => z().wordFont || undefined, (v) => { z().wordFont = v || ''; }, { none: 'Arial Black', sample: () => z().words[0] });
-    slider(w, 'Size', () => z().wordSize, (v) => { z().wordSize = Math.round(v); }, { min: 80, max: 1000, fmt: ' px' });
-    slider(w, 'Tracking', () => z().tracking, (v) => { z().tracking = Math.round(v); }, { min: -60, max: 120, fmt: ' px' });
-    color(w, 'Colour', () => z().wordColor, (v) => { z().wordColor = v; });
+    words(w, 'Tag', () => z().tag ?? '', (v) => { z().tag = v; });
+    fontPick(w, () => z().wordFont || undefined, (v) => { z().wordFont = v || ''; }, { none: 'Block letters', sample: () => z().words[0] });
+    slider(w, 'Size', () => z().wordSize, (v) => { z().wordSize = Math.round(v); }, { min: 80, max: 600, fmt: ' px' });
+    slider(w, 'Gap', () => z().gap, (v) => { z().gap = Math.round(v); }, { min: 0, max: 60, fmt: ' px', title: 'Gap\nThe black between letters and rows' });
+    slider(w, 'Corner radius', () => z().radius, (v) => { z().radius = Math.round(v); }, { min: 0, max: 60, fmt: ' px' });
+    color(w, 'Letter colour', () => z().tileColor, (v) => { z().tileColor = v; });
+    color(w, 'Backdrop', () => z().backdrop, (v) => { z().backdrop = v; });
     const sm = group(props, 'Small text');
-    for (let i = 0; i < 3; i++) words(sm, 'Line ' + (i + 1), () => z().small[i] ?? '', (v) => { z().small[i] = v; });
-    fontPick(sm, () => z().smallFont || undefined, (v) => { z().smallFont = v || ''; }, { none: 'Arial Black', sample: () => z().small[0] });
+    for (let i = 0; i < 4; i++) words(sm, 'Line ' + (i + 1), () => z().small[i] ?? '', (v) => { z().small[i] = v; });
+    fontPick(sm, () => z().smallFont || undefined, (v) => { z().smallFont = v || ''; }, { none: 'Bahnschrift', sample: () => z().small[0] });
     slider(sm, 'Size', () => z().smallSize, (v) => { z().smallSize = Math.round(v); }, { min: 10, max: 80, fmt: ' px' });
     slider(sm, 'Opacity', () => z().smallOpacity, (v) => { z().smallOpacity = v; }, { min: 0, max: 1, step: 0.01, fmt: 'pct' });
     const st = group(props, 'Carbon stripes');
     seg(st, [['lines', 'Lines'], ['cross', 'Cross'], ['dots', 'Dots']], () => z().stripeKind || 'lines', (v) => { z().stripeKind = v; });
-    seg(st, [['tiles', 'Tiles'], ['letters', 'Letters'], ['all', 'Everything']], () => z().stripeOn, (v) => { z().stripeOn = v; });
+    seg(st, [['letters', 'Letters'], ['all', 'Everything']], () => (z().stripeOn === 'all' ? 'all' : 'letters'), (v) => { z().stripeOn = v; });
     slider(st, 'Angle', () => z().stripeAngle, (v) => { z().stripeAngle = Math.round(v); }, { min: -90, max: 90, fmt: '°' });
     slider(st, 'Period', () => z().stripePeriod, (v) => { z().stripePeriod = Math.round(v * 2) / 2; }, { min: 2, max: 40, step: 0.5, fmt: ' px' });
     slider(st, 'Width', () => z().stripeDuty, (v) => { z().stripeDuty = v; }, { min: 0.1, max: 0.9, step: 0.01, fmt: 'pct', title: 'Width\nHow much of each period is the light stripe' });
@@ -1060,6 +1059,7 @@ export async function openThumbnailEditor(host, opts = {}) {
     slider(sc, 'Scroll across', () => z().offX, (v) => { z().offX = Math.round(v); }, { min: -1500, max: 1500, fmt: ' px' });
     slider(sc, 'Scroll up/down', () => z().offY, (v) => { z().offY = Math.round(v); }, { min: -1500, max: 1500, fmt: ' px' });
     slider(sc, 'Vignette', () => z().vignette, (v) => { z().vignette = v; }, { min: 0, max: 1, step: 0.01, fmt: 'pct' });
+    slider(sc, 'Blur', () => z().blur || 0, (v) => { z().blur = Math.round(v * 2) / 2; }, { min: 0, max: 12, step: 0.5, fmt: ' px', title: 'Blur\nSoftens the letters, as if out of focus' });
   }
 
   /* ---------- pictures into the session ---------- */
