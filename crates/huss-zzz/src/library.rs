@@ -30,6 +30,10 @@ pub struct Component {
     pub object_indexes: Vec<u32>,
     #[serde(default)]
     pub object_classifications: Vec<String>,
+    /// Per object: the game's texture hash of each map it draws with ("Diffuse", "LightMap", "MaterialMap",
+    /// "NormalMap"), from the repo's hash.json (scripts/zzz-texture-index.py).
+    #[serde(default)]
+    pub textures: Vec<HashMap<String, String>>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -69,6 +73,26 @@ impl Agent {
             None => 0,
         };
         Some(PartKey { component: c.component_name.clone(), letter: c.object_classifications.get(i).cloned().unwrap_or_else(|| "A".into()) })
+    }
+
+    /// The game's hash of a part's `kind` map ("Diffuse", "LightMap", ...).
+    pub fn texture_of(&self, part: &PartKey, kind: &str) -> Option<&str> {
+        let c = self.components.iter().find(|c| c.component_name == part.component)?;
+        let i = c.object_classifications.iter().position(|l| *l == part.letter)?;
+        c.textures.get(i)?.iter().find(|(k, _)| k.eq_ignore_ascii_case(kind)).map(|(_, h)| h.as_str()).filter(|h| !h.is_empty())
+    }
+
+    /// The parts whose `kind` map is the game texture `hash`.
+    pub fn parts_with_texture(&self, hash: &str, kind: &str) -> Vec<PartKey> {
+        let mut out = Vec::new();
+        for c in &self.components {
+            for (i, t) in c.textures.iter().enumerate() {
+                if t.iter().any(|(k, h)| k.eq_ignore_ascii_case(kind) && h.eq_ignore_ascii_case(hash)) {
+                    out.push(PartKey { component: c.component_name.clone(), letter: c.object_classifications.get(i).cloned().unwrap_or_else(|| "A".into()) });
+                }
+            }
+        }
+        out
     }
 
     /// Every hash the game draws this agent with.
@@ -215,31 +239,7 @@ pub fn ensure_files(name: &str, files: &[String], step: &dyn Fn(&str)) -> Result
     let failed: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
     let workers = todo.len().min(8);
     let running = std::sync::atomic::AtomicUsize::new(workers);
-    let one = |file: &str, size: u64| -> Result<(), String> {
-        let url = format!("https://raw.githubusercontent.com/{}/{}/{}{}/{}", ix.repo, ix.branch, ix.folder, name, file.replace(' ', "%20"));
-        let res = http().get(&url).header("User-Agent", "Huss").call().map_err(|e| format!("Could not get {name}'s original model ({e}). Check the internet connection."))?;
-        let mut body = res.into_body().into_reader();
-        let part = dir.join(format!("{file}.part"));
-        let mut out = std::io::BufWriter::new(std::fs::File::create(&part).map_err(|e| e.to_string())?);
-        let mut buf = vec![0u8; 1 << 16];
-        let mut got = 0u64;
-        loop {
-            let n = body.read(&mut buf).map_err(|e| format!("{file}: {e}"))?;
-            if n == 0 {
-                break;
-            }
-            out.write_all(&buf[..n]).map_err(|e| e.to_string())?;
-            got += n as u64;
-            done.fetch_add(n as u64, std::sync::atomic::Ordering::Relaxed);
-        }
-        out.flush().map_err(|e| e.to_string())?;
-        drop(out);
-        if got != size {
-            let _ = std::fs::remove_file(&part);
-            return Err(format!("{file} came in cut short. Try again."));
-        }
-        std::fs::rename(&part, dir.join(file)).map_err(|e| e.to_string())
-    };
+    let one = |file: &str, size: u64| fetch(name, &dir, file, size, &|n| { done.fetch_add(n, std::sync::atomic::Ordering::Relaxed); });
     std::thread::scope(|sc| {
         for _ in 0..workers {
             sc.spawn(|| {
@@ -274,6 +274,52 @@ pub fn ensure_files(name: &str, files: &[String], step: &dyn Fn(&str)) -> Result
         std::fs::copy(dir.join(from), &part).and_then(|_| std::fs::rename(&part, dir.join(to))).map_err(|e| format!("{to}: {e}"))?;
     }
     Ok(dir)
+}
+
+/// Downloads one of an agent's files from the asset repo into `dir` (`got_bytes` hears of each piece it reads).
+fn fetch(name: &str, dir: &std::path::Path, file: &str, size: u64, got_bytes: &dyn Fn(u64)) -> Result<(), String> {
+    let ix = index();
+    let url = format!("https://raw.githubusercontent.com/{}/{}/{}{}/{}", ix.repo, ix.branch, ix.folder, name, file.replace(' ', "%20"));
+    let res = http().get(&url).header("User-Agent", "Huss").call().map_err(|e| format!("Could not get {name}'s original model ({e}). Check the internet connection."))?;
+    let mut body = res.into_body().into_reader();
+    let part = dir.join(format!("{file}.part"));
+    let mut out = std::io::BufWriter::new(std::fs::File::create(&part).map_err(|e| e.to_string())?);
+    let mut buf = vec![0u8; 1 << 16];
+    let mut got = 0u64;
+    loop {
+        let n = body.read(&mut buf).map_err(|e| format!("{file}: {e}"))?;
+        if n == 0 {
+            break;
+        }
+        out.write_all(&buf[..n]).map_err(|e| e.to_string())?;
+        got += n as u64;
+        got_bytes(n as u64);
+    }
+    out.flush().map_err(|e| e.to_string())?;
+    drop(out);
+    if got != size {
+        let _ = std::fs::remove_file(&part);
+        return Err(format!("{file} came in cut short. Try again."));
+    }
+    std::fs::rename(&part, dir.join(file)).map_err(|e| e.to_string())
+}
+
+/// One of an agent's files (`file` as the repo names it, matched without case), fetched once if it is not in the
+/// cache yet; None when the repo has no such file or it could not be fetched.
+pub fn ensure_file(name: &str, file: &str) -> Option<PathBuf> {
+    let agent = index().agents.get(name)?;
+    let (f, size) = agent.files.iter().find(|(f, _)| f.eq_ignore_ascii_case(file))?;
+    let dir = cache_dir().join("agents").join(name);
+    let path = dir.join(f);
+    if std::fs::metadata(&path).map(|m| m.len()).ok() == Some(*size) {
+        return Some(path);
+    }
+    if std::env::var_os("HUSS_OFFLINE").is_some() {
+        return None;
+    }
+    std::fs::create_dir_all(&dir).ok()?;
+    fetch(name, &dir, f, *size, &|_| {}).ok()?;
+    Some(path)
 }
 
 /// True when the agent's files are already in the cache.

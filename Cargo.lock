@@ -2137,6 +2137,7 @@ dependencies = [
  "texture2ddecoder",
  "unrar",
  "ureq",
+ "zune-jpeg",
 ]
 
 [[package]]
@@ -6967,12 +6968,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "zune-core"
+version = "0.5.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3514e5fd6f1c692bc739bae3db0800e91556c305919b06c4d757f69be1da4453"
+
+[[package]]
 name = "zune-inflate"
 version = "0.2.55"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "486bacec05a987e052652dcf937e695b83e3920e19c02e01836b2d2dc561eac9"
 dependencies = [
  "simd-adler32",
+]
+
+[[package]]
+name = "zune-jpeg"
+version = "0.5.17"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6eb1cee40a2340f6da285a47e41ff72a40a3a62b23ded56a1612683014489165"
+dependencies = [
+ "zune-core",
 ]
 
 [[package]]
