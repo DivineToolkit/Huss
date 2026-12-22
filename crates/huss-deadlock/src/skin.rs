@@ -172,15 +172,25 @@ pub fn prepare(file: &Path, on_step: &dyn Fn(&str)) -> Result<Prepared, String> 
         }
     }
     // the hero folder is models/heroes, heroes_wip or heroes_staging, and can carry a version after the hero's name
-    // (Vindicta is models/heroes_staging/hornet_v3/hornet.vmdl_c)
+    // (Vindicta is models/heroes_staging/hornet_v3/hornet.vmdl_c), and the file can carry one too (a Rem skin ships
+    // models/heroes_wip/familiar/familiar_wip.vmdl_c)
     let re = Regex::new(r"(?i)^models/heroes(?:_[a-z]+)?/([^/]+)/([^/]+)\.vmdl_c$").unwrap();
     let mut found: Vec<(String, String)> = Vec::new();
     let files = vpk::list(&vpk).map_err(|e| e.to_string())?;
     for p in &files {
         if let Some(m) = re.captures(p) {
             let (d, n) = (m[1].to_lowercase(), m[2].to_lowercase());
-            if (d == n || d.starts_with(&format!("{n}_"))) && !found.iter().any(|(h, _)| *h == n) {
-                found.push((n, p.clone()));
+            let hero = if d == n || d.starts_with(&format!("{n}_")) {
+                Some(n)
+            } else if n.starts_with(&format!("{d}_")) {
+                Some(d)
+            } else {
+                None
+            };
+            if let Some(h) = hero {
+                if !found.iter().any(|(f, _)| *f == h) {
+                    found.push((h, p.clone()));
+                }
             }
         }
     }
@@ -196,6 +206,11 @@ pub fn prepare(file: &Path, on_step: &dyn Fn(&str)) -> Result<Prepared, String> 
     for (hero, vmdl) in &found {
         let out = dir.join(hero);
         let glb = out.join(format!("{hero}.glb"));
+        // a decode from another model file (an older Huss read a skin's own model as a recolour) is redone
+        let source = out.join("source.txt");
+        if glb.exists() && std::fs::read_to_string(&source).map_or(true, |s| s != *vmdl) {
+            let _ = std::fs::remove_dir_all(&out);
+        }
         if !glb.exists() {
             on_step(&format!("Decoding {}", game::hero_name(hero)));
             // the native reader first (HUSS_DEADLOCK_S2V=1 skips it); Source 2 Viewer for anything it can't do
@@ -232,6 +247,7 @@ pub fn prepare(file: &Path, on_step: &dyn Fn(&str)) -> Result<Prepared, String> 
                 let _ = std::fs::rename(out.join(&base), &glb);
             }
         }
+        let _ = std::fs::write(&source, vmdl);
         let mut data: Option<Result<String, String>> = None;
         let mut dump = || -> Result<String, String> {
             data.get_or_insert_with(|| s2v::run(&["-i", &s(&vpk), "-f", vmdl, "-b", "DATA"], Duration::from_secs(120))).clone()
