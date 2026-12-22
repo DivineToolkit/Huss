@@ -1,0 +1,37 @@
+/* Export: the slim bar under the right panel and the Export dialog (ui/app/exporter.js).
+   Same rhythm as everywhere: inset 12, rows 32, 6 between rows, 8 under a heading, 20 between sections, radius 8. */
+
+/* ------------------------------------------------------------ the bar: the action, the settings button, one line */
+#export-bar .btns { gap: var(--row-gap); }
+#export-bar .btns > button.ex-opt { flex: none; width: var(--row); padding: 0; background: var(--bg-2); color: var(--icon); }
+#export-bar .btns > button.ex-opt:hover:not(:disabled) { background: var(--bg-3); color: var(--text); }
+#export-bar .btns > button.ex-opt svg { margin: 0; }
+#export-bar .ex-sum { height: 16px; padding: 0 2px; color: var(--text-3); font-size: 12px; line-height: 16px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; text-align: center; }
+
+/* ------------------------------------------------------------ the dialog: preview left, choices right */
+.vsheet.vexport { width: 780px; max-height: calc(100vh - 32px); }
+.vex-cols { display: grid; grid-template-columns: minmax(0, 1fr) 300px; gap: 20px; align-items: start; }
+.vex-left { position: sticky; top: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; min-height: 300px; padding: 16px; border-radius: var(--r); background: var(--bg-2); }
+.vex-stage { position: relative; max-width: 100%; border-radius: 6px; overflow: hidden; box-shadow: 0 0 0 1px rgb(255 255 255 / .08); background: var(--vex-back, transparent); }
+.vex-stage.see { background: repeating-conic-gradient(#232326 0 25%, #1b1b1e 0 50%) 0 0 / 16px 16px; }
+.vex-stage canvas { display: block; width: 100%; height: 100%; }
+.vex-stage .vturn-state { position: absolute; left: 8px; bottom: 8px; display: flex; align-items: center; gap: 8px; height: 24px; padding: 0 8px; border-radius: 6px; background: rgb(6 6 7 / .72); color: var(--text-2); font-size: 12px; line-height: 16px; }
+.vex-stage .vturn-state .spin { width: 12px; height: 12px; }
+.vex-sum { margin: 0; color: var(--text-3); font-size: 12px; line-height: 16px; font-variant-numeric: tabular-nums; text-align: center; }
+.vex-right { display: flex; flex-direction: column; min-width: 0; }
+.vex-right > .group:first-child { margin-top: 0; }
+.vex-right > .group { margin-top: 20px; }
+.vex-right > .vex-q, .vex-right > .vex-col, .vex-right > .vex-dims { margin-top: var(--row-gap); }
+.vex-right .vex-q .ctl.box, .vex-right .vex-col .ctl.box { margin: 0; }
+.vex-right .vex-q[hidden], .vex-right .vex-col[hidden], .vex-right .vex-dims[hidden], .vex-right .vex-sheet[hidden] { display: none; }
+.vex-dims { display: grid; grid-template-columns: 1fr 1fr; gap: var(--row-gap); }
+.vex-dims .ctl.box { margin: 0; }
+.vex-num { width: 64px; height: 24px; padding: 0 6px; text-align: right; background: transparent; border: 0; color: var(--text); font: inherit; font-variant-numeric: tabular-nums; -moz-appearance: textfield; }
+.vex-num::-webkit-outer-spin-button, .vex-num::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
+.vex-num:focus { outline: 0; }
+.vex-right .vex-more { margin-top: 20px; }
+.vex-right .vex-more .ctl.box:first-child { margin-top: 0; }
+.vex-right .seg.full > button:disabled { opacity: .35; }
+.vexport .vfoot .grow { flex: 1 1 auto; }
+.vexport .vfoot button[data-icon] { padding: 0 12px; }
+@media (max-width: 860px) { .vex-cols { grid-template-columns: 1fr; } .vex-left { position: static; } }

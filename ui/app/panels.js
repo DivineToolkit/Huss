@@ -471,27 +471,19 @@ export function buildPanel() {
   ui.header(L.thumb, 'Layers');
 
   /* ===== Export (under the right panel) ===== */
-  // what the PNG will be (size, quality, trim) as labelled boxes, then the main action, then the other exports
+  // slim: the main action, a button for every option (they open in a dialog with a preview), and what comes out
   const bar = $('export-bar');
-  const quiet = () => { saveSettings(s); pushQuiet(); };
-  // size and quality: one under the other, or side by side when the window is short (picture.css)
-  const pair = ui.el('div', { class: 'ex-pair' });
-  bar.append(pair);
-  ui.select(pair, 'Size', s.export, 'size', [
-    ['1920x1080', '1920 × 1080', 'HD'], ['2560x1440', '2560 × 1440', '2K'], ['3840x2160', '3840 × 2160', '4K'], ['1280x720', '1280 × 720'], '-',
-    ['1080x1080', '1080 × 1080', 'Square'], ['2160x2160', '2160 × 2160', 'Square'], ['1080x1350', '1080 × 1350', '4:5'], ['1080x1920', '1080 × 1920', 'Story'],
-  ], { onChange: () => { ctx.layout(); quiet(); ctx.touchPreviews(); ctx.updateReadout(); }, title: 'Picture size' });
-  ui.select(pair, 'Quality', s.export, 'samples', [[128, 'Draft', 'Fast'], [512, 'High'], [1536, 'Best', 'Slow']], { onChange: quiet, title: 'How clean the light is. Higher takes longer' });
-  ui.toggle(bar, 'Trim empty space', s.export, 'trim', { onChange: quiet, title: 'Crops the PNG tightly around the character' });
-  // the main action alone on its row, the two others share the row under it
-  ui.buttons(bar, [
-    { label: 'Export picture', primary: true, icon: 'image-down', onClick: () => ctx.exportPicture(), ref: (b) => { b.id = 'btn-export'; }, title: 'Renders the picture as a PNG (Ctrl E)' },
+  const sum = ui.el('div', { class: 'ex-sum', id: 'ex-sum' });
+  const row = ui.buttons(bar, [
+    { label: 'Export picture', primary: true, icon: 'image-down', onClick: () => ctx.exportPicture(), ref: (b) => { b.id = 'btn-export'; }, title: 'Saves the picture with the current settings (Ctrl Shift E)' },
+    { label: '', icon: 'sliders', onClick: () => ctx.openExport(), ref: (b) => { b.id = 'btn-export-options'; b.classList.add('ex-opt'); b.setAttribute('aria-label', 'Export settings'); }, title: 'Export settings\nFormat, background, shape, size, contact sheet (Ctrl E)' },
   ]);
-  ui.buttons(bar, [
-    { label: 'All poses…', onClick: () => ctx.exportBatch(), ref: (b) => { b.id = 'btn-batch'; }, title: 'Export all poses\nRenders every pose shown in the list, at its best frame, into a folder you pick' },
-    { label: 'Turntable…', onClick: () => ctx.openTurntable(), ref: (b) => { b.id = 'btn-turntable'; }, title: 'Turntable\nA looping video of the camera going once around the character (MP4, MOV or GIF)' },
-    { label: 'Thumbnail', onClick: () => setMode('thumbnail'), title: 'Make thumbnail\nPut this pose and camera into the thumbnail template' },
-  ]);
+  bar.append(sum);
+  const paintSum = () => { sum.textContent = ctx.exportSummary?.() || ''; };
+  ctx.on('export-options', paintSum);
+  ctx.on('settings', paintSum);
+  ctx.loadExport?.().then(paintSum);
+  paintSum();
   // one export at a time: the buttons wait, the progress is on the picture
   ctx.on('exporting', (on) => { for (const b of bar.querySelectorAll('button, input, select')) b.disabled = on; });
 }
