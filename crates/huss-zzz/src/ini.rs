@@ -278,7 +278,8 @@ impl Ini {
                     if x == 0.0 {
                         reset.insert(n);
                     }
-                } else if x != 0.0 {
+                } else {
+                    // a draw that also puts it back to 0 works it out itself: not a flag that holds
                     let e = set.entry(n).or_default();
                     if !e.contains(&x) {
                         e.push(x);
@@ -287,7 +288,7 @@ impl Ini {
             }
         }
         let start = self.constants();
-        set.into_iter().filter(|(n, v)| v.len() == 1 && reset.contains(n) && start.get(n).is_none_or(|&s| s == 0.0)).map(|(n, v)| (n, v[0])).collect()
+        set.into_iter().filter(|(n, v)| v.len() == 1 && v[0] != 0.0 && reset.contains(n) && start.get(n).is_none_or(|&s| s == 0.0)).map(|(n, v)| (n, v[0])).collect()
     }
 }
 
@@ -682,12 +683,14 @@ mod tests {
 
     #[test]
     fn frame_flags_hold_while_drawn() {
-        let ini = Ini::parse("[Constants]\nglobal $seen = 0\nglobal $stage = 0\nglobal persist $body = 1\nglobal $once = 0\n[Present]\npost $seen = 0\npost $stage = 0\n[KeyBody]\n$body = 0,1\n[TextureOverrideBlend]\nhash = 1\nif DRAW_TYPE == 1 && vs-t0 !== null\n$seen = 1\n$once = 1\nendif\n[CommandListA]\nif ps-t3 == 5\n$stage = 7\nelse\n$stage = 9\nendif\n");
+        let ini = Ini::parse("[Constants]\nglobal $seen = 0\nglobal $stage = 0\nglobal persist $body = 1\nglobal $once = 0\nglobal $skinned = 0\n[Present]\npost $seen = 0\npost $stage = 0\npost $skinned = 0\n[KeyBody]\n$body = 0,1\n[TextureOverrideBlend]\nhash = 1\nif DRAW_TYPE == 1 && vs-t0 !== null\n$seen = 1\n$once = 1\nendif\n[TextureOverrideBody]\nhash = 2\n$skinned = 0\nif $engaged\n$skinned = 1\nendif\n[CommandListA]\nif ps-t3 == 5\n$stage = 7\nelse\n$stage = 9\nendif\n");
         let f = ini.frame_flags();
         // reset every frame and set to one value while drawn
         assert_eq!(f.get("seen"), Some(&1.0));
         // two values: which one holds is the game's to say
         assert_eq!(f.get("stage"), None);
+        // cleared and set again by the draw itself: worked out there, not held
+        assert_eq!(f.get("skinned"), None);
         // never put back: not a per-frame flag
         assert_eq!(f.get("once"), None);
         assert_eq!(f.get("body"), None);

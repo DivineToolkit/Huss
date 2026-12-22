@@ -543,6 +543,9 @@ struct State {
     /// The game's own draw is made again by the mod (`draw = from_caller`, or a `drawindexed` with no index buffer
     /// of the mod's bound: the game's is): its part shows as the game has it, skipped or not.
     native: bool,
+    /// `ib = null`: the game's draw of this range is left with no index buffer, so nothing shows (how a mod takes
+    /// a part off when its own index buffer section draws the game's again).
+    nulled: bool,
     /// What each resource or texture slot assigned so far holds (lower case: `resource\\zzmi\\diffuse`, `ps-t3`,
     /// `resourcex`) -> the resource section it now names (None: null). 3DMigoto resources are global, so this
     /// carries from one group to the next.
@@ -597,6 +600,14 @@ pub(crate) fn resource_ref(v: &str) -> &str {
 
 /// The resource a value names: `ref ResourceX`, `copy ResourceX`, `ResourceX unless_null` or `ResourceX` ->
 /// "resourcex".
+impl State {
+    /// Whether the group leaves the game's own part out: skipped and not drawn again by the mod, or drawn with its
+    /// index buffer taken away (`ib = null`) and nothing of the mod's in its place.
+    fn hides(&self, drew: bool) -> bool {
+        (self.skip && !self.native) || (self.nulled && self.ib.is_none() && !drew)
+    }
+}
+
 fn resource_name(v: &str) -> String {
     let v = v.trim();
     let v = v.strip_prefix("ref ").or_else(|| v.strip_prefix("copy ")).or_else(|| v.strip_prefix("copy_desc ")).unwrap_or(v);
@@ -756,6 +767,7 @@ fn run(ini: &Ini, lines: &[Line], vars: &mut HashMap<String, f64>, st: &mut Stat
                     // (a name that is nowhere, one a texture-only mod kept from the full mod it was cut from, is a
                     // line 3DMigoto leaves out: the game's own index buffer stays)
                     if let Some(r) = resolve(ini, st, v) {
+                        st.nulled = r.is_none();
                         st.ib = r;
                     }
                 } else if key == "draw" && v.trim().eq_ignore_ascii_case("from_caller") {
@@ -1691,7 +1703,7 @@ fn load_text(src: &Source, dir: &str, text: &str, name: &str, hint: &str, step: 
             drew: draws.len() > before,
             // (no first index, no index buffer bound or drawn, and not named as an index buffer's)
             vertex: ini.get(&first.name, "match_first_index").is_none() && draws.len() == before && st.ib.is_none() && !first.name.to_lowercase().ends_with("ib"),
-            skip: st.skip && !st.native,
+            skip: st.hides(draws.len() > before),
             diffuse: st.diffuse.clone(),
             maps: st.maps.clone(),
             vb: st.vb.clone(),
@@ -3013,7 +3025,23 @@ run = CommandListTone\ndrawindexed = 3, 6, 0\n\
             run(&ini, &ini.section(sec).unwrap().lines, &mut HashMap::new(), &mut st, &mut draws, 0);
             assert!(st.skip && st.native, "{sec}");
             assert!(draws.is_empty(), "{sec}");
+            assert!(!st.hides(false), "{sec}");
         }
+    }
+
+    #[test]
+    fn a_part_taken_off_under_the_games_draw_made_again_stays_off() {
+        // the index buffer's section skips the game's draw and makes it again; the part's own section takes its
+        // index buffer away: that part shows nothing, the one given the mod's buffer shows the mod's
+        let ini = Ini::parse("[TextureOverrideHatIB]\nhash = cc000002\nhandling = skip\ndrawindexed = auto\n[TextureOverrideHatA]\nhash = cc000002\nmatch_first_index = 0\nib = null\n[TextureOverrideHatB]\nhash = cc000002\nmatch_first_index = 90\nib = ResourceHatB\n[ResourceHatB]\nformat = DXGI_FORMAT_R32_UINT\nfilename = b.ib\n");
+        let hides = |sec: &str| {
+            let (mut st, mut draws) = (State::default(), Vec::new());
+            run(&ini, &ini.section(sec).unwrap().lines, &mut HashMap::new(), &mut st, &mut draws, 0);
+            st.hides(!draws.is_empty())
+        };
+        assert!(!hides("TextureOverrideHatIB"));
+        assert!(hides("TextureOverrideHatA"));
+        assert!(!hides("TextureOverrideHatB"));
     }
 
     #[test]
