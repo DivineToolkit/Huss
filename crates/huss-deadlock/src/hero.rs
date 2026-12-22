@@ -117,7 +117,8 @@ pub fn natural_cmp(a: &str, b: &str) -> std::cmp::Ordering {
     ta.len().cmp(&tb.len()).then_with(|| a.cmp(b))
 }
 
-/// Reads a hero's PNG next to the .glb: None for missing files and the decoder's 1x1 placeholders.
+/// Reads a hero's PNG next to the .glb: None for missing files and the decoder's placeholders (1x1, clear black).
+/// Any other 1x1 image is kept: skins use them as solid colours.
 fn read_png(dir: &Path, uri: &str, linear: bool) -> Result<Option<Image>, String> {
     let file = dir.join(uri);
     if !file.exists() {
@@ -125,10 +126,10 @@ fn read_png(dir: &Path, uri: &str, linear: bool) -> Result<Option<Image>, String
     }
     let img = image::open(&file).map_err(|e| format!("{uri}: {e}"))?.to_rgba8();
     let (w, h) = img.dimensions();
-    if w <= 1 || h <= 1 {
+    let rgba = img.into_raw();
+    if w == 1 && h == 1 && rgba == [0, 0, 0, 0] {
         return Ok(None);
     }
-    let rgba = img.into_raw();
     // library.js readImage: every 97th pixel, any alpha below 250
     let mut has_alpha = false;
     let mut i = 3;

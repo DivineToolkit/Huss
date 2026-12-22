@@ -793,13 +793,14 @@ impl Scene {
             ],
         });
 
-        // textures: colour as sRGB, normal / ORM maps as data; Deadlock's 1x1 placeholders are left out (app.js)
+        // textures: colour as sRGB, normal / ORM maps as data; Deadlock's placeholders (1x1, clear black) are left out,
+        // other 1x1 images are a skin's solid colours
         let mut views: HashMap<(u32, bool), wgpu::TextureView> = HashMap::new();
         let usable = |t: Option<u32>| {
             t.filter(|&t| {
                 m.images
                     .get(t as usize)
-                    .is_some_and(|i| !(m.lit && i.width <= 1 && i.height <= 1))
+                    .is_some_and(|i| !(m.lit && i.width <= 1 && i.height <= 1 && i.rgba.iter().all(|&v| v == 0)))
             })
         };
         let mut view = |t: u32, srgb: bool| -> wgpu::TextureView {
