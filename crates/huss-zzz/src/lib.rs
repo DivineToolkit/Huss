@@ -275,6 +275,9 @@ pub fn name_hint(path: &str, source: &Source) -> Option<String> {
     name_hint_in(path, source, &inis)
 }
 
+/// Names players give agents that the game's own names do not hold.
+const NICKNAMES: &[(&str, &str)] = &[("zero", "Soldier0"), ("eleven", "Soldier11")];
+
 /// The same over some inis of the mod only (one of a bundle for several characters).
 pub fn name_hint_in(path: &str, source: &Source, inis: &[&String]) -> Option<String> {
     let mut text = path.to_string();
@@ -313,6 +316,14 @@ pub fn name_hint_in(path: &str, source: &Source, inis: &[&String]) -> Option<Str
         let n = count.get(&name.to_lowercase()).copied().unwrap_or(0).max(if code.len() >= 4 { count.get(&code).copied().unwrap_or(0) } else { 0 });
         if n > 0 {
             found.push((n, name));
+        }
+    }
+    // names players use that are not in the game's own: these agents share a base model with another
+    // (Soldier 0 is Anby's), so they count double to win over the plain name next to them ("zero anby")
+    for (word, name) in NICKNAMES {
+        let n = count.get(*word).copied().unwrap_or(0);
+        if n > 0 && extract::entry(name).is_some() {
+            found.push((2 * n, name));
         }
     }
     found.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(b.1)));
@@ -583,6 +594,7 @@ mod tests {
         let src = Source::open(&dir).unwrap();
         assert_eq!(name_hint("dl/Lindverne_Sunbringer__749592.zip", &src).as_deref(), Some("Lindverne"));
         assert_eq!(name_hint("dl/whatever.zip", &Source::open(&scratch("hint2", &[("a.ini", b"[TextureOverrideX]\n")])).unwrap()), None);
+        assert_eq!(name_hint("dl/Character_Skins__526379__zero_anby_with_effects.rar", &Source::open(&scratch("hint3", &[("a.ini", b"[TextureOverrideX]\n")])).unwrap()).as_deref(), Some("Soldier0"));
         std::fs::remove_dir_all(&dir).ok();
     }
 

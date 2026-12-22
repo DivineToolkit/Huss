@@ -65,13 +65,16 @@ pub(crate) struct Builder {
     /// The mod's textures that swap the game's own by hash (`this = ...`): their look and image, to put on the
     /// game's meshes in place of the game texture they resemble.
     pub(crate) swaps: Vec<(Vec<f32>, u32)>,
+    /// A mod that replaces pieces of a character drawn whole from the asset repo's original: its own groups come
+    /// first, this many (gamerig::place_loose stands those off the body beside the character).
+    pub(crate) pieces: Option<u32>,
 }
 
 impl Builder {
     pub(crate) fn new(name: &str) -> Self {
         // cel shaded with outlines, as the game draws its characters
         let model = Model { name: name.to_string(), game: "zzz".into(), lit: false, toon: true, ..Default::default() };
-        Builder { model, blend: Vec::new(), group: Vec::new(), groups: 0, step: None, images: HashMap::new(), warnings: Vec::new(), agent: None, face_tex: None, game_body: None, swaps: Vec::new() }
+        Builder { model, blend: Vec::new(), group: Vec::new(), groups: 0, step: None, images: HashMap::new(), warnings: Vec::new(), agent: None, face_tex: None, game_body: None, swaps: Vec::new(), pieces: None }
     }
 
     pub(crate) fn say(&self, s: &str) {
@@ -1172,6 +1175,7 @@ fn load_text(src: &Source, dir: &str, text: &str, name: &str, step: Option<Box<d
                             })
                         };
                         let maps_of = |stem: &str| key(stem).and_then(|k| mod_maps.get(&k).cloned()).unwrap_or_default();
+                        b.pieces = Some(b.groups);
                         add_dump(&mut b, &base, "", &|stem| key(stem).is_none_or(|k| !replaced.contains(&k)), &|stem| key(stem).and_then(|k| tex.get(&k).cloned()), &maps_of, src);
                     }
                     Err(e) => {

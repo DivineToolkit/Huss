@@ -47,6 +47,18 @@ fn main() {
         for s in &m.skin { if let Some(&(b, _)) = s.first() { *used.entry(b).or_default() += 1; } }
         let names: Vec<String> = used.iter().map(|(b, c)| format!("{}x{c}", r.bones[*b as usize].name)).collect();
         println!("mesh {} lo {lo:?} hi {hi:?} bones {names:?}", m.name);
+        // the mesh in its main bone's space (the bind taken as the rest pose)
+        if let Some((&b, _)) = used.iter().max_by_key(|x| x.1) {
+            let b = b as usize;
+            let inv = [-wr[b][0], -wr[b][1], -wr[b][2], wr[b][3]];
+            let mut lo = [f32::MAX; 3];
+            let mut hi = [f32::MIN; 3];
+            for p in &m.positions {
+                let q = qrot(inv, [p[0] - wp[b][0], p[1] - wp[b][1], p[2] - wp[b][2]]);
+                for k in 0..3 { lo[k] = lo[k].min(q[k]); hi[k] = hi[k].max(q[k]); }
+            }
+            println!("   in bone {} space: lo {lo:?} hi {hi:?}  bone scale {:?}", r.bones[b].name, r.bones[b].s);
+        }
     }
     let (clips, errs) = huss_zzz::gamerig::load_clips(std::path::Path::new(&a[1]), &r);
     let set = huss_zzz::gamerig::main_set(clips.clone());
