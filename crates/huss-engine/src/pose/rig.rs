@@ -206,6 +206,8 @@ pub struct Rig {
     morphs: Vec<huss_core::model::Morph>,
     morph_by_hash: HashMap<u32, usize>,
     morph_w: Vec<f32>,
+    /// Expression overrides from the UI (blend shape index -> weight); they replace what the clip drives.
+    morph_over: BTreeMap<usize, f32>,
     zzz: bool,
     morph_base: (usize, Vec<[f32; 3]>),
 }
@@ -480,6 +482,7 @@ impl Rig {
             scratch: Vec::new(),
             morph_by_hash: model.morphs.iter().enumerate().map(|(i, m)| (m.hash, i)).collect(),
             morph_w: vec![0.0; model.morphs.len()],
+            morph_over: BTreeMap::new(),
             zzz: model.game == "zzz",
             morph_base: {
                 let span = model.morphs.iter().flat_map(|m| m.vertices.iter().copied()).filter(|&v| (v as usize) < nv);
@@ -752,6 +755,26 @@ impl Rig {
         (n > 0).then(|| (lo, &self.mesh.positions[lo..lo + n]))
     }
 
+    /// Names of the model's blend shapes, in index order.
+    pub fn morph_names(&self) -> Vec<&str> {
+        self.morphs.iter().map(|m| m.name.as_str()).collect()
+    }
+
+    /// Replaces the expression overrides: `(name, weight)` pairs; unknown names are skipped. Re-pose afterwards.
+    pub fn set_morph_overrides(&mut self, over: &[(String, f32)]) {
+        self.morph_over.clear();
+        for (n, k) in over {
+            if let Some(i) = self.morphs.iter().position(|m| &m.name == n) {
+                self.morph_over.insert(i, if self.zzz { k.max(0.0) } else { *k });
+            }
+        }
+    }
+
+    /// The expression overrides as `(name, weight)`.
+    pub fn morph_overrides(&self) -> Vec<(&str, f32)> {
+        self.morph_over.iter().map(|(&i, &k)| (self.morphs[i].name.as_str(), k)).collect()
+    }
+
     /// Current weight per blend shape name (for tools and tests).
     pub fn morph_weights(&self) -> impl Iterator<Item = (&str, f32)> {
         self.morphs.iter().zip(&self.morph_w).map(|(m, &w)| (m.name.as_str(), w))
@@ -779,6 +802,11 @@ impl Rig {
                 let k = nx.weight.min(1.0);
                 for (a, b) in w.iter_mut().zip(&w2) {
                     *a += (b - *a) * k;
+                }
+            }
+            for (&i, &k) in &self.morph_over {
+                if let Some(a) = w.get_mut(i) {
+                    *a = k;
                 }
             }
             if self.zzz {

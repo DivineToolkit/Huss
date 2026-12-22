@@ -238,6 +238,9 @@ fn fs(i: FsOut) -> @location(0) vec4<f32> {
     }
     // preview over the backdrop (WebGL counted gl_FragCoord from the bottom; the checker is the same either way)
     let ch = (floor(frag.x / 14.0) + floor(frag.y / 14.0)) % 2.0;
-    let bd = mix(u.backdrop.rgb, mix(vec3(0.14), vec3(0.2), ch), u.backdrop.w);
+    // w: 0 flat colour, 1 checker, 2 grey gradient (light top, dark bottom)
+    let grad = mix(u.backdrop.rgb * 1.0, u.backdrop.rgb * 0.18, smoothstep(0.0, 1.0, uv.y));
+    let flat = select(u.backdrop.rgb, grad, u.backdrop.w > 1.5);
+    let bd = mix(flat, mix(vec3(0.14), vec3(0.2), ch), select(0.0, 1.0, abs(u.backdrop.w - 1.0) < 0.5));
     return vec4(bd * (1.0 - alpha) + pm + (hash12(frag * 1.37 + 5.3) - 0.5) / 255.0, 1.0);
 }
