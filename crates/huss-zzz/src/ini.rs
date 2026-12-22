@@ -174,6 +174,9 @@ impl Ini {
             }
         }
         out.retain(|t| t.values.len() > 1);
+        for t in &mut out {
+            tidy(t);
+        }
         out
     }
 
@@ -477,6 +480,52 @@ fn var_note(c: &str) -> (Option<String>, Vec<(f64, String)>) {
     (label, names)
 }
 
+/// Makes a toggle readable: the label without key words, `$`, pack tags or hashes ("Swapswapvar Top" -> "Top",
+/// "$Socks" -> "Socks", "0 short" -> "Short"), and value names that are not tool markers, each name once.
+fn tidy(t: &mut Toggle) {
+    let junk = |l: &str| {
+        let low = l.to_lowercase();
+        low.starts_with("mark:") || low.starts_with("umc") || low.contains("presence_begin") || l.split(|c: char| !c.is_ascii_hexdigit()).any(|w| w.len() >= 8 && w.chars().any(|c| c.is_ascii_digit()))
+    };
+    let clean = |l: &str| -> String {
+        let mut l = l.trim().trim_start_matches('$').trim().to_string();
+        // a pack's tag: "__0_short" / "0 short"
+        if let Some(r) = l.strip_prefix("__") {
+            l = r.trim_start_matches(|c: char| c.is_ascii_digit()).trim_start_matches('_').to_string();
+        } else if let Some((n, r)) = l.split_once(' ')
+            && n.chars().all(|c| c.is_ascii_digit())
+            && !r.is_empty()
+        {
+            l = r.to_string();
+        }
+        loop {
+            let low = l.to_lowercase();
+            let Some(w) = ["swapvar", "swapkey", "swap", "toggle", "cycle", "key", "$"].iter().find(|w| low.starts_with(**w) && l.len() > w.len()) else { break };
+            l = l[w.len()..].trim_start_matches([' ', '_', '-', '.', ':']).to_string();
+        }
+        let l = pretty(&l);
+        let mut c = l.chars();
+        match c.next() {
+            Some(f) => f.to_uppercase().collect::<String>() + c.as_str(),
+            None => String::new(),
+        }
+    };
+    let mut label = if junk(&t.label) { String::new() } else { clean(&t.label) };
+    if label.is_empty() || label == "Look" || label.chars().all(|c| c.is_ascii_digit() || c == ' ') {
+        label = clean(&t.var);
+    }
+    if label.is_empty() || label.chars().all(|c| c.is_ascii_digit() || c == ' ') {
+        label = "Look".into();
+    }
+    t.label = label;
+    let named: Vec<String> = t.names.clone();
+    for (i, n) in t.names.iter_mut().enumerate() {
+        if junk(n) || named.iter().filter(|m| *m == n).count() > 1 {
+            *n = format!("Option {}", i + 1);
+        }
+    }
+}
+
 /// A key section named only by its key: "Swap1", "Swap UP", "Swap=", "Toggle 3".
 fn generic_key(label: &str) -> bool {
     let rest: String = label
@@ -536,6 +585,23 @@ mod tests {
     }
 
     #[test]
+    fn toggle_labels_are_tidied() {
+        let mut t = Toggle { var: "__0_swapvartop".into(), label: "Swapswapvar Top".into(), start: 0.0, values: vec![0.0, 1.0, 2.0], names: vec!["UMC_PRESENCE_BEGIN".into(), "a".into(), "a".into()] };
+        tidy(&mut t);
+        assert_eq!(t.label, "Top");
+        assert_eq!(t.names, ["Option 1", "Option 2", "Option 3"]);
+        let mut t = Toggle { var: "__0_short".into(), label: "0 short".into(), start: 0.0, values: vec![], names: vec![] };
+        tidy(&mut t);
+        assert_eq!(t.label, "Short");
+        let mut t = Toggle { var: "socks".into(), label: "$Socks".into(), start: 0.0, values: vec![], names: vec![] };
+        tidy(&mut t);
+        assert_eq!(t.label, "Socks");
+        let mut t = Toggle { var: "tattoo".into(), label: "MARK:Constants".into(), start: 0.0, values: vec![], names: vec![] };
+        tidy(&mut t);
+        assert_eq!(t.label, "Tattoo");
+    }
+
+    #[test]
     fn parses_sections_and_conditions() {
         let ini = Ini::parse("\u{feff}; head\n[Constants]\nglobal persist $swap = 1\n[TextureOverrideA]\nhash = abc\n; Jacket (10)\nif $swap == 1\ndrawindexed = 3, 0, 0\nelse if $swap == 0\nelse\nendif\n");
         assert_eq!(ini.sections.len(), 2);
@@ -554,7 +620,7 @@ mod tests {
         let t = ini.toggles();
         assert_eq!(t.len(), 1);
         assert_eq!(t[0].var, "jacket");
-        assert_eq!(t[0].label, "Swap Jacket");
+        assert_eq!(t[0].label, "Jacket");
         assert_eq!(t[0].start, 1.0);
         assert_eq!(t[0].values, vec![0.0, 1.0, 2.0]);
         assert_eq!(t[0].names, vec!["Coat", "Jacket", "Option 3"]);
@@ -577,7 +643,7 @@ mod tests {
     fn key_comment_names_a_toggle() {
         let ini = Ini::parse("[Constants]\nglobal persist $swapkey0 = 1\n[KeySwap0]\nkey = 1\n$swapkey0 = 1,0\n;sleeves\n[CommandListA]\nif $swapkey0 == 1\n; [sleeves] [53d3f4e5-1.004]  (28450)\ndrawindexed = 3,0,0\nendif\n");
         let t = ini.toggles();
-        assert_eq!(t[0].label, "sleeves");
+        assert_eq!(t[0].label, "Sleeves");
         assert_eq!(t[0].names, vec!["Off", "sleeves"]);
     }
 
