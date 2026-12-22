@@ -69,10 +69,13 @@ function skinPart(s) {
   // while a model loads there is no pose to save: what the skin had stays
   const pose = poseHook.save?.() || poseHook.keep;
   if (pose) part.pose = poseHook.keep = pose;
+  if (viewsHook.list.length) part.views = viewsHook.list;
   for (const g of SKIN_GROUPS) part[g] = s[g];
   part.video = Object.fromEntries(Object.entries(s.video).filter(([k]) => !SHARED_VIDEO.includes(k)));
   return part;
 }
+/** Saved camera views of the open skin (app/view.js): kept in the skin's own store as `views`. */
+export const viewsHook = { list: [] };
 let skinKey = '', saveTimer = 0, pending = null;
 function writeNow() {
   clearTimeout(saveTimer);
@@ -95,11 +98,13 @@ export function flushSettings() { writeNow(); return invoke?.('settings_flush').
 export async function useSkinSettings(s, root) {
   writeNow();
   poseHook.saved = poseHook.keep = null;
+  viewsHook.list = [];
   skinKey = root ? await invoke('settings_skin_key', { root }).catch(() => '') : '';
   if (!skinKey) return false;
   const saved = await getKey(skinKey);
   poseHook.saved = poseHook.keep = saved?.pose || null; // old saves have none: the skin opens on its usual first pose
   if (!saved) return false;
+  if (Array.isArray(saved.views)) viewsHook.list = saved.views;
   for (const g of SKIN_GROUPS) if (saved[g]) merge(s[g], saved[g]);
   undoOldSceneGrade(s.grade);
   // a scene's colour is up: this skin's own colour waits behind it

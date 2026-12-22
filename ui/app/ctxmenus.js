@@ -2,6 +2,7 @@
 import { ctx, $, prettyName } from './core.js';
 import { openMenu } from './menu.js';
 import { CAMERA_KEYS } from './keys.js';
+import { showPart, isolate, showAll } from './layers.js';
 
 const S = ctx.state;
 const at = (e) => ({ x: e.clientX, y: e.clientY });
@@ -31,21 +32,20 @@ document.addEventListener('contextmenu', (e) => {
 /* ------------------------------------------------------------ parts */
 
 document.addEventListener('contextmenu', (e) => {
-  const row = e.target.closest?.('#parts-list .part');
+  const row = e.target.closest?.('#parts-list [data-part]');
   if (!row) return;
-  const rows = [...document.querySelectorAll('#parts-list .part')];
-  const i = rows.indexOf(row), p = S.parts[i];
+  const i = Number(row.dataset.part), p = S.parts[i];
   if (!p) return;
   e.preventDefault();
-  const show = (r, on) => { const cb = r.querySelector('input.switch'); if (cb && cb.checked !== on) { cb.checked = on; cb.dispatchEvent(new Event('change')); } };
   const allShown = S.parts.every((x) => x.visible);
+  const onlyThis = p.visible && S.parts.every((x, j) => j === i || !x.visible);
   openMenu({
     ...at(e),
     items: [
-      { label: p.visible ? 'Hide this part' : 'Show this part', icon: p.visible ? 'eye-off' : 'eye', onSelect: () => show(row, !p.visible) },
-      { label: 'Show only this part', icon: 'eye', disabled: S.parts.length < 2 || (p.visible && S.parts.every((x, j) => j === i || !x.visible)), onSelect: () => rows.forEach((r, j) => show(r, j === i)) },
+      { label: p.visible ? 'Hide this part' : 'Show this part', icon: p.visible ? 'eye-off' : 'eye', onSelect: () => showPart(i, !p.visible) },
+      { label: 'Show only this part', icon: 'eye', disabled: S.parts.length < 2 || onlyThis, onSelect: () => isolate(i) },
       { separator: true },
-      { label: 'Show all parts', icon: 'eye', disabled: allShown, onSelect: () => rows.forEach((r) => show(r, true)) },
+      { label: 'Show all parts', icon: 'eye', disabled: allShown, onSelect: showAll },
     ],
   });
 });
