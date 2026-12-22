@@ -117,7 +117,14 @@ pub fn match_agent(hashes: &[String]) -> Option<(&'static str, &'static Agent)> 
         // ties: fewer hashes in all (the base agent over a bigger outfit), then the name, so it is stable
         // one vertex buffer hash alone is not enough: another character's mod can share one by chance (an NPC mod
         // naming one of Aria's), where an index buffer, or two hashes, say it is this character's
-        if score >= 2 && best.is_none_or(|(s, n, b)| score > s || (score == s && (a.hashes().count(), name.as_str()) < (b.hashes().count(), n))) {
+        // (an outfit is named after its agent, "YixuanTrailsOfInk": on a tie the agent wins even when the outfit has
+        // fewer hashes)
+        let wins_tie = |n: &str, b: &Agent| match (n.starts_with(name.as_str()), name.starts_with(n)) {
+            (true, false) => true,
+            (false, true) => false,
+            _ => (a.hashes().count(), name.as_str()) < (b.hashes().count(), n),
+        };
+        if score >= 2 && best.is_none_or(|(s, n, b)| score > s || (score == s && wins_tie(n, b))) {
             best = Some((score, name.as_str(), a));
         }
     }
@@ -351,6 +358,16 @@ mod tests {
         assert_eq!(a.part_of("C2B4CE3A", None), Some(PartKey { component: "Body".into(), letter: "A".into() }));
         assert_eq!(a.part_of("c2b4ce3a", Some(7)), None);
         assert!(match_agent(&["deadbeef".into()]).is_none());
+    }
+
+    #[test]
+    fn a_tie_goes_to_the_agent_over_its_outfit() {
+        // Yixuan's hair and face index buffers, which her Trails of Ink outfit shares (and has fewer hashes in all)
+        let (name, _) = match_agent(&["ac8e9ee3".into(), "8b067f99".into()]).unwrap();
+        assert_eq!(name, "Yixuan");
+        // the outfit's own body still says the outfit
+        let (name, _) = match_agent(&["ac8e9ee3".into(), "8b067f99".into(), "95de0d39".into()]).unwrap();
+        assert_eq!(name, "YixuanTrailsOfInk");
     }
 
     #[test]
