@@ -306,6 +306,10 @@ fn fs_scene(i: VOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f3
     // Blend DstColor OneMinusSrcAlpha = under * (colour + 1 - alpha), here as colour + 1 - alpha times under.
     // Highlights: Blend One DstColor = colour + under * under.
     let role = part.extra.w;
+    if (role > 4.5 && role < 5.5 && f.game.z > 0.5) {
+        // skowt.cc draws the brows depth-tested with the face, so the fringe hides them (no brows through the hair)
+        discard;
+    }
     if (role > 2.5 && role < 3.5) {
         return vec4(diffuse.rgb + 1.0 - diffuse.a, 1.0);
     }
