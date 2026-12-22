@@ -39,7 +39,9 @@ const PRESET = {
 export function zzzPreset(name = 'grey', words) {
   const c = { ...BASE, words: [...BASE.words], small: [...BASE.small], ...PRESET[name] };
   if (name === 'red') c.words = [words?.at(-1) || 'BANGBOO'];
-  else if (words?.length) c.words = [...words];
+  else if (words?.length >= 3) c.words = [...words];
+  // coming from the one-word red look: keep that word (the name) as line 3, the other lines go back to their defaults
+  else if (words?.length) c.words = [BASE.words[0], BASE.words[1], words.at(-1) || BASE.words[2]];
   c.preset = name;
   return c;
 }
