@@ -165,8 +165,10 @@ impl Builder {
         self.pre.extend(got);
     }
 
-    /// The same pixels twice (Belle's hair, legs and jacket share one sheet) are kept once.
+    /// The same pixels twice (Belle's hair, legs and jacket share one sheet) are kept once. A texture over 4096
+    /// pixels a side is halved until it fits (see `fit_texture`).
     pub(crate) fn push_image(&mut self, img: Image) -> u32 {
+        let img = fit_texture(img, MAX_TEXTURE);
         if let Some(i) = self.model.images.iter().position(|o| o.width == img.width && o.height == img.height && o.linear == img.linear && o.rgba == img.rgba) {
             return i as u32;
         }
@@ -1416,6 +1418,32 @@ fn load_text(src: &Source, dir: &str, text: &str, name: &str, step: Option<Box<d
     b.finish()
 }
 
+/// The largest texture side kept. Mods ship 8192-pixel sheets (ten of them are 3 GB as RGBA, more than a GPU holds
+/// with everything else); 4096 is still finer than a full-body shot in a 4K still can show.
+const MAX_TEXTURE: u32 = 4096;
+
+/// `img` halved (each pixel the mean of four) until neither side is over `max`.
+fn fit_texture(mut img: Image, max: u32) -> Image {
+    while img.width.max(img.height) > max && img.width >= 2 && img.height >= 2 {
+        let (w, h) = (img.width as usize / 2, img.height as usize / 2);
+        let sw = img.width as usize;
+        let mut out = vec![0u8; w * h * 4];
+        for y in 0..h {
+            for x in 0..w {
+                for c in 0..4 {
+                    let at = |xx: usize, yy: usize| img.rgba[(yy * sw + xx) * 4 + c] as u32;
+                    let v = at(2 * x, 2 * y) + at(2 * x + 1, 2 * y) + at(2 * x, 2 * y + 1) + at(2 * x + 1, 2 * y + 1);
+                    out[(y * w + x) * 4 + c] = ((v + 2) / 4) as u8;
+                }
+            }
+        }
+        img.rgba = out;
+        img.width = w as u32;
+        img.height = h as u32;
+    }
+    img
+}
+
 /* ------------------------------------------------------------------ frame dumps */
 
 /// One `<Name>-vb0=<hash>.txt` dump's vertices (and skinning, when the dump has it).
@@ -1636,6 +1664,14 @@ pub fn load_dump(src: &Source, dir: &str, name: &str) -> Result<Loaded, String> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn big_textures_are_halved() {
+        let img = Image { width: 8, height: 4, has_alpha: false, linear: false, rgba: (0..8 * 4).flat_map(|i| [if i % 2 == 0 { 0 } else { 200 }, 10, 20, 255]).collect() };
+        let f = fit_texture(img, 4);
+        assert_eq!((f.width, f.height), (4, 2));
+        assert_eq!(&f.rgba[..4], &[100, 10, 20, 255]);
+    }
 
     fn words(w: &[u32]) -> Vec<u8> {
         w.iter().flat_map(|x| x.to_le_bytes()).collect()
