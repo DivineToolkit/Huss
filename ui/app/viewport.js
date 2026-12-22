@@ -118,7 +118,7 @@ const endDrag = () => {
   ctx.engine?.invalidate();
   ctx.touchPreviews?.();
   ctx.generateStripSoon?.();
-  if (was.joint != null) ctx.recordHistory?.();
+  ctx.recordHistory?.(); // one undo step per gesture: a joint turn, an orbit or a pan
   ui.refreshAll();
 };
 overlay.addEventListener('pointerup', endDrag);
@@ -129,6 +129,7 @@ overlay.addEventListener('wheel', (e) => {
   ctx.engine.zoom(Math.exp(e.deltaY * 0.0012));
   ctx.overlayDirty = true;
   ctx.touchPreviews?.();
+  ctx.recordHistory?.(); // the wheel's steps join into one (350 ms)
 }, { passive: false });
 overlay.addEventListener('dblclick', (e) => { if (S.mode === 'picture' && S.loaded) focusAt(pos(e)); });
 
@@ -260,6 +261,7 @@ export function frameShot(kind, resetAngle = false) {
   if (!S.loaded) return;
   S.framing = kind;
   ctx.engine.frameOnPose(kind, resetAngle);
+  ctx.recordHistory?.();
   ctx.overlayDirty = true;
   ctx.touchPreviews?.();
   ctx.generateStripSoon?.();
@@ -269,6 +271,7 @@ ctx.frameShot = frameShot;
 export function setAngle(name) {
   S.angle = name;
   ctx.engine.setAngle(name);
+  ctx.recordHistory?.();
   ctx.overlayDirty = true;
   ctx.touchPreviews?.();
   ctx.generateStripSoon?.();
@@ -277,8 +280,7 @@ export function setAngle(name) {
 ctx.setAngle = setAngle;
 
 ui.seg($('frame-seg'), FRAMINGS.map(([value, label]) => ({ value, label })), { get: () => S.framing, set: (v) => frameShot(v) });
-// the preview background is always dark (its picker is gone); thirds stay on the G key
-ui.onRefresh(() => { if (settings.view && settings.view.backdrop !== 'dark') settings.view.backdrop = 'dark'; });
+// the preview background comes from ctx.backdrop (app/backdrop.js); thirds stay on the G key
 
 ctx.updateReadout = () => {
   const [w, h] = ctx.exportSize();

@@ -14,11 +14,12 @@ pub const TONES: [(&str, u32); 5] = [
     ("none", 3),
     ("deadlock", 4),
 ];
-pub const BACKDROPS: [(&str, &str); 4] = [
+pub const BACKDROPS: [(&str, &str); 5] = [
     ("dark", "#0c0c10"),
     ("grey", "#3b3b42"),
     ("light", "#e8e8ee"),
     ("checker", "#000000"),
+    ("gradient", "#5a5a63"),
 ];
 
 /// The character's size, from the pose (app.js updateSubject -> cine.setSubject).
@@ -232,10 +233,10 @@ impl Look {
             glow_gamma: 2.4 - 2.0 * x.glow_size,
             soft: x.glow > 0.001 || x.detail > 0.001,
             backdrop: v3(hex_display(backdrop)),
-            checker: if s.view.backdrop == "checker" {
-                1.0
-            } else {
-                0.0
+            checker: match s.view.backdrop.as_str() {
+                "checker" => 1.0,
+                "gradient" => 2.0,
+                _ => 0.0,
             },
             target_samples: (if float_ok { 4096 } else { 256 })
                 .min((s.quality.samples as i64).max(1) as u32),

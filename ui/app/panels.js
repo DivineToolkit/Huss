@@ -218,6 +218,13 @@ export async function setMode(mode) {
   ui.refreshAll();
 }
 ctx.setMode = setMode;
+/** The map picker's code, mounted off screen if no mode has done it yet (Picture backdrops use it: app/backdrop.js). */
+ctx.ensureScene = async () => {
+  if (ctx.scene) return ctx.scene;
+  const sc = await addon('./scene.js');
+  if (sc?.mountScenePanel && !L.scene.dataset.mounted) { L.scene.dataset.mounted = '1'; sc.mountScenePanel(L.scene, R.scene, ctx); }
+  return ctx.scene || null;
+};
 
 /** Without W2's studio: the two buttons still call its exported functions if they exist. */
 function fallbackVideoBar(m) {

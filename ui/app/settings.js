@@ -62,8 +62,13 @@ export function setKey(key, value) { return invoke('settings_set', { key, value 
 /* per skin (settings.js useSkinSettings / skinPart) */
 const SKIN_GROUPS = ['light', 'highlights', 'grade', 'fx', 'camera', 'dof', 'model'];
 const SHARED_VIDEO = ['size', 'fps', 'quality', 'format', 'mapDetail', 'gameDir'];
+/** app/persist.js plugs in here: save() gives the pose block stored with the skin, `saved` is what the last opened skin had. */
+export const poseHook = { save: null, saved: null, keep: null, hold: false };
 function skinPart(s) {
   const part = { saved: Date.now() };
+  // while a model loads there is no pose to save: what the skin had stays
+  const pose = poseHook.save?.() || poseHook.keep;
+  if (pose) part.pose = poseHook.keep = pose;
   for (const g of SKIN_GROUPS) part[g] = s[g];
   part.video = Object.fromEntries(Object.entries(s.video).filter(([k]) => !SHARED_VIDEO.includes(k)));
   return part;
@@ -89,9 +94,11 @@ export function flushSettings() { writeNow(); return invoke?.('settings_flush').
 /** A skin was opened: the pending save goes to the last one, then this one's settings come back (true when it had any). */
 export async function useSkinSettings(s, root) {
   writeNow();
+  poseHook.saved = poseHook.keep = null;
   skinKey = root ? await invoke('settings_skin_key', { root }).catch(() => '') : '';
   if (!skinKey) return false;
   const saved = await getKey(skinKey);
+  poseHook.saved = poseHook.keep = saved?.pose || null; // old saves have none: the skin opens on its usual first pose
   if (!saved) return false;
   for (const g of SKIN_GROUPS) if (saved[g]) merge(s[g], saved[g]);
   undoOldSceneGrade(s.grade);

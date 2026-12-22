@@ -28,6 +28,8 @@ export const ctx = {
     adjust: { headTurn: 0, headUp: 0, headTilt: 0, bodyTwist: 0, bodyLean: 0, bodySide: 0, lArmRaise: 0, lArmFwd: 0, lElbow: 0, rArmRaise: 0, rArmFwd: 0, rElbow: 0 },
     poseMode: false, selectedBone: -1, hoverBone: -1, pickFocus: false,
     framing: 'Thumbnail', angle: null, tool: 'pose', mode: 'picture',
+    // the face and hand presets in force (the weights and joint turns themselves live in the engine)
+    look: { expression: null, hands: { left: null, right: null } },
     poseFilter: 'all', poseFilterTouched: false, posesRanked: false,
     autoEV: 0, orbiting: false, exporting: false, access: { video: true },
   },
@@ -65,7 +67,18 @@ export function pushSettings() {
 
 /* ------------------------------------------------------------ undo / redo (100 steps, 350 ms) */
 const history = { list: [], index: -1, timer: 0, restoring: false };
-const snapshot = () => JSON.stringify({ s: settings, a: ctx.state.adjust });
+/** Everything an undo step brings back: settings, sliders, joint turns, expression, hand presets and the camera. */
+const snapshot = () => {
+  const e = ctx.engine, S = ctx.state;
+  return JSON.stringify({
+    s: settings, a: S.adjust,
+    t: e && S.loaded ? e.tweaks() : '{}',
+    m: e && S.loaded ? e.morphs() : '{}',
+    l: S.look,
+    c: e && S.loaded ? e.camera() : null,
+    f: S.framing, g: S.angle,
+  });
+};
 ctx.recordHistory = () => {
   if (history.restoring) return;
   clearTimeout(history.timer);
@@ -79,16 +92,46 @@ ctx.recordHistory = () => {
     syncUndo();
   }, 350);
 };
-ctx.restoreHistory = (dir) => {
+/** A new skin or model is up: its first state is the start of the undo list. */
+ctx.resetHistory = () => {
   clearTimeout(history.timer);
+  history.list = []; history.index = -1;
+  history.list.push(snapshot()); history.index = 0;
+  syncUndo();
+};
+ctx.restoreHistory = (dir) => {
+  // a change still waiting for its 350 ms is a step of its own: take it now so undo does not skip it
+  if (history.timer) {
+    clearTimeout(history.timer); history.timer = 0;
+    const now = snapshot();
+    if (history.list[history.index] !== now) {
+      history.list.splice(history.index + 1);
+      history.list.push(now);
+      history.index = history.list.length - 1;
+    }
+  }
   const i = history.index + dir;
   if (i < 0 || i >= history.list.length) return;
   history.index = i;
   history.restoring = true;
-  const snap = JSON.parse(history.list[i]);
+  const snap = JSON.parse(history.list[i]), e = ctx.engine, S = ctx.state;
   merge(settings, snap.s);
-  Object.assign(ctx.state.adjust, snap.a);
-  ctx.pushAdjust?.();
+  Object.assign(S.adjust, snap.a);
+  if (e && S.loaded) {
+    if (snap.t != null) e.setTweaks(snap.t);
+    if (snap.m != null) e.setMorphs(snap.m);
+    e.setAdjust(S.adjust);
+    const c = snap.c;
+    if (c) e.setCamera(c.eye[0], c.eye[1], c.eye[2], c.target[0], c.target[1], c.target[2]);
+    if (snap.f) S.framing = snap.f;
+    S.angle = snap.g ?? null;
+    if (snap.l) S.look = JSON.parse(JSON.stringify(snap.l));
+    e.invalidate();
+    ctx.emit('pose');
+    ctx.overlayDirty = true;
+    ctx.generateStripSoon?.();
+    ctx.touchPreviews?.();
+  }
   ctx.changed();
   ctx.layout?.();
   history.restoring = false;
