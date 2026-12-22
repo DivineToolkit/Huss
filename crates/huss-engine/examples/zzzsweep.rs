@@ -3,6 +3,7 @@
 //!
 //! cargo run -p huss-engine --example zzzsweep --release -- <out dir> <mod (zip, rar, 7z or folder)>...
 //! HUSS_ZZZ_DIAG is set by it: the ZZZ loader then prints each part's fit (HUSSDIAG lines), collected per model.
+//! SWEEP_LOW=1: also lists the posed parts that reach well under the floor (HUSSLOW lines; they skew the framing).
 
 use huss_core::settings::{self, Settings};
 use huss_engine::cine::{Cine, encode_png};
@@ -96,6 +97,17 @@ fn main() {
                 let best = huss_engine::pose::best_time(&mut rig, &clip, true);
                 rig.pose_from(Some(&clip), best.time, None);
                 posed = clip.name.clone();
+            }
+            // what of the posed model lies well under the floor (it skews the framing), by part
+            if std::env::var("SWEEP_LOW").is_ok() {
+                for p in model.parts.iter().filter(|p| p.visible) {
+                    let s = p.start_index as usize;
+                    let idx = &model.indices[s.min(model.indices.len())..(s + p.index_count as usize).min(model.indices.len())];
+                    let low = idx.iter().filter(|&&i| rig.skinned_position(i as usize).y < -40.0).count();
+                    if low > 0 {
+                        eprintln!("HUSSLOW {} {low}/{}", p.name, idx.len());
+                    }
+                }
             }
             {
                 let mut c = cine.borrow_mut();

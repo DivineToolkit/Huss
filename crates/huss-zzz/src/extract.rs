@@ -265,6 +265,11 @@ pub fn extract(agent: &str, step: &dyn Fn(&str)) -> Result<PathBuf, String> {
     let _ = std::fs::remove_dir_all(&part);
     std::fs::create_dir_all(part.join("meshes")).map_err(|e| format!("{}: {e}", part.display()))?;
     std::fs::create_dir_all(part.join("anims")).map_err(|e| format!("{}: {e}", part.display()))?;
+    // the materials (step 4) need nothing from the steps before: read side by side with them
+    let materials = {
+        let (agent, part) = (agent.to_string(), part.clone());
+        std::thread::spawn(move || extract_materials(&agent, &part, &|_: &str| {}))
+    };
     // only the clips the pose list shows (all of them for an agent that has none of those)
     let full_name = |n: &String| match n.strip_prefix('^') {
         Some(b) => format!("{}_{b}", base_avatar(e)),
@@ -274,7 +279,8 @@ pub fn extract(agent: &str, step: &dyn Fn(&str)) -> Result<PathBuf, String> {
     if files.is_empty() {
         files = e.clips.iter().map(|(f, names)| (f, names.iter().map(full_name).collect())).collect();
     }
-    files.sort();
+    // the files with the most clips first (they take the longest): the four readers finish closer together
+    files.sort_by(|a, b| b.1.len().cmp(&a.1.len()).then(a.0.cmp(b.0)));
     let total = 3;
     let say = |done: usize, what: &str| step(&format!("Reading {agent} from the game (once) · {}% · {what}", done * 100 / total));
 
@@ -343,8 +349,11 @@ pub fn extract(agent: &str, step: &dyn Fn(&str)) -> Result<PathBuf, String> {
     let bad = std::sync::atomic::AtomicUsize::new(0);
     let failed: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
     let next = std::sync::atomic::AtomicUsize::new(0);
+    let workers = 4;
+    let (finished, running) = (std::sync::atomic::AtomicUsize::new(0), std::sync::atomic::AtomicUsize::new(workers));
     std::thread::scope(|s| {
-        for w in 0..4 {
+        for w in 0..workers {
+            let (finished, running) = (&finished, &running);
             let (files, bad, failed, next, rig_now, exe, blocks, work, part) = (&files, &bad, &failed, &next, &rig_now, &exe, &blocks, &work, &part);
             s.spawn(move || {
                 let (inp, out) = (work.join(format!("clips{w}")).join("in"), work.join(format!("clips{w}")).join("out"));
@@ -359,6 +368,7 @@ pub fn extract(agent: &str, step: &dyn Fn(&str)) -> Result<PathBuf, String> {
                         failed.lock().unwrap().get_or_insert(err);
                         break;
                     }
+                    finished.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                     for a in files_with(&out, "anim") {
                         match gamerig::compact(&a, rig_now) {
                             Ok(_) => {
@@ -374,7 +384,18 @@ pub fn extract(agent: &str, step: &dyn Fn(&str)) -> Result<PathBuf, String> {
                         let _ = std::fs::remove_file(&a);
                     }
                 }
+                running.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
             });
+        }
+        // how many of the clip files are read, from this thread (`step` stays here)
+        let mut shown = usize::MAX;
+        while running.load(std::sync::atomic::Ordering::SeqCst) > 0 {
+            let f = finished.load(std::sync::atomic::Ordering::SeqCst);
+            if f != shown {
+                step(&format!("Reading {agent} from the game (once) · {}% · animations {f}/{}", (2 * files.len() + f) * 100 / (3 * files.len().max(1)), files.len()));
+                shown = f;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
         }
     });
     if let Some(err) = failed.into_inner().unwrap() {
@@ -384,7 +405,8 @@ pub fn extract(agent: &str, step: &dyn Fn(&str)) -> Result<PathBuf, String> {
     let _ = std::fs::remove_dir_all(&work);
     // 4. the materials: the game's own shading colours and values for each part
     say(total, "materials");
-    if let Err(err) = extract_materials(agent, &part, step) {
+    step(&format!("Reading {agent}'s materials from the game (once)"));
+    if let Err(err) = materials.join().unwrap_or_else(|_| Err("reading the materials stopped".into())) {
         let _ = std::fs::write(part.join("materials-error.txt"), err);
     }
     if bad > 0 {
