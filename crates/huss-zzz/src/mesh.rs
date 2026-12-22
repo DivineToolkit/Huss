@@ -510,6 +510,8 @@ struct State {
     guess: bool,
     ib: Option<String>,
     diffuse: Option<String>,
+    /// The numbered slot `diffuse` came by (`ps-t3 = ResourceBodyDiffuse`), if it did.
+    diffuse_slot: Option<u32>,
     maps: [Option<String>; 3],
     label: Option<String>,
     /// `handling = skip` ran: the game's own draw of this hash is left out.
@@ -701,7 +703,11 @@ fn run(ini: &Ini, lines: &[Line], vars: &mut HashMap<String, f64>, st: &mut Stat
                 if key == "handling" && v.trim().eq_ignore_ascii_case("skip") {
                     st.skip = true;
                 } else if key == "ib" {
-                    st.ib = (!v.eq_ignore_ascii_case("null")).then(|| resource_name(v));
+                    // (a name that is nowhere, one a texture-only mod kept from the full mod it was cut from, is a
+                    // line 3DMigoto leaves out: the game's own index buffer stays)
+                    if let Some(r) = resolve(ini, st, v) {
+                        st.ib = r;
+                    }
                 } else if key == "drawindexed" {
                     if let Some(ib) = &st.ib {
                         let nums: Vec<i64> = v.split(',').filter_map(|n| n.trim().parse().ok()).collect();
@@ -755,7 +761,16 @@ fn run(ini: &Ini, lines: &[Line], vars: &mut HashMap<String, f64>, st: &mut Stat
                         st.cs_in.push(n.clone());
                     }
                     match slot_kind(&key, &v.to_lowercase()) {
-                        Some(0) => st.diffuse = r.clone(),
+                        // a resource named as a colour map in a higher numbered slot than the one the colour map came
+                        // by is another sheet the shader reads there (GIMI exports name every sheet Diffuse:
+                        // `ps-t3 = ResourceBodyADiffuse`, `ps-t4 = ResourceBodyA1Diffuse`, ...)
+                        Some(0) => {
+                            let n = key.strip_prefix("ps-t").and_then(|n| n.parse::<u32>().ok());
+                            if !(st.diffuse.is_some() && n.is_some_and(|n| st.diffuse_slot.is_some_and(|m| m < n))) {
+                                st.diffuse = r.clone();
+                                st.diffuse_slot = n;
+                            }
+                        }
                         Some(k) => st.maps[k - 1] = r.clone(),
                         None => {}
                     }
@@ -1026,11 +1041,10 @@ impl Buffers<'_> {
                 let t = self.read(tsec, b).unwrap_or_default();
                 let ts = given.unwrap_or(t.len() / n);
                 if ts >= 8 && t.len() >= ts * n {
+                    let floats = uv_floats(&t, ts, n);
                     for (i, u) in uv.iter_mut().enumerate() {
                         let o = i * ts + 4;
-                        // 28 bytes a vertex (a rigid part such as a hairpin) is COLOR then full floats; the 20 and 24 byte
-                        // layouts of skinned parts carry halves
-                        *u = if ts >= 28 {
+                        *u = if floats {
                             [f32_at(&t, o), f32_at(&t, o + 4)]
                         } else {
                             [f16(u16::from_le_bytes([t[o], t[o + 1]])), f16(u16::from_le_bytes([t[o + 2], t[o + 3]]))]
@@ -1440,6 +1454,10 @@ fn load_text(src: &Source, dir: &str, text: &str, name: &str, hint: &str, step: 
         }
     }
     let mut infos = Vec::new();
+    // an index buffer resource whose file is not in the mod
+    let ib_missing = |ib: &str| file_of(ib).is_some_and(|f| src.find(&f).is_none());
+    // the hashes some of whose draws were left out for that
+    let mut lost: std::collections::HashSet<String> = Default::default();
     // texture hash -> what `this = ...` in its TextureOverride puts in its place
     let mut this_of: HashMap<String, Option<String>> = HashMap::new();
     let mut alias: HashMap<String, Option<String>> = HashMap::new();
@@ -1449,6 +1467,20 @@ fn load_text(src: &Source, dir: &str, text: &str, name: &str, hint: &str, step: 
         let before = draws.len();
         for s in sections {
             run(&ini, &s.lines, &mut vars, &mut st, &mut draws, 0);
+        }
+        // an index buffer whose file the mod does not have draws nothing (an ini shared without its buffers)
+        let ran = draws.len();
+        let mut kept: Vec<Draw> = draws.drain(before..).filter(|d| !ib_missing(&d.ib)).collect();
+        draws.append(&mut kept);
+        // (the older layout's index buffer below too)
+        let lost_ib = st.ib.as_deref().is_some_and(ib_missing);
+        if lost_ib {
+            st.ib = None;
+        }
+        if (draws.len() < ran || lost_ib)
+            && let Some(h) = ini.get(&sections[0].name, "hash")
+        {
+            lost.insert(h.trim().to_lowercase());
         }
         // the older layout (GIMI, early ZZMI): a part's section only swaps in its index buffer (`ib = ResourceBodyAIB`
         // under `match_first_index`) and the game's own draw call, kept by `drawindexed = auto` in the [..IB]
@@ -1485,6 +1517,7 @@ fn load_text(src: &Source, dir: &str, text: &str, name: &str, hint: &str, step: 
             stem: stem(first.name.to_lowercase().strip_prefix("textureoverride").unwrap_or(&first.name.to_lowercase())),
         });
     }
+    unskip_lost(&mut infos, &lost);
     // the same draw twice (a far level of detail's section running the near one's command list, as
     // [TextureOverrideDialynLoDHairA] does) shows once: the game only ever draws one of them
     let mut seen = std::collections::HashSet::new();
@@ -1809,6 +1842,17 @@ fn load_text(src: &Source, dir: &str, text: &str, name: &str, hint: &str, step: 
                     break;
                 }
             }
+            // a texture swapped by hash in an ini of its own whose file says the part (DBMT's
+            // `<ib hash>_<component>_<texture hash>_Hash_DiffuseMap.dds`)
+            if got.is_none()
+                && let Some(h) = &g.hash
+                && let Some(file) = hash_named_texture(src.files(), h, component_number(&infos, d.group), kind)
+            {
+                got = if k == 0 { b.image(src, "mod", &file) } else { b.map(src, "mod", &file) };
+                if k == 0 && got.is_some() {
+                    why = format!("hash-named {file}");
+                }
+            }
             if got.is_none()
                 && let Some(pk) = &pk
             {
@@ -2082,6 +2126,72 @@ fn fit_texture(mut img: Image, max: u32) -> Image {
 /// XXMI exporters keep the dump's layout): `k` weights (floats) then `k` bone slots (u32) for a stride of 8k
 /// (four for most parts, two for some props); a stride of 4 is one slot (a rigid prop, all its weight on one bone);
 /// a stride of 8 that is not a weight and a slot is a slot and a second word the game does not weigh by.
+/// A game mesh the mod meant to replace but cannot (`lost`: the hashes some of whose draws were left out, their index
+/// buffers not being in the mod) stays the game's: its `handling = skip` was there to make room for what the mod
+/// would draw. When some of it is still drawn, the rest is the mod's to hide.
+fn unskip_lost(infos: &mut [GroupInfo], lost: &std::collections::HashSet<String>) {
+    let gone: Vec<&String> = lost.iter().filter(|h| !infos.iter().any(|g| g.drew && g.hash.as_ref() == Some(*h))).collect();
+    for g in infos.iter_mut().filter(|g| g.hash.as_ref().is_some_and(|h| gone.contains(&h))) {
+        g.skip = false;
+    }
+}
+
+/// Which of its index buffer's parts group `g` is, counted from 1 in the order of their first indices (DBMT's
+/// Component1, Component2...).
+fn component_number(infos: &[GroupInfo], g: usize) -> usize {
+    let first = infos[g].first_index.unwrap_or(0);
+    let mut firsts: Vec<u32> = infos.iter().filter(|o| o.hash.is_some() && o.hash == infos[g].hash && o.drew).map(|o| o.first_index.unwrap_or(0)).collect();
+    firsts.sort();
+    firsts.dedup();
+    firsts.iter().position(|&f| f == first).unwrap_or(0) + 1
+}
+
+/// A texture file named for the part it goes on, the way DBMT/SSMT's texture inis name them:
+/// `<ib hash>_<component>_<texture hash>_Hash_DiffuseMap.dds` (`kind`: "Diffuse", "LightMap", "MaterialMap",
+/// "NormalMap"). The component's own, else the only one there is for that index buffer.
+fn hash_named_texture(files: &[String], ib: &str, component: usize, kind: &str) -> Option<String> {
+    let suffix = if kind == "Diffuse" { "_diffusemap.dds".to_string() } else { format!("_{}.dds", kind.to_lowercase()) };
+    let ib = ib.to_lowercase();
+    let of_ib: Vec<&String> = files
+        .iter()
+        .filter(|f| {
+            let n = f.rsplit('/').next().unwrap_or(f).to_lowercase();
+            n.ends_with(&suffix) && n.strip_prefix(&ib).is_some_and(|r| r.starts_with('_') && r.contains("_hash_"))
+        })
+        .collect();
+    let own = of_ib.iter().find(|f| f.rsplit('/').next().unwrap_or(f).to_lowercase().starts_with(&format!("{ib}_{component}_")));
+    own.or((of_ib.len() == 1).then(|| &of_ib[0])).map(|f| f.to_string())
+}
+
+/// Whether a texcoord buffer (`stride` bytes a vertex, COLOR first) carries TEXCOORD0 as two full floats rather
+/// than two halves. 28 bytes a vertex (a rigid part such as a hairpin) is floats and the 20 and 24 byte layouts of
+/// skinned parts halves, as XXMI Tools writes them; other tools (SSMT's NPC exports) put floats in 20 bytes. What the
+/// bytes hold settles it when the size's usual reading gives texture coordinates no mesh has.
+fn uv_floats(t: &[u8], stride: usize, n: usize) -> bool {
+    let usual = stride >= 28;
+    if stride < 12 || n == 0 || t.len() < stride * n {
+        return usual;
+    }
+    let sane = |x: f32| x.is_finite() && x.abs() <= 16.0;
+    let share = |floats: bool| {
+        let step = (n / 2000).max(1);
+        let rows: Vec<usize> = (0..n).step_by(step).collect();
+        let ok = rows.iter().filter(|&&i| {
+            let o = i * stride + 4;
+            if floats {
+                sane(f32_at(t, o)) && sane(f32_at(t, o + 4))
+            } else {
+                sane(f16(u16::from_le_bytes([t[o], t[o + 1]]))) && sane(f16(u16::from_le_bytes([t[o + 2], t[o + 3]])))
+            }
+        });
+        ok.count() as f32 / rows.len() as f32
+    };
+    if share(usual) >= 0.9 {
+        return usual;
+    }
+    if share(!usual) >= 0.99 { !usual } else { usual }
+}
+
 pub(crate) fn read_blend(bb: &[u8], stride: usize, n: usize) -> Option<Vec<Blend>> {
     if stride < 4 || stride % 4 != 0 || n == 0 || bb.len() < stride * n {
         return None;
@@ -2429,7 +2539,7 @@ run = CommandListTone\ndrawindexed = 3, 6, 0\n\
 [CommandListTone]\nif $tone == 1\nps-t[FilterBodyADiffuse] = ref ResourceSkin.Fair\nendif\n\
 [TextureOverrideBodyADiffuse]\nhash = abcd\nthis = ResourceRecolor\n\
 [CustomShaderRecolor]\nif $tone == 1\ncs-t50 = ResourceBodyADiffuse.Alt\nendif\ncs-t51 = ResourceMask\ncs-u5 = ResourceRecolor\nDispatch = 1, 1, 1\ncs-t50 = null\n\
-[ResourceRecolor]\ntype = RWTexture2D\n[ResourceKeep]\n[ResourceMask]\nfilename = Mask.dds\n\
+[ResourceRecolor]\ntype = RWTexture2D\n[ResourceBodyAIB]\n[ResourceKeep]\n[ResourceMask]\nfilename = Mask.dds\n\
 [ResourceBodyADiffuse]\nfilename = A.dds\n[ResourceBodyADiffuse.Alt]\nfilename = Alt.dds\n[ResourceSkin.Fair]\nfilename = Fair.dds\n[ResourceSkin.Light]\nfilename = L.dds\n[Resource_1-1-HighLightMap]\nfilename = H.dds\n";
         let ini = Ini::parse(text);
         let mut vars = ini.constants();
@@ -2443,6 +2553,13 @@ run = CommandListTone\ndrawindexed = 3, 6, 0\n\
         assert_eq!(draws[1].maps[0].as_deref(), Some("resourceskin.light"));
         // a slot named by its texture filter
         assert_eq!(draws[2].diffuse.as_deref(), Some("resourceskin.fair"));
+        // every sheet named Diffuse in numbered slots: the lowest slot's is the colour map
+        let nike = Ini::parse("[TextureOverrideNikeA]\nhash = 1\nib = ResourceNikeAIB\nps-t3 = ResourceNikeADiffuse\nps-t4 = ResourceNikeA1Diffuse\nps-t5 = ResourceNikeA2Diffuse\ndrawindexed = auto\nps-t3 = ResourceNikeA3Diffuse\ndrawindexed = 3, 0, 0\n[ResourceNikeAIB]\n[ResourceNikeADiffuse]\n[ResourceNikeA1Diffuse]\n[ResourceNikeA2Diffuse]\n[ResourceNikeA3Diffuse]\n");
+        let mut draws = Vec::new();
+        run(&nike, &nike.section("TextureOverrideNikeA").unwrap().lines, &mut vars, &mut State::default(), &mut draws, 0);
+        assert_eq!(draws[0].diffuse.as_deref(), Some("resourcenikeadiffuse"));
+        // the same slot given another one later is that one
+        assert_eq!(draws[1].diffuse.as_deref(), Some("resourcenikea3diffuse"));
         let mut st = State::default();
         run(&ini, &ini.section("TextureOverrideBodyADiffuse").unwrap().lines, &mut vars, &mut st, &mut Vec::new(), 0);
         assert_eq!(st.this, Some(Some("resourcerecolor".into())));
@@ -2479,6 +2596,71 @@ run = CommandListTone\ndrawindexed = 3, 6, 0\n\
     }
 
     #[test]
+    fn texcoords_read_as_floats_or_halves_by_what_they_hold() {
+        // COLOR, then TEXCOORD0 and TEXCOORD1: 20 bytes a vertex as halves (XXMI Tools) and as floats (SSMT)
+        let uvs = [[0.14f32, 0.23], [0.5, 0.75], [0.9, 0.01], [0.33, 0.66]];
+        let mut halves = Vec::new();
+        let mut floats = Vec::new();
+        let h = |x: f32| -> [u8; 2] {
+            // (exact for these values' first bits, enough for the test)
+            let b = x.to_bits();
+            let e = ((b >> 23) & 0xff) as i32 - 127 + 15;
+            (((e as u16) << 10) | ((b >> 13) & 0x3ff) as u16).to_le_bytes()
+        };
+        for [u, v] in uvs {
+            halves.extend([255u8; 4]);
+            halves.extend(h(u));
+            halves.extend(h(v));
+            halves.extend([0u8; 12]);
+            floats.extend([255u8; 4]);
+            floats.extend(u.to_le_bytes());
+            floats.extend(v.to_le_bytes());
+            floats.extend(0f32.to_le_bytes());
+            floats.extend(1f32.to_le_bytes());
+        }
+        assert!(!uv_floats(&halves, 20, 4));
+        assert!(uv_floats(&floats, 20, 4));
+        // 28 bytes stays floats
+        let mut f28 = Vec::new();
+        for [u, v] in uvs {
+            f28.extend([255u8; 4]);
+            f28.extend(u.to_le_bytes());
+            f28.extend(v.to_le_bytes());
+            f28.extend([0u8; 16]);
+        }
+        assert!(uv_floats(&f28, 28, 4));
+    }
+
+    #[test]
+    fn index_buffers_the_mod_lacks() {
+        // `ib = ` a resource that is nowhere is left out: nothing is drawn, the game's own index buffer stays
+        let ini = Ini::parse("[TextureOverrideHairA]\nhash = 1\nmatch_first_index = 0\nib = ResourceHairAIB\nrun = CommandListSkinTexture\n");
+        let (mut st, mut draws) = (State::default(), Vec::new());
+        run(&ini, &ini.section("TextureOverrideHairA").unwrap().lines, &mut ini.constants(), &mut st, &mut draws, 0);
+        assert!(st.ib.is_none() && draws.is_empty());
+        // a hash whose draws were all lost keeps the game's mesh; one still drawn in part hides the rest
+        let g = |hash: &str, drew: bool| GroupInfo { name: String::new(), hash: Some(hash.into()), first_index: Some(0), index_count: None, drew, skip: true, vertex: false, diffuse: None, maps: Default::default(), vb: Default::default(), vcount: None, stem: String::new() };
+        let mut infos = vec![g("body", false), g("body", false), g("legs", false), g("legs", true), g("hat", false)];
+        unskip_lost(&mut infos, &["body".to_string(), "legs".to_string()].into_iter().collect());
+        assert_eq!(infos.iter().map(|g| g.skip).collect::<Vec<_>>(), [false, false, true, true, true]);
+    }
+
+    #[test]
+    fn textures_named_for_their_part_by_hash() {
+        let files: Vec<String> = ["M/Texture/ac36aea1_1_f1772c8c_Hash_DiffuseMap.dds", "M/Texture/ac36aea1_1_2af66072_Hash_HighLightMap.dds", "M/Texture/ac36aea1_1_8e3a20ea_Hash_LightMap.dds", "M/Texture/c4eb6168_1_a84d933f_Hash_DiffuseMap.dds", "M/Texture/c4eb6168_2_d9a12c0a_Hash_DiffuseMap.dds", "M/Texture/81f7d37c_81f7d37c-BC7_UNORM.dds"].iter().map(|s| s.to_string()).collect();
+        assert_eq!(hash_named_texture(&files, "AC36AEA1", 1, "Diffuse").as_deref(), Some("M/Texture/ac36aea1_1_f1772c8c_Hash_DiffuseMap.dds"));
+        // the light map, not the highlight map
+        assert_eq!(hash_named_texture(&files, "ac36aea1", 1, "LightMap").as_deref(), Some("M/Texture/ac36aea1_1_8e3a20ea_Hash_LightMap.dds"));
+        assert_eq!(hash_named_texture(&files, "ac36aea1", 1, "NormalMap"), None);
+        assert_eq!(hash_named_texture(&files, "c4eb6168", 2, "Diffuse").as_deref(), Some("M/Texture/c4eb6168_2_d9a12c0a_Hash_DiffuseMap.dds"));
+        // a third component with none of its own: two others to choose from, so none
+        assert_eq!(hash_named_texture(&files, "c4eb6168", 3, "Diffuse"), None);
+        // one sheet for the index buffer serves its other parts
+        assert_eq!(hash_named_texture(&files, "ac36aea1", 2, "Diffuse").as_deref(), Some("M/Texture/ac36aea1_1_f1772c8c_Hash_DiffuseMap.dds"));
+        assert_eq!(hash_named_texture(&files, "81f7d37c", 1, "Diffuse"), None);
+    }
+
+    #[test]
     fn halves() {
         assert_eq!(f16(0x3c00), 1.0);
         assert_eq!(f16(0x3800), 0.5);
@@ -2501,7 +2683,7 @@ run = CommandListTone\ndrawindexed = 3, 6, 0\n\
 
     #[test]
     fn toggles_pick_the_starting_branch() {
-        let text = "[Constants]\nglobal persist $hat = 0\n[TextureOverrideBodyA]\nhash = 1\nib = ResourceBodyAIB\nResource\\ZZMI\\Diffuse = ref ResourceBodyADiffuse\n; Body (10)\ndrawindexed = 30, 0, 0\nif $hat == 1\n; Hat (4)\ndrawindexed = 6, 30, 0\nelse\n; Bare (4)\ndrawindexed = 3, 36, 0\nendif\nrun = CommandListExtra\n[CommandListExtra]\nif DRAW_TYPE == 9\ndrawindexed = auto\nendif\n[ResourceBodyADiffuse]\nfilename = BodyADiffuse.dds\n";
+        let text = "[Constants]\nglobal persist $hat = 0\n[TextureOverrideBodyA]\nhash = 1\nib = ResourceBodyAIB\nResource\\ZZMI\\Diffuse = ref ResourceBodyADiffuse\n; Body (10)\ndrawindexed = 30, 0, 0\nif $hat == 1\n; Hat (4)\ndrawindexed = 6, 30, 0\nelse\n; Bare (4)\ndrawindexed = 3, 36, 0\nendif\nrun = CommandListExtra\n[CommandListExtra]\nif DRAW_TYPE == 9\ndrawindexed = auto\nendif\n[ResourceBodyAIB]\n[ResourceBodyADiffuse]\nfilename = BodyADiffuse.dds\n";
         let ini = Ini::parse(text);
         let mut vars = ini.constants();
         let mut st = State::default();

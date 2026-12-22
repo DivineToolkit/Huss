@@ -172,6 +172,14 @@ struct Facts {
     ns: Option<String>,
 }
 
+/// Whether `outfit` is an outfit of `agent` (named after it: "SigridSummer") that every one of `hashes` that is the
+/// agent's is the outfit's too: an ini naming only those is as much the outfit's.
+fn outfit_fits(agent: &str, outfit: &str, hashes: &[String]) -> bool {
+    let ix = library::index();
+    let (Some(a), Some(o)) = (ix.agents.get(agent), ix.agents.get(outfit)) else { return false };
+    outfit != agent && outfit.starts_with(agent) && hashes.iter().filter(|h| a.has_hash(h)).all(|h| o.has_hash(h))
+}
+
 /// The models of a mod's inis. The game loads every ini in a mod folder at once, so the inis for one character
 /// make one model (a pack): a hair ini, a weapon ini and the body ini show together, and a merged toggle mod's
 /// master ini switches between the looks in the others. Inis that draw the same part with nothing to choose
@@ -190,8 +198,8 @@ fn packs(source: &Source, inis: Vec<String>, helpers: Vec<String>, fallback: &st
             .collect();
         Facts { rel: rel.clone(), agent: mesh::ini_agent(&text, rel), claims, ns: mesh::ini_namespace(&text).map(|n| n.to_lowercase()), text }
     };
-    let draw: Vec<Facts> = inis.iter().map(facts).collect();
-    let help: Vec<Facts> = helpers.iter().map(facts).collect();
+    let mut draw: Vec<Facts> = inis.iter().map(facts).collect();
+    let mut help: Vec<Facts> = helpers.iter().map(facts).collect();
     let mut agents: Vec<String> = Vec::new();
     for f in draw.iter().chain(&help) {
         if let Some(a) = &f.agent
@@ -201,6 +209,16 @@ fn packs(source: &Source, inis: Vec<String>, helpers: Vec<String>, fallback: &st
         }
     }
     // by character; an ini Huss cannot place goes with the only character there is, else alone
+    // an ini matched to an agent whose outfit the mod's other inis are for, and that names none of the agent's own
+    // hashes the outfit does not share (a tail add-on next to a swimsuit), goes with the outfit
+    for f in draw.iter_mut().chain(help.iter_mut()) {
+        let Some(a) = f.agent.clone() else { continue };
+        let hashes: Vec<String> = f.text.lines().filter_map(|l| l.trim().strip_prefix("hash")).filter_map(|r| r.trim_start().strip_prefix('=')).map(|h| h.trim().to_string()).collect();
+        if let Some(o) = agents.iter().find(|o| outfit_fits(&a, o, &hashes)) {
+            f.agent = Some(o.clone());
+        }
+    }
+    agents.retain(|a| draw.iter().chain(&help).any(|f| f.agent.as_ref() == Some(a)));
     let mut groups: Vec<Vec<Facts>> = (0..agents.len()).map(|_| Vec::new()).collect();
     let mut alone: Vec<Facts> = Vec::new();
     let only = (agents.len() == 1).then(|| agents[0].clone());
@@ -558,6 +576,17 @@ mod tests {
         let err = prep.load_look(0, None, &Default::default()).err().unwrap();
         assert!(err.contains("no vertex buffer") && err.contains("robinbodya"), "{err}");
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn an_ini_for_the_agent_goes_with_her_outfit() {
+        // Sigrid's hair index buffer, which her summer outfit shares: as much the outfit's
+        let hair = library::index().agents["SigridSummer"].components.iter().map(|c| c.ib.clone()).find(|h| library::index().agents["Sigrid"].has_hash(h)).expect("a shared index buffer");
+        assert!(outfit_fits("Sigrid", "SigridSummer", &[hair.clone(), "deadbeef".into()]));
+        assert!(!outfit_fits("SigridSummer", "Sigrid", std::slice::from_ref(&hair)));
+        // one of the agent's own the outfit does not have: the agent's
+        let own = library::index().agents["Sigrid"].components.iter().map(|c| c.ib.clone()).find(|h| !library::index().agents["SigridSummer"].has_hash(h)).expect("an index buffer of her own");
+        assert!(!outfit_fits("Sigrid", "SigridSummer", &[hair, own]));
     }
 
     #[test]
