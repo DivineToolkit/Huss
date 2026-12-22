@@ -771,12 +771,25 @@ fn weapon_in_use(clips: &mut [Clip], rig: &GameRig) {
     }
 }
 
-/// The clips Huss shows: the combat idle (weapon in hand) and the AFK idle, each from the agent's own clip or,
-/// for rigs read with fewer clips, the city one. With none found the list stays as it was.
+/// The clips Huss shows: the combat idle (weapon in hand) and the AFK idle (each from the agent's own clip or, for
+/// rigs read with fewer clips, the city one), then the story poses and the agent-screen and signal-search poses. With none found the list stays as it was.
 pub fn main_set(clips: Vec<Clip>) -> Vec<Clip> {
     const SET: &[(&str, &[&str])] = &[
         ("Idle", &["idle loop", "idle", "maincity idle", "maincity idle loop", "mc idle loop", "maincity idle01", "maincity stand idle", "maincity stand idle01", "mc stand idle01 loop"]),
         ("Idle (AFK)", &["idle afk"]),
+        // the story (dialogue) poses
+        ("Happy", &["gal happy loop", "galgame happy loop"]),
+        ("Shy", &["gal shy loop", "galgame shy loop"]),
+        ("Surprised", &["gal surprise loop", "galgame surprise loop"]),
+        ("Thinking", &["gal think loop", "galgame think loop"]),
+        ("Special", &["gal special loop", "galgame special loop"]),
+        ("Special 2", &["gal special02 loop", "galgame special02 loop"]),
+        // the agent screens and the signal search
+        ("Agent select", &["ui charsel loop"]),
+        ("Agent details", &["ui detail"]),
+        ("Main menu", &["ui mainpage 01"]),
+        ("Signal search", &["gacha loop"]),
+        ("Signal search 2", &["gacha loop 02"]),
     ];
     let picked: Vec<Clip> = SET
         .iter()

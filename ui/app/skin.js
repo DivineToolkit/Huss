@@ -128,7 +128,7 @@ export async function loadModel(id, { restored = false, otherSkin = false } = {}
     S.thumbToken++;
     if (S.poseMode) ctx.setPoseMode(false);
     const info = ctx.engine.setModel(new Uint8Array(bytes));
-    const clips = clipBytes ? ctx.engine.setClips(new Uint8Array(clipBytes)) : [];
+    const clips = clipBytes ? ctx.engine.setClips(new Uint8Array(clipBytes), S.game === 'zzz') : [];
     // a focus point picked on the last character means nothing for this one: every new model starts sharp on its face
     if (settings.dof.focus === 'point') settings.dof.focus = 'face';
     ctx.engine.setSettings(JSON.stringify(settings));
