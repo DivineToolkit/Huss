@@ -1,9 +1,17 @@
-//! Lists an extracted rig's meshes (box, scale, turn, submeshes): cargo run -p huss-zzz --example rigmeshes -- <Agent>
+//! Lists a cached game rig's meshes (vertices, bone list, scale, turn):
+//! cargo run -p huss-zzz --example rigmeshes -- <Agent>
 fn main() {
-    let a = std::env::args().nth(1).expect("agent");
-    let rig = huss_zzz::gamerig::load_dir(&huss_zzz::gamerig::rig_dir(&a)).unwrap();
+    let agent = std::env::args().nth(1).expect("agent");
+    let rig = huss_zzz::gamerig::load_dir(&huss_zzz::gamerig::rig_dir(&agent)).unwrap();
     for m in &rig.meshes {
-        let (lo, hi) = m.positions.iter().fold(([f32::MAX; 3], [f32::MIN; 3]), |(l, h), p| ([l[0].min(p[0]), l[1].min(p[1]), l[2].min(p[2])], [h[0].max(p[0]), h[1].max(p[1]), h[2].max(p[2])]));
-        println!("{:40} v {:6} box {:?} {:?} scale {} turn {:?} subs {:?}", m.name, m.positions.len(), lo.map(|x| x.round()), hi.map(|x| x.round()), m.scale, m.turn, m.subs);
+        let (mut lo, mut hi) = ([f32::MAX; 3], [f32::MIN; 3]);
+        for p in &m.positions {
+            for k in 0..3 {
+                lo[k] = lo[k].min(p[k]);
+                hi[k] = hi[k].max(p[k]);
+            }
+        }
+        let first: Vec<&str> = m.palette.iter().take(4).map(|&b| rig.bones.get(b as usize).map_or("?", |b| b.name.as_str())).collect();
+        println!("{:40} v={:6} palette={:3} {:?} scale={} turn={} box={:?}..{:?}", m.name, m.positions.len(), m.palette.len(), first, m.scale, m.turn.is_some(), lo.map(|x| x.round()), hi.map(|x| x.round()));
     }
 }

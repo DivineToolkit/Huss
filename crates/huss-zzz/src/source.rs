@@ -317,6 +317,10 @@ fn unpack_here(path: &Path, dir: &Path) -> Result<(), String> {
 }
 
 /// Unpacks a .rar or .7z into the cache (once: the folder is named after its path, size and date).
+/// Written in an unpacked folder once it is whole. Renamed when the unpacking changes: a folder an older Huss left
+/// (tar, which skipped what it could not name) is unpacked again.
+const UNPACKED: &str = ".done-2";
+
 fn unpack(path: &Path) -> io::Result<PathBuf> {
     let meta = std::fs::metadata(path)?;
     let stamp = meta.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs());
@@ -326,7 +330,7 @@ fn unpack(path: &Path) -> io::Result<PathBuf> {
         h = (h ^ c as u64).wrapping_mul(0x100000001b3);
     }
     let dir = crate::library::cache_dir().join("unpacked").join(format!("{h:016x}"));
-    if dir.join(".done").is_file() {
+    if dir.join(UNPACKED).is_file() {
         return Ok(dir);
     }
     let _ = std::fs::remove_dir_all(&dir);
@@ -341,7 +345,7 @@ fn unpack_into(path: &Path, dir: PathBuf) -> io::Result<PathBuf> {
     // read here first: tar turns names through the system code page and cannot write Chinese or Japanese ones
     match unpack_here(path, &dir) {
         Ok(()) => {
-            std::fs::write(dir.join(".done"), b"")?;
+            std::fs::write(dir.join(UNPACKED), b"")?;
             return Ok(dir);
         }
         Err(_) => {
@@ -367,7 +371,7 @@ fn unpack_into(path: &Path, dir: PathBuf) -> io::Result<PathBuf> {
         let why = String::from_utf8_lossy(&out.stderr).lines().next().unwrap_or("").to_string();
         return Err(io::Error::other(format!("could not unpack it ({why})")));
     }
-    std::fs::write(dir.join(".done"), b"")?;
+    std::fs::write(dir.join(UNPACKED), b"")?;
     Ok(dir)
 }
 

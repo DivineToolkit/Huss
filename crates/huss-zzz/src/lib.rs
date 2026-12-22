@@ -15,6 +15,7 @@ pub mod dds;
 pub mod extract;
 pub mod fbx;
 pub mod gamerig;
+pub mod identify;
 pub mod ini;
 mod jobs;
 pub mod library;
@@ -187,7 +188,7 @@ fn packs(source: &Source, inis: Vec<String>, helpers: Vec<String>, fallback: &st
             .filter(|s| s.lines.iter().any(|l| matches!(l, ini::Line::Set(k, v) if k == "drawindexed" || k == "draw" || (k == "ib" && v != "null" && ini.section(mesh::resource_ref(v)).is_some()))))
             .filter_map(|s| ini.get(&s.name, "hash").map(|h| h.trim().to_string()))
             .collect();
-        Facts { rel: rel.clone(), agent: mesh::ini_agent(&text), claims, ns: mesh::ini_namespace(&text).map(|n| n.to_lowercase()), text }
+        Facts { rel: rel.clone(), agent: mesh::ini_agent(&text, rel), claims, ns: mesh::ini_namespace(&text).map(|n| n.to_lowercase()), text }
     };
     let draw: Vec<Facts> = inis.iter().map(facts).collect();
     let help: Vec<Facts> = helpers.iter().map(facts).collect();
@@ -285,70 +286,24 @@ fn packs(source: &Source, inis: Vec<String>, helpers: Vec<String>, fallback: &st
     out
 }
 
-/// The agent whose name (Huss's, or the game's code name) the mod's path, ini names and section names hold most
-/// often as a word ("LindverneBodyA" -> Lindverne); None for none or a tie.
-pub fn name_hint(path: &str, source: &Source) -> Option<String> {
+/// The agent the mod's names point at: its inis' folders and names and their section names, by the identifier's
+/// name rules (a family name several agents share names nobody). The download's own name is not used: it is often
+/// a site's or a mirror's, not the mod maker's.
+pub fn name_hint(_path: &str, source: &Source) -> Option<String> {
     let inis: Vec<&String> = source.files().iter().filter(|f| f.to_lowercase().ends_with(".ini")).take(64).collect();
-    name_hint_in(path, source, &inis)
+    name_hint_in("", source, &inis)
 }
 
-/// Names players give agents that the game's own names do not hold.
-const NICKNAMES: &[(&str, &str)] = &[("zero", "Soldier0"), ("eleven", "Soldier11")];
-
 /// The same over some inis of the mod only (one of a bundle for several characters).
-pub fn name_hint_in(path: &str, source: &Source, inis: &[&String]) -> Option<String> {
-    let mut text = path.to_string();
+pub fn name_hint_in(_label: &str, source: &Source, inis: &[&String]) -> Option<String> {
+    let mut sections: Vec<String> = Vec::new();
     for f in inis.iter().copied() {
-        text.push('/');
-        text.push_str(f);
         let Ok(b) = source.read(f) else { continue };
-        for l in String::from_utf8_lossy(&b).lines().map(str::trim).filter(|l| l.starts_with('[')) {
-            text.push(' ');
-            text.push_str(l);
-        }
+        let text = String::from_utf8_lossy(&b);
+        sections.extend(text.lines().map(str::trim).filter_map(|l| l.strip_prefix('[').and_then(|r| r.split_once(']')).map(|x| x.0.to_string())));
     }
-    // words: split at anything but letters, and where a lower-case letter meets a capital (LindverneBody)
-    let mut count: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
-    let mut cur = String::new();
-    let mut prev_lower = false;
-    for c in text.chars().chain(std::iter::once(' ')) {
-        if !c.is_ascii_alphabetic() || (c.is_ascii_uppercase() && prev_lower) {
-            if cur.len() >= 3 {
-                *count.entry(cur.to_lowercase()).or_default() += 1;
-            }
-            cur.clear();
-        }
-        if c.is_ascii_alphabetic() {
-            cur.push(c);
-        }
-        prev_lower = c.is_ascii_lowercase();
-    }
-    let mut found: Vec<(usize, &str)> = Vec::new();
-    for name in extract::agents() {
-        let Some(e) = extract::entry(name) else { continue };
-        if e.base.is_some() {
-            continue;
-        }
-        let code = extract::code_of(&e.avatar).to_lowercase();
-        let n = count.get(&name.to_lowercase()).copied().unwrap_or(0).max(if code.len() >= 4 { count.get(&code).copied().unwrap_or(0) } else { 0 });
-        if n > 0 {
-            found.push((n, name));
-        }
-    }
-    // names players use that are not in the game's own: these agents share a base model with another
-    // (Soldier 0 is Anby's), so they count double to win over the plain name next to them ("zero anby")
-    for (word, name) in NICKNAMES {
-        let n = count.get(*word).copied().unwrap_or(0);
-        if n > 0 && extract::entry(name).is_some() {
-            found.push((2 * n, name));
-        }
-    }
-    found.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(b.1)));
-    match found.as_slice() {
-        [one] => Some(one.1.to_string()),
-        [a, b, ..] if a.0 > b.0 => Some(a.1.to_string()),
-        _ => None,
-    }
+    let paths: Vec<&str> = inis.iter().map(|f| f.as_str()).collect();
+    identify::by_names(&paths, &sections.iter().map(String::as_str).collect::<Vec<_>>()).map(str::to_string)
 }
 
 /// Opens a mod folder, zip or ini (or a dump folder) and lists its models.
@@ -622,7 +577,6 @@ mod tests {
         let src = Source::open(&dir).unwrap();
         assert_eq!(name_hint("dl/Lindverne_Sunbringer__749592.zip", &src).as_deref(), Some("Lindverne"));
         assert_eq!(name_hint("dl/whatever.zip", &Source::open(&scratch("hint2", &[("a.ini", b"[TextureOverrideX]\n")])).unwrap()), None);
-        assert_eq!(name_hint("dl/Character_Skins__526379__zero_anby_with_effects.rar", &Source::open(&scratch("hint3", &[("a.ini", b"[TextureOverrideX]\n")])).unwrap()).as_deref(), Some("Soldier0"));
         std::fs::remove_dir_all(&dir).ok();
     }
 

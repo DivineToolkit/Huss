@@ -753,7 +753,10 @@ pub const RIG_VERSION: &str = "2";
 pub fn find(agent: &str) -> Option<PathBuf> {
     let d = rig_dir(agent);
     let current = std::fs::read_to_string(d.join("version.txt")).is_ok_and(|v| v.trim() == RIG_VERSION);
-    (current && d.join("model.fbx").is_file()).then_some(d)
+    // a rig pulled from a cutscene's copy of the Animator (no meshes came with it) is pulled again
+    let empty = || std::fs::read_dir(d.join("meshes")).map_or(true, |mut r| r.next().is_none());
+    let wrong = || crate::extract::entry(agent).is_some_and(|e| !e.meshes.is_empty()) && empty() && crate::extract::renderers_in(&d.join("model.fbx"), agent) == 0;
+    (current && d.join("model.fbx").is_file() && !wrong()).then_some(d)
 }
 
 /// The clips next to a rig (sorted by name).
@@ -1907,7 +1910,15 @@ fn left_to_game(rig: &GameRig, b: &crate::mesh::Builder, touched: &[crate::mesh:
     };
     let all = part_cells(&mut (0..b.model.parts.len()));
     let body: Vec<usize> = (0..rig.meshes.len()).filter(|&i| body_mesh(&rig.meshes[i].name) && !rig.meshes[i].indices.is_empty()).collect();
-    let mut taken: Vec<usize> = body.iter().copied().filter(|&i| covered(&rig.meshes[i], &|p| near_in(&all, p)) > 0.25).collect();
+    let cover: Vec<(usize, f32)> = body.iter().map(|&i| (i, covered(&rig.meshes[i], &|p| near_in(&all, p)))).collect();
+    if std::env::var("HUSS_ZZZ_DIAG").is_ok() {
+        eprintln!("HUSSBODY cover {:?}", cover.iter().map(|&(i, c)| (rig.meshes[i].name.as_str(), c)).collect::<Vec<_>>());
+    }
+    let taken: Vec<usize> = cover.iter().filter(|x| x.1 > 0.25).map(|x| x.0).collect();
+    // what the game still draws in the end: a mesh no hash of the mod touches shows in game whatever lies near it (hair
+    // under a hat), unless the mod's geometry lies on most of it (an older game drew it as part of a mesh the mod
+    // redraws)
+    let redrawn: Vec<usize> = cover.iter().filter(|x| x.1 > 0.6).map(|x| x.0).collect();
     // the body's vertices, by cell, to tell a part on the body from one off it
     let mut body_cells: Cells = HashMap::new();
     for &i in &body {
@@ -1918,9 +1929,17 @@ fn left_to_game(rig: &GameRig, b: &crate::mesh::Builder, touched: &[crate::mesh:
             }
         }
     }
+    // the mesh's submeshes as an older game had them (`layouts`) or as this one has them (`mesh_sizes`): a hash fits a
+    // mesh when its first indices and index counts are that mesh's, in either
+    let sizes = crate::extract::entry(&b.agent.clone().unwrap_or_default()).map(|e| &e.mesh_sizes);
     let fits = |g: &crate::extract::ModLayout, name: &str| {
-        let Some(subs) = layouts.and_then(|l| l.get(name)) else { return true };
-        g.firsts.iter().all(|f| subs.iter().any(|s| s[0] == *f)) && g.counts.iter().all(|c| subs.iter().any(|s| s[1] == *c)) && !(g.firsts.iter().all(|&f| f == 0) && g.counts.is_empty())
+        let now: Option<Vec<[u32; 2]>> = sizes.and_then(|m| m.get(name)).map(|m| m.subs.iter().map(|s| [s[0], s[1]]).collect());
+        let all: Vec<&[[u32; 2]]> = layouts.and_then(|l| l.get(name)).map(|v| v.as_slice()).into_iter().chain(now.as_deref()).collect();
+        if all.is_empty() {
+            return true;
+        }
+        !(g.firsts.iter().all(|&f| f == 0) && g.counts.is_empty())
+            && all.iter().any(|subs| g.firsts.iter().all(|f| subs.iter().any(|s| s[0] == *f)) && g.counts.iter().all(|c| subs.iter().any(|s| s[1] == *c)))
     };
     let mut accounted: Vec<usize> = Vec::new();
     for t in touched {
@@ -1942,7 +1961,11 @@ fn left_to_game(rig: &GameRig, b: &crate::mesh::Builder, touched: &[crate::mesh:
                 continue;
             }
         }
-        let cand: Vec<usize> = body.iter().copied().filter(|&i| !taken.contains(&i) && !accounted.contains(&i) && fits(&t.layout, &rig.meshes[i].name)).collect();
+        let mut cand: Vec<usize> = body.iter().copied().filter(|&i| !taken.contains(&i) && !accounted.contains(&i) && fits(&t.layout, &rig.meshes[i].name)).collect();
+        // (a hash that hides a mesh the mod's geometry lies on: that mesh, when its index ranges are that one's only)
+        if cand.is_empty() {
+            cand = body.iter().copied().filter(|&i| !accounted.contains(&i) && fits(&t.layout, &rig.meshes[i].name)).collect();
+        }
         if cand.len() == 1 {
             accounted.push(cand[0]);
             continue;
@@ -1953,8 +1976,7 @@ fn left_to_game(rig: &GameRig, b: &crate::mesh::Builder, touched: &[crate::mesh:
         }
         return Vec::new();
     }
-    taken.extend(accounted);
-    body.into_iter().filter(|i| !taken.contains(i)).collect()
+    body.into_iter().filter(|i| !accounted.contains(i) && !redrawn.contains(i)).collect()
 }
 
 /// The game textures for a mesh's submesh: its material (`MAT_<mesh>`, a second submesh's `MAT_<mesh>_T`) and the
@@ -2009,7 +2031,7 @@ fn add_body(b: &mut crate::mesh::Builder, rig: &GameRig, dir: &Path, touched: &[
     }
     // the game's textures for them (and the face, when the mod has no colour map for it), read once
     let tex_dir = dir.join(crate::extract::TEXTURES);
-    if !tex_dir.is_dir() && !dir.join("textures-error.txt").exists() && std::env::var_os("HUSS_NO_GAME_RIG").is_none() && crate::extract::can_extract(&agent) {
+    if !tex_dir.join(crate::extract::TEXTURES_DONE).is_file() && !dir.join("textures-error.txt").exists() && std::env::var_os("HUSS_NO_GAME_RIG").is_none() && crate::extract::can_extract(&agent) {
         let say = |s: &str| b.say(s);
         if let Err(e) = crate::extract::extract_textures(&agent, dir, &say) {
             let _ = std::fs::write(dir.join("textures-error.txt"), &e);

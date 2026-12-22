@@ -115,7 +115,9 @@ pub fn match_agent(hashes: &[String]) -> Option<(&'static str, &'static Agent)> 
             }
         }
         // ties: fewer hashes in all (the base agent over a bigger outfit), then the name, so it is stable
-        if score > 0 && best.is_none_or(|(s, n, b)| score > s || (score == s && (a.hashes().count(), name.as_str()) < (b.hashes().count(), n))) {
+        // one vertex buffer hash alone is not enough: another character's mod can share one by chance (an NPC mod
+        // naming one of Aria's), where an index buffer, or two hashes, say it is this character's
+        if score >= 2 && best.is_none_or(|(s, n, b)| score > s || (score == s && (a.hashes().count(), name.as_str()) < (b.hashes().count(), n))) {
             best = Some((score, name.as_str(), a));
         }
     }
