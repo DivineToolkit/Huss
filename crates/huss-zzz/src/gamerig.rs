@@ -625,6 +625,15 @@ pub fn clip_label(name: &str) -> String {
 /// The weapon Animator's FBX in a rig folder (extract.rs): a copy of the agent's skeleton with the weapon's bones.
 pub const WEAPON_FBX: &str = "weapon.fbx";
 
+/// A 3ds Max Biped bone by its part ("head", "l upperarm"): "Bip001 Head" on most agents, Bip002 or Bip003 on some
+/// newer ones (Lindverne, the Campus Lead). The first biped's when a rig has two.
+fn biped(bones: &[Bone], part: &str) -> Option<usize> {
+    bones.iter().position(|b| {
+        let l = b.name.to_lowercase();
+        l.strip_prefix("bip").and_then(|r| r.split_once(' ')).is_some_and(|(n, rest)| !n.is_empty() && n.bytes().all(|c| c.is_ascii_digit()) && rest == part)
+    })
+}
+
 /// Each node's path under its scene's top node ("Bone_Root/Bip001/..."), parents first.
 fn node_paths(s: &fbx::Scene) -> (Option<i64>, Vec<(usize, String)>) {
     let root = s.models.iter().find(|m| m.parent.is_none() && m.kind != "Mesh").map(|m| m.id);
@@ -733,7 +742,7 @@ pub fn load_clips(dir: &Path, rig: &GameRig) -> (Vec<Clip>, Vec<String>) {
     weapon_in_use(&mut clips, rig);
     // the face expressions ("Facial" clips) hold the body in its rest pose: the game plays them over the
     // body's own clip, so here they keep only the head and what hangs on it, and take the idle for the rest
-    let head = rig.bones.iter().position(|b| b.name.eq_ignore_ascii_case("Bip001 Head"));
+    let head = biped(&rig.bones, "head");
     let under_head = |mut b: usize| -> bool {
         loop {
             if Some(b) == head {
@@ -767,9 +776,11 @@ pub fn load_clips(dir: &Path, rig: &GameRig) -> (Vec<Clip>, Vec<String>) {
         }
     }
     // clips that never move her (helper and prop clips, the vent crawl where the game hides her) are left out
-    let arms: Vec<&Bone> = rig.bones.iter().filter(|b| ["bip001 l upperarm", "bip001 r upperarm", "bip001 l forearm", "bip001 r forearm", "bip001 spine"].contains(&b.name.to_lowercase().as_str())).collect();
+    let arms: Vec<&Bone> = ["l upperarm", "r upperarm", "l forearm", "r forearm", "spine"].iter().filter_map(|p| biped(&rig.bones, p)).map(|i| &rig.bones[i]).collect();
+    // (no arm bones found: nothing to tell by, so every clip moves her)
     let still = |c: &Clip| {
-        (0..=8).all(|f| {
+        !arms.is_empty()
+            && (0..=8).all(|f| {
             let t = c.duration * f as f32 / 8.0;
             arms.iter().all(|b| {
                 c.track_of(b.hash).and_then(|k| c.sample(k, t).r).is_none_or(|q| (q[0] * b.r[0] + q[1] * b.r[1] + q[2] * b.r[2] + q[3] * b.r[3]).abs() > 0.9997)
@@ -1347,7 +1358,7 @@ pub(crate) fn apply(b: &mut crate::mesh::Builder, dir: &Path) -> Result<Vec<Clip
         }
         (j, w)
     };
-    let root = rig.bones.iter().position(|x| x.name.eq_ignore_ascii_case("Bip001 Pelvis")).unwrap_or(0) as u16;
+    let root = biped(&rig.bones, "pelvis").unwrap_or(0) as u16;
     b.model.joints.clear();
     b.model.weights.clear();
     for v in 0..n {

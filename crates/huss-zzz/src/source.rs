@@ -28,6 +28,10 @@ pub struct Source {
 impl Source {
     /// A folder, or a .zip, .rar or .7z file.
     pub fn open(path: &Path) -> io::Result<Source> {
+        Self::open_in(path, 0)
+    }
+
+    fn open_in(path: &Path, depth: u32) -> io::Result<Source> {
         let unpacked;
         let path = if is_packed(path) {
             unpacked = unpack(path)?;
@@ -46,7 +50,42 @@ impl Source {
             (Kind::Zip(path.to_path_buf(), map), files)
         };
         let by_lower = files.iter().enumerate().map(|(i, f)| (f.to_lowercase(), i)).collect();
-        Ok(Source { kind, files, by_lower })
+        let src = Source { kind, files, by_lower };
+        // a mod packed twice (the archive holds only another archive, maybe with a readme): the inner one
+        if depth < 2 && !src.files.iter().any(|f| f.to_lowercase().ends_with(".ini")) {
+            let inner = src
+                .files
+                .iter()
+                .filter(|f| [".zip", ".rar", ".7z"].iter().any(|e| f.to_lowercase().ends_with(e)))
+                .max_by_key(|f| src.size(f).unwrap_or(0))
+                .cloned();
+            if let Some(inner) = inner {
+                let bytes = src.read(&inner)?;
+                let mut h: u64 = 0xcbf29ce484222325;
+                for c in bytes.iter().step_by(4096).chain(inner.as_bytes()) {
+                    h = (h ^ *c as u64).wrapping_mul(0x100000001b3);
+                }
+                let dir = crate::library::cache_dir().join("unpacked").join(format!("inner{h:016x}-{}", bytes.len()));
+                std::fs::create_dir_all(&dir)?;
+                let file = dir.join(inner.rsplit('/').next().unwrap_or("inner.zip"));
+                if std::fs::metadata(&file).map(|m| m.len()).ok() != Some(bytes.len() as u64) {
+                    std::fs::write(&file, &bytes)?;
+                }
+                if let Ok(s) = Self::open_in(&file, depth + 1) {
+                    return Ok(s);
+                }
+            }
+        }
+        Ok(src)
+    }
+
+    /// A file's size, without reading it.
+    fn size(&self, rel: &str) -> Option<u64> {
+        let listed = self.find(rel)?;
+        match &self.kind {
+            Kind::Dir(root) => std::fs::metadata(root.join(listed)).ok().map(|m| m.len()),
+            Kind::Zip(_, map) => map.get(listed).map(|e| e.usize),
+        }
     }
 
     pub fn files(&self) -> &[String] {
@@ -133,8 +172,36 @@ mod tests {
 
 /// A .rar or .7z.
 pub fn is_packed(path: &Path) -> bool {
-    let name = path.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
-    path.is_file() && (name.ends_with(".rar") || name.ends_with(".7z"))
+    path.is_file() && !matches!(sniff(path), Packed::Zip)
+}
+
+/// What an archive really is, by its first bytes (a ".zip" is sometimes a tar or a rar renamed).
+#[derive(PartialEq, Clone, Copy)]
+enum Packed {
+    Zip,
+    Rar,
+    SevenZ,
+    /// Anything else: tar, gzip... (Windows' tar reads them)
+    Other,
+}
+
+fn sniff(path: &Path) -> Packed {
+    let mut head = [0u8; 8];
+    let n = std::fs::File::open(path).and_then(|mut f| std::io::Read::read(&mut f, &mut head)).unwrap_or(0);
+    let head = &head[..n];
+    if head.starts_with(b"PK") {
+        Packed::Zip
+    } else if head.starts_with(b"Rar!") {
+        Packed::Rar
+    } else if head.starts_with(&[0x37, 0x7a, 0xbc, 0xaf, 0x27, 0x1c]) {
+        Packed::SevenZ
+    } else if n == 0 {
+        Packed::Zip
+    } else {
+        // (an extension is all there is to go by for an empty or odd file)
+        let ext = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+        if ext == "zip" && head.len() < 4 { Packed::Zip } else { Packed::Other }
+    }
 }
 
 // unrar's C++ reads the registry and process tokens (advapi32), which its crate does not link
@@ -162,8 +229,11 @@ fn inside(dir: &Path, name: &str) -> Option<PathBuf> {
 
 /// Unpacks a .rar (RarLab's unrar) or .7z (a Rust reader) into `dir`.
 fn unpack_here(path: &Path, dir: &Path) -> Result<(), String> {
-    let is_7z = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("7z"));
-    if is_7z {
+    let kind = sniff(path);
+    if kind == Packed::Other {
+        return Err("not a rar or 7z".into());
+    }
+    if kind == Packed::SevenZ {
         return sevenz_rust2::decompress_file_with_extract_fn(path, dir, |entry, reader, _| {
             if let Some(to) = inside(dir, entry.name()) {
                 sevenz_rust2::default_entry_extract_fn(entry, reader, &to)
@@ -238,4 +308,18 @@ fn unpack(path: &Path) -> io::Result<PathBuf> {
     }
     std::fs::write(dir.join(".done"), b"")?;
     Ok(dir)
+}
+
+#[cfg(test)]
+mod archive_tests {
+    use super::*;
+
+    #[test]
+    fn archive_names_stay_inside() {
+        let d = Path::new("C:/x");
+        assert_eq!(inside(d, "Mod/a.ini"), Some(Path::new("C:/x").join("Mod").join("a.ini")));
+        assert_eq!(inside(d, "../evil.dll"), None);
+        assert_eq!(inside(d, "C:\\Windows\\evil.dll"), None);
+        assert_eq!(inside(d, "/"), None);
+    }
 }
