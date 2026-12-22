@@ -437,6 +437,63 @@ fn run(ini: &Ini, lines: &[Line], vars: &mut HashMap<String, f64>, st: &mut Stat
     }
 }
 
+/// The ini, plus sections that draw the parts exported next to it but not drawn by it, when Huss does not know the
+/// character: a mod that keeps the game's own face (a texture swap in a second ini) still ships the face it was made
+/// with as <Name>FacePosition.buf and <Name>FaceA.ib. With no original to take the face from, those are drawn.
+fn with_leftovers(src: &Source, dir: &str, text: &str) -> String {
+    let lower = text.to_lowercase();
+    let hashes: Vec<String> = lower.lines().filter_map(|l| l.trim().strip_prefix("hash")).filter_map(|r| r.trim_start().strip_prefix('=')).map(|h| h.trim().to_string()).collect();
+    if library::match_agent(&hashes).is_some() {
+        return text.to_string();
+    }
+    let rel = |f: &str| f.strip_prefix(dir).map(|r| r.trim_start_matches('/').to_string());
+    let here: Vec<(String, String)> = src.files().iter().filter(|f| source::parent(f) == dir).filter_map(|f| rel(f).map(|r| (r.to_lowercase(), r))).collect();
+    let mut out = text.to_string();
+    for (l, file) in &here {
+        let Some(comp) = l.strip_suffix("position.buf") else { continue };
+        if comp.is_empty() || lower.contains(&format!("[resource{comp}position]")) {
+            continue;
+        }
+        let name = &file[..comp.len()];
+        let Some(n) = src.read(&source::join(dir, file)).ok().map(|b| b.len() / 40).filter(|&n| n > 0) else { continue };
+        out += &format!("\n[Resource{name}Position]\ntype = Buffer\nstride = 40\nfilename = {file}\n");
+        for (kind, min) in [("Texcoord", 8), ("Blend", 32)] {
+            if let Some((_, f)) = here.iter().find(|(x, _)| *x == format!("{comp}{}.buf", kind.to_lowercase()))
+                && let Some(len) = src.read(&source::join(dir, f)).ok().map(|b| b.len())
+                && len % n == 0
+                && len / n >= min
+            {
+                out += &format!("[Resource{name}{kind}]\ntype = Buffer\nstride = {}\nfilename = {f}\n", len / n);
+            }
+        }
+        // its colour map: <Name><Part>Diffuse.dds anywhere under the mod's folder (not an eyebrow variant's copy)
+        let diffuse = |part: &str| {
+            let want = format!("{comp}{part}diffuse.dds");
+            let mut c: Vec<String> = src.files().iter().filter_map(|f| rel(f)).filter(|r| r.to_lowercase().rsplit('/').next() == Some(want.as_str())).collect();
+            c.sort_by_key(|r| (r.to_lowercase().contains("eyebrow"), r.len()));
+            c.into_iter().next()
+        };
+        for (l2, ib) in &here {
+            let Some(part) = l2.strip_prefix(comp).and_then(|r| r.strip_suffix(".ib")) else { continue };
+            if part.len() != 1 {
+                continue;
+            }
+            let p = &ib[comp.len()..comp.len() + 1];
+            out += &format!("[Resource{name}{p}IB]\ntype = Buffer\nformat = DXGI_FORMAT_R32_UINT\nfilename = {ib}\n");
+            let tex = diffuse(part).or_else(|| diffuse("a"));
+            if let Some(t) = &tex {
+                out += &format!("[Resource{name}{p}Diffuse]\nfilename = {t}\n");
+            }
+            out += &format!("[TextureOverride{name}{p}Leftover]\nib = Resource{name}{p}IB\n");
+            if tex.is_some() {
+                out += &format!("Resource\\ZZMI\\Diffuse = ref Resource{name}{p}Diffuse\n");
+            }
+            out += &format!("; {name}{p}\ndrawindexed = auto\n");
+        }
+    }
+    out
+}
+
 /// What one TextureOverride group (sections sharing a hash and first index) did.
 struct GroupInfo {
     hash: Option<String>,
@@ -455,8 +512,8 @@ struct GroupInfo {
 /// come from the asset repo (fetched once), with the mod's textures on them.
 pub fn load_mod(src: &Source, ini_rel: &str, name: &str, step: Option<Box<dyn Fn(&str) + Send>>) -> Result<Loaded, String> {
     let text = src.read(ini_rel).map_err(|e| e.to_string())?;
-    let ini = Ini::parse(&String::from_utf8_lossy(&text));
     let dir = source::parent(ini_rel).to_string();
+    let ini = Ini::parse(&with_leftovers(src, &dir, &String::from_utf8_lossy(&text)));
     let file_of = |section: &str| -> Option<String> {
         let f = ini.get(section, "filename")?;
         source::normalize(&source::join(&dir, f.trim_matches('"')))
@@ -682,7 +739,16 @@ pub fn load_mod(src: &Source, ini_rel: &str, name: &str, step: Option<Box<dyn Fn
         None if comps.is_empty() => {
             return Err("This mod only changes textures, and Huss does not know which character it is for, so there is no model to show.".into());
         }
-        None => {}
+        None => {
+            // a face with no maps of its own (one drawn from the leftover files, see with_leftovers): lit flat, as the
+            // game keeps a face, not with the body's light
+            for p in b.model.parts.iter_mut().filter(|p| p.name.to_lowercase().contains("face") && p.normal_tex.is_none()) {
+                if p.game_material.as_ref().is_none_or(|g| g.light_tex.is_none()) {
+                    p.game_material = None;
+                    p.flat = true;
+                }
+            }
+        }
     }
     b.finish()
 }

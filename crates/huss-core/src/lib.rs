@@ -4,6 +4,7 @@
 //! ever see the types in this crate, never a game's own formats.
 
 pub mod adapter;
+pub mod bc6h;
 pub mod anim;
 pub mod hash;
 pub mod model;

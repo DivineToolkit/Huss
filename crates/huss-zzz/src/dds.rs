@@ -1,4 +1,4 @@
-//! DDS textures as ZZMI mods ship them (BC7 sRGB for colour, BC1/BC3/BC5 and plain RGBA8 too): the top mip,
+//! DDS textures as ZZMI mods ship them (BC7 sRGB for colour, BC1/BC3/BC5, BC6H and plain RGBA8 too): the top mip,
 //! decoded to RGBA8.
 
 use huss_core::model::Image;
@@ -14,10 +14,19 @@ enum Fmt {
     Bc3,
     Bc4,
     Bc5,
+    Bc6u,
+    Bc6s,
     Bc7,
     Rgba8,
     Bgra8,
     Bgrx8,
+}
+
+/// A half float as 0..255.
+fn half(h: u16) -> u8 {
+    let (e, m) = ((h >> 10) & 0x1f, (h & 0x3ff) as f32);
+    let v = if h & 0x8000 != 0 { 0.0 } else if e == 0 { m / 1024.0 / 16384.0 } else if e == 31 { 1.0 } else { (1.0 + m / 1024.0) * 2f32.powi(e as i32 - 15) };
+    (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8
 }
 
 /// Decodes a .dds. `alpha`: keep the alpha channel (else it reads 255: a ZZZ colour map's alpha is a mask for
@@ -40,6 +49,8 @@ pub fn decode(bytes: &[u8], alpha: bool) -> Result<Image, String> {
             76..=78 => Fmt::Bc3,
             79..=81 => Fmt::Bc4,
             82..=84 => Fmt::Bc5,
+            95 => Fmt::Bc6u,
+            96 => Fmt::Bc6s,
             97..=99 => Fmt::Bc7,
             27..=32 => Fmt::Rgba8,
             87 | 90 | 91 => Fmt::Bgra8,
@@ -70,7 +81,7 @@ pub fn decode(bytes: &[u8], alpha: bool) -> Result<Image, String> {
     let block = |b: usize| width.div_ceil(4) * height.div_ceil(4) * b;
     let need = match fmt {
         Fmt::Bc1 | Fmt::Bc4 => block(8),
-        Fmt::Bc2 | Fmt::Bc3 | Fmt::Bc5 | Fmt::Bc7 => block(16),
+        Fmt::Bc2 | Fmt::Bc3 | Fmt::Bc5 | Fmt::Bc6u | Fmt::Bc6s | Fmt::Bc7 => block(16),
         _ => width * height * 4,
     };
     if data.len() < need {
@@ -79,6 +90,9 @@ pub fn decode(bytes: &[u8], alpha: bool) -> Result<Image, String> {
     let data = &data[..need];
     let mut rgba: Vec<u8> = match fmt {
         Fmt::Rgba8 => data.to_vec(),
+        // half floats (huss_core's decoder: the crate's panics on some blocks), read as 0..1: light and material maps
+        // keep their values in that range
+        Fmt::Bc6u | Fmt::Bc6s => huss_core::bc6h::decode(data, width, height)?.iter().flat_map(|p| [half(p[0]), half(p[1]), half(p[2]), 255]).collect(),
         Fmt::Bgra8 | Fmt::Bgrx8 => data.chunks_exact(4).flat_map(|c| [c[2], c[1], c[0], if fmt == Fmt::Bgrx8 { 255 } else { c[3] }]).collect(),
         _ => {
             let mut px = vec![0u32; width * height];

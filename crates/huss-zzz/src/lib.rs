@@ -117,7 +117,10 @@ pub fn prepare(path: &Path) -> Result<Prepared, String> {
         if !text.contains("[textureoverride") {
             continue;
         }
-        if !(text.contains("drawindexed") || text.contains(".ib")) {
+        // it draws when an override binds an index buffer or draws (a resource list naming .ib files is not enough:
+        // a texture-only ini copied next to the full mod keeps the full mod's resource list)
+        let draws = text.lines().map(str::trim).any(|l| ["drawindexed", "draw ", "draw=", "ib ", "ib="].iter().any(|k| l.starts_with(k)) && !l.starts_with("ib = null"));
+        if !draws {
             // a texture-only mod opens on the original character when Huss knows whose hashes these are
             let hashes: Vec<String> = text.lines().filter_map(|l| l.trim().strip_prefix("hash")).filter_map(|r| r.trim_start().strip_prefix('=')).map(|h| h.trim().to_string()).collect();
             if library::match_agent(&hashes).is_none() {

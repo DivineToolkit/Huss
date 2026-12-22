@@ -12,7 +12,7 @@ mod m4;
 pub mod maps;
 pub mod map_scene;
 mod bc;
-pub mod bc6h;
+pub use huss_core::bc6h;
 pub mod mapglb;
 pub mod mapmat;
 pub mod mapnative;
