@@ -95,6 +95,11 @@ impl Agent {
         out
     }
 
+    /// Whether the game draws this agent with `hash`.
+    pub fn has_hash(&self, hash: &str) -> bool {
+        self.hashes().any(|h| h.eq_ignore_ascii_case(hash))
+    }
+
     /// Every hash the game draws this agent with.
     fn hashes(&self) -> impl Iterator<Item = &str> {
         self.components.iter().flat_map(|c| [Some(&c.ib), c.position_vb.as_ref(), c.blend_vb.as_ref(), c.texcoord_vb.as_ref(), c.draw_vb.as_ref()].into_iter().flatten()).map(|s| s.as_str()).filter(|s| !s.is_empty())
