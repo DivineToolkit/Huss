@@ -245,7 +245,7 @@ impl Builder {
         for (p, n) in self.model.parts.iter_mut().zip(nice_names(&names)) {
             p.name = n;
         }
-        Ok(Loaded { model: self.model, warnings: self.warnings, clips })
+        Ok(Loaded { agent: self.agent.clone(), model: self.model, warnings: self.warnings, clips })
     }
 }
 
@@ -289,6 +289,8 @@ pub struct Loaded {
     pub model: Model,
     pub warnings: Vec<String>,
     pub clips: Vec<huss_core::anim::Clip>,
+    /// The agent it is (the index's name, "Pheony"), when Huss knows.
+    pub agent: Option<String>,
 }
 
 /// Names for the Parts list: the agent's name they all start with goes ("BelleBodyA" -> "Body A"), words are

@@ -284,6 +284,7 @@ fn main() {
             deadlock::deadlock_load_model,
             deadlock::deadlock_load_animations,
             zzz::zzz_load_animations,
+            zzz::zzz_agent_icon,
             deadlock::deadlock_skin,
             deadlock::deadlock_decoder_status,
             deadlock::deadlock_maps,

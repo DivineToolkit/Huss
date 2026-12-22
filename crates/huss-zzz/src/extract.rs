@@ -48,6 +48,16 @@ pub struct Entry {
     /// (made by scripts/zzz-weapon-index.py).
     #[serde(default)]
     pub weapon: Option<Weapon>,
+    /// The agent's round icon in the game (`IconRoleCircle1641`) and the Blocks file holding it
+    /// (made by scripts/zzz-icon-index.py).
+    #[serde(default)]
+    pub icon: Option<Icon>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct Icon {
+    pub name: String,
+    pub blk: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -377,6 +387,29 @@ pub fn extract_weapon(agent: &str, dir: &Path, step: &dyn Fn(&str)) -> Result<()
     let r = weapon_into(&exe, &blocks, e, &work.join("in"), &work.join("out"), dir);
     let _ = std::fs::remove_dir_all(&work);
     r
+}
+
+/// The agent's round icon from the game (read once, then kept in the cache's `icons` folder).
+pub fn agent_icon(agent: &str) -> Result<huss_core::model::Image, String> {
+    let icon = entry(agent).and_then(|e| e.icon.as_ref()).ok_or("Huss does not know this agent's icon.")?;
+    let dir = library::cache_dir().join("icons");
+    let png = dir.join(format!("{}.png", icon.name));
+    if !png.is_file() {
+        let blocks = game_blocks().ok_or("Zenless Zone Zero is not installed where Huss can find it.")?;
+        let exe = tool(&|_: &str| {})?;
+        let work = library::cache_dir().join("work").join(format!("{}-icon", icon.name));
+        let (inp, out) = (work.join("in"), work.join("out"));
+        stage(&blocks, &[icon.blk.as_str()].into_iter().collect(), &inp)?;
+        run(&exe, &inp, &out, "Texture2D", &format!("^{}$", exact(&icon.name)), false)?;
+        let got = files_with(&out, "png").into_iter().next().ok_or_else(|| "The game file reader found no icon for this agent.".to_string());
+        let r = got.and_then(|f| {
+            std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+            std::fs::copy(&f, &png).map(|_| ()).map_err(|e| format!("{}: {e}", png.display()))
+        });
+        let _ = std::fs::remove_dir_all(&work);
+        r?;
+    }
+    crate::material::read_png(&png, false)
 }
 
 /// A regex alternative for an exact name.

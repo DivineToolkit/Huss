@@ -684,7 +684,7 @@ pub fn load_clips(dir: &Path, rig: &GameRig) -> (Vec<Clip>, Vec<String>) {
             Err(e) => warn.push(e),
         }
     }
-    hold_weapon(&mut clips, rig);
+    weapon_in_use(&mut clips, rig);
     // the face expressions ("Facial" clips) hold the body in its rest pose: the game plays them over the
     // body's own clip, so here they keep only the head and what hangs on it, and take the idle for the rest
     let head = rig.bones.iter().position(|b| b.name.eq_ignore_ascii_case("Bip001 Head"));
@@ -740,53 +740,33 @@ pub fn load_clips(dir: &Path, rig: &GameRig) -> (Vec<Clip>, Vec<String>) {
     (clips, warn)
 }
 
-/// The weapon's bones ("Skn_R_Wpn_01", "Loc_LWpn_RHand", ...) sit beside the body in the bind pose; only the combat
-/// clips key them into the hands, and the city and gallery idles leave them out or park them out of sight. Every clip
-/// that does not hold the weapon takes the grip of the agent's own combat idle (its first frame), so it stays in hand.
-fn hold_weapon(clips: &mut [Clip], rig: &GameRig) {
+/// The weapon's bones ("Skn_R_Wpn_01", "Loc_LWpn_RHand", ...) sit beside the body in the bind pose: a clip that uses
+/// the weapon (combat, the agent screen) keys them into the hands; one that does not (story, city) leaves them out or
+/// parks them out of sight. So a clip that does not hold the weapon hides it, as the game does: its bones shrink to
+/// nothing.
+fn weapon_in_use(clips: &mut [Clip], rig: &GameRig) {
     let wpn = |b: &Bone| b.name.to_lowercase().contains("wpn");
     let weapon: std::collections::HashSet<u32> = rig.bones.iter().filter(|b| wpn(b)).map(|b| b.hash).collect();
     if weapon.is_empty() {
         return;
     }
-    // the bones that carry it: weapon bones hung on a body bone ("Loc_" ones are the game's helpers)
-    let roots: Vec<u32> = rig.bones.iter()
-        .filter(|b| wpn(b) && !b.name.to_lowercase().starts_with("loc") && b.parent >= 0 && !wpn(&rig.bones[b.parent as usize]))
-        .map(|b| b.hash)
-        .collect();
-    // of those, the ones the rest hangs from (a sword's root; a ribbon's loose bones reach far from the hand)
+    // the weapon bones hung on a body bone (everything else of the weapon hangs from these)
+    let hung: Vec<u32> = rig.bones.iter().filter(|b| wpn(b) && b.parent >= 0 && !wpn(&rig.bones[b.parent as usize])).map(|b| b.hash).collect();
+    // of those, the ones that carry a weapon: not the game's helpers ("Loc_"), and when some have weapon bones under
+    // them (a sword's root), only those (a ribbon's loose bones reach far from the hand)
+    let roots: Vec<u32> = hung.iter().copied().filter(|&h| rig.bones.iter().any(|b| b.hash == h && !b.name.to_lowercase().starts_with("loc"))).collect();
     let carries = |h: u32| rig.bones.iter().any(|b| b.parent >= 0 && rig.bones[b.parent as usize].hash == h && wpn(b));
     let roots: Vec<u32> = if roots.iter().any(|&h| carries(h)) { roots.into_iter().filter(|&h| carries(h)).collect() } else { roots };
-    let keyed = |c: &Clip| c.tracks.iter().filter(|t| weapon.contains(&t.bone_hash)).count();
     let holds = |c: &Clip| {
         !roots.is_empty() && roots.iter().all(|h| c.track_of(*h).and_then(|k| c.sample(k, 0.0).t).is_some_and(|t| len3(t.map(f64::from)) < 80.0))
     };
-    let grip = {
-        let l = |c: &Clip| c.name.to_lowercase();
-        let ok = |c: &&Clip| holds(c) && keyed(c) * 2 >= weapon.len();
-        clips.iter().filter(ok).find(|c| l(c) == "idle loop")
-            .or_else(|| clips.iter().filter(ok).filter(|c| l(c).contains("idle")).min_by_key(|c| l(c)))
-            .or_else(|| clips.iter().filter(ok).max_by_key(|c| keyed(c)))
-    };
-    let Some(grip) = grip else { return };
-    fn one<T: Default>(v: Option<T>) -> Keys<T> {
-        v.map_or_else(Keys::default, |v| Keys { times: vec![0.0], values: vec![v] })
-    }
-    let pose: Vec<Track> = grip.tracks.iter().enumerate().filter(|(_, t)| weapon.contains(&t.bone_hash)).map(|(i, t)| {
-        let s = grip.sample(i, 0.0);
-        Track {
-            bone_hash: t.bone_hash,
-            t: if t.t.values.is_empty() { Keys::default() } else { one(s.t) },
-            r: if t.r.values.is_empty() { Keys::default() } else { one(s.r) },
-            s: if t.s.values.is_empty() { Keys::default() } else { one(s.s) },
-        }
-    }).collect();
+    let gone = |h: u32| Track { bone_hash: h, s: Keys { times: vec![0.0], values: vec![[1e-4; 3]] }, ..Default::default() };
     for c in clips.iter_mut() {
         if holds(c) {
             continue;
         }
         c.tracks.retain(|t| !weapon.contains(&t.bone_hash));
-        c.tracks.extend(pose.iter().cloned());
+        c.tracks.extend(hung.iter().map(|&h| gone(h)));
         c.tracks.sort_by_key(|t| t.bone_hash);
     }
 }

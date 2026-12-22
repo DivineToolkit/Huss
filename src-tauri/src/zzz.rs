@@ -12,6 +12,8 @@ pub struct ZzzState {
     skin: Mutex<Option<Prepared>>,
     /// The animations of the model last loaded.
     clips: Mutex<Vec<huss_core::anim::Clip>>,
+    /// The agent of the model last loaded, when Huss knows it.
+    agent: Mutex<Option<String>>,
     /// Whether the open skin is a ZZZ one (load_model routes by it).
     active: AtomicBool,
 }
@@ -53,6 +55,7 @@ pub async fn load_model_bytes(app: &tauri::AppHandle, id: usize) -> Result<Vec<u
         // the game's own animations when the agent's rig was extracted, else Huss's standing loops
         let l = prep.load_full(id, Some(step))?;
         *st.clips.lock().unwrap() = l.clips;
+        *st.agent.lock().unwrap() = l.agent;
         Ok::<_, String>((huss_core::pack::pack(&l.model), l.warnings))
     })
     .await
@@ -69,4 +72,17 @@ pub fn zzz_load_animations(app: tauri::AppHandle) -> Result<tauri::ipc::Response
     let st = app.state::<ZzzState>();
     let clips = st.clips.lock().unwrap();
     Ok(tauri::ipc::Response::new(huss_core::pack::pack_clips(&clips)))
+}
+
+/// The in-game round icon of the agent last loaded (from the player's own game files, read once): u32 width,
+/// u32 height, RGBA. An error when Huss does not know the agent or the game is not installed.
+#[tauri::command]
+pub async fn zzz_agent_icon(app: tauri::AppHandle) -> Result<tauri::ipc::Response, String> {
+    let agent = app.state::<ZzzState>().agent.lock().unwrap().clone().ok_or("Huss does not know this character.")?;
+    let img = tauri::async_runtime::spawn_blocking(move || huss_zzz::extract::agent_icon(&agent)).await.map_err(|e| e.to_string())??;
+    let mut out = Vec::with_capacity(8 + img.rgba.len());
+    out.extend_from_slice(&img.width.to_le_bytes());
+    out.extend_from_slice(&img.height.to_le_bytes());
+    out.extend_from_slice(&img.rgba);
+    Ok(tauri::ipc::Response::new(out))
 }

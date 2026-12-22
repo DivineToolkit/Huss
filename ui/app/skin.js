@@ -237,12 +237,36 @@ function buildFormRow() {
 /* ------------------------------------------------------------ recent skins and the skin menu */
 
 let recent = [];
-/** ZZZ has no game portraits: its card and recent-list picture is a render of the loaded character's own face
- *  (head and shoulders, front, as the skin opens). Lower-case path -> PNG data URL, kept across runs. */
+/** ZZZ's card and recent-list picture: the agent's round icon from the game when Huss knows the agent, else a
+ *  render of the loaded character's own face (head and shoulders, front, as the skin opens).
+ *  Lower-case path -> PNG data URL, kept across runs. */
 let faces = {};
+/** The game's round icon of the agent just loaded, as a 112 px PNG data URL, or null. */
+async function zzzIcon() {
+  try {
+    const buf = await ctx.invoke('zzz_agent_icon');
+    const dv = new DataView(buf), w = dv.getUint32(0, true), h = dv.getUint32(4, true);
+    const src = document.createElement('canvas'); src.width = w; src.height = h;
+    src.getContext('2d').putImageData(new ImageData(new Uint8ClampedArray(buf, 8, w * h * 4), w, h), 0, 0);
+    const c = document.createElement('canvas'); c.width = c.height = 112;
+    const g = c.getContext('2d'); g.imageSmoothingQuality = 'high';
+    g.drawImage(src, 0, 0, w, h, 0, 0, 112, 112);
+    return c.toDataURL('image/png');
+  } catch { return null; }
+}
+function keepFace(key, url) {
+  faces[key] = url;
+  const keep = new Set(recent.map((r) => r.toLowerCase()).concat(key));
+  for (const k of Object.keys(faces)) if (!keep.has(k)) delete faces[k];
+  setKey('zzzFaces3', faces);
+  buildRecent();
+  return url;
+}
 async function zzzFace(root) {
   const key = root.toLowerCase();
   if (faces[key]) return faces[key];
+  const icon = await zzzIcon();
+  if (icon) return keepFace(key, icon);
   try {
     // after the opening pose has reached the rig (a render before it frames the bind pose, far too wide)
     await nextFrame(); await nextFrame();
@@ -257,12 +281,7 @@ async function zzzFace(root) {
     // the head-and-shoulders view is 224 px; the face sits in its top-centre 136 px square
     const side = Math.round(pic.width * 0.61), x0 = Math.round((pic.width - side) / 2);
     g.drawImage(src, x0, Math.round(pic.height * 0.02), side, side, 0, 0, 112, 112);
-    faces[key] = c.toDataURL('image/png');
-    const keep = new Set(recent.map((r) => r.toLowerCase()).concat(key));
-    for (const k of Object.keys(faces)) if (!keep.has(k)) delete faces[k];
-    setKey('zzzFaces2', faces);
-    buildRecent();
-    return faces[key];
+    return keepFace(key, c.toDataURL('image/png'));
   } catch (e) { console.warn(e); return null; }
 }
 function showFace(src, title) {
@@ -296,7 +315,7 @@ export async function loadRecent() {
   recent = Array.isArray(list) ? list.filter((x) => typeof x === 'string') : [];
   const who = await getKey('recentWho');
   recentWho = who && typeof who === 'object' ? who : {};
-  const f = await getKey('zzzFaces2');
+  const f = await getKey('zzzFaces3');
   faces = f && typeof f === 'object' ? f : {};
   if (last && !recent.some((r) => r.toLowerCase() === String(last).toLowerCase())) recent.unshift(last);
   buildSkinMenu();
