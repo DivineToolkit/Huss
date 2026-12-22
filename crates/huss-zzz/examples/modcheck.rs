@@ -13,8 +13,28 @@ fn main() {
         for t in prep.looks(i) {
             println!("   look {} ({}): {:?} start {}", t.label, t.var, t.names, t.start);
         }
+        // ID=1: how each ini scores as which character (huss_zzz::identify)
+        if std::env::var("ID").is_ok() {
+            let inis: Vec<String> = match &m.kind {
+                huss_zzz::Kind::Mod(r) => vec![r.clone()],
+                huss_zzz::Kind::Pack { inis, .. } => inis.clone(),
+                _ => vec![],
+            };
+            for r in inis {
+                let text = String::from_utf8_lossy(&prep.source.read(&r).unwrap_or_default()).into_owned();
+                println!("   id {r}: {}", huss_zzz::identify::explain(&huss_zzz::ini::Ini::parse(&text), &r));
+            }
+        }
         match prep.load_look(i, None, &look) {
-            Ok(l) => println!("   -> {} parts: {:?}\n   warnings {:?}", l.model.parts.len(), l.model.parts.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), l.warnings),
+            Ok(l) if std::env::var_os("IMAGES").is_some() => {
+                let px: usize = l.model.images.iter().map(|i| i.width as usize * i.height as usize).sum();
+                let mut seen = std::collections::HashSet::new();
+                let dup = l.model.images.iter().filter(|i| !seen.insert((i.width, i.height, i.rgba.len(), i.rgba.iter().step_by(4099).take(64).copied().collect::<Vec<u8>>()))).count();
+                println!("   images {} ({} Mpx, {} MB rgba), duplicates {dup}", l.model.images.len(), px / 1_000_000, px * 4 / 1_000_000);
+                for i in &l.model.images { if i.width >= 2048 { print!("{}x{} ", i.width, i.height); } }
+                println!();
+            }
+            Ok(l) => println!("   -> agent {:?} {} parts: {:?}\n   warnings {:?}", l.agent, l.model.parts.len(), l.model.parts.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), l.warnings),
             Err(e) => println!("   -> ERROR {e}"),
         }
     }
