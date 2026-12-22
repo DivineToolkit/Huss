@@ -336,7 +336,6 @@ fn nice_names(names: &[String]) -> Vec<String> {
 
 /* ------------------------------------------------------------------ ZZMI mods */
 
-/// A component's vertex buffers, read once.
 /// A resource name and the ".<look>" after it: the GIMI merger numbers each look's copy of a resource in a merged
 /// mod ("resourceellenbodyaib.2" -> ("resourceellenbodyaib", ".2")), and some modders name them (".full", ".front").
 /// A part's position, index and texture resources of one look share it.
@@ -345,15 +344,6 @@ fn split_tag(s: &str) -> (&str, &str) {
         Some((a, n)) if !a.is_empty() && !n.is_empty() && n.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') => (a, &s[a.len()..]),
         _ => (s, ""),
     }
-}
-
-struct Component {
-    /// Lower-case name ("bellebody").
-    name: String,
-    /// The look number the GIMI merger puts after each of a merged mod's resources (".1"), else "".
-    tag: String,
-    first: u32,
-    count: u32,
 }
 
 /// One `drawindexed` the mod makes, with what was bound when it ran.
@@ -370,6 +360,8 @@ struct Draw {
     maps: [Option<String>; 3],
     /// The comment above it (XXMI Tools writes the Blender object's name there).
     label: Option<String>,
+    /// The vertex buffers bound with it (see `State::vb`).
+    vb: [Vec<String>; 3],
 }
 
 #[derive(Default, Clone)]
@@ -380,6 +372,42 @@ struct State {
     diffuse: Option<String>,
     maps: [Option<String>; 3],
     label: Option<String>,
+    /// The vertex buffers bound (vb0 positions, vb1 texture coordinates, vb2 skinning) as lower-case resource
+    /// names: the one bound last first, then those bound in branches that may run in game but were not taken
+    /// (`elif DRAW_TYPE == 1`), as fallbacks.
+    vb: [Vec<String>; 3],
+    /// How many vertices the bound buffers hold, as `draw = <n>, 0` or `override_vertex_count` says.
+    vcount: Option<u32>,
+}
+
+/// What running a mod's sections gives, besides each group's state.
+#[derive(Default)]
+struct Out {
+    draws: Vec<Draw>,
+    /// `ResourceA = ref ResourceB` (or `copy`) as run: a -> b, the last one run.
+    aliases: HashMap<String, String>,
+    /// `ResourceA = copy vb0` where the game binds that buffer, not the mod: (a, the slot, the index buffer bound
+    /// then). A is the buffer the mod binds for that index buffer, found once all is run.
+    copied: Vec<(String, usize, Option<String>)>,
+}
+
+/// One `if` as `run` walks it.
+struct Frame {
+    /// The branch Huss takes runs.
+    on: bool,
+    /// A branch of this `if` was taken.
+    taken: bool,
+    /// The enclosing branch is taken.
+    parent: bool,
+    /// Its condition is one only the game knows.
+    unknown: bool,
+    /// The branch may run in game: its condition is not known to be false and no branch before it is known to
+    /// run. What it binds as vertex buffers is kept as a fallback (a mod binds vb0 under `elif DRAW_TYPE == 1`
+    /// after an `if DRAW_TYPE == 2` Huss takes).
+    loose: bool,
+    loose_parent: bool,
+    /// A branch of this `if` is known to run: none after it does.
+    settled: bool,
 }
 
 /// The names ZZMI binds the data maps by, in Maps order.
@@ -388,45 +416,81 @@ const MAP_SLOTS: [&str; 3] = ["lightmap", "materialmap", "normalmap"];
 /// The resource a value names: `ref ResourceX`, `copy ResourceX` or `ResourceX` -> "resourcex".
 fn resource_name(v: &str) -> String {
     let v = v.trim();
-    let v = v.strip_prefix("ref ").or_else(|| v.strip_prefix("copy ")).unwrap_or(v);
+    let v = v.strip_prefix("ref ").or_else(|| v.strip_prefix("copy_desc ")).or_else(|| v.strip_prefix("copy ")).unwrap_or(v);
     v.trim().to_lowercase()
 }
 
-fn run(ini: &Ini, lines: &[Line], vars: &mut HashMap<String, f64>, st: &mut State, draws: &mut Vec<Draw>, depth: u32) {
-    // (branch on, a branch already taken, enclosing branch on, its condition only the game knows). A branch on
-    // something only the game knows (`if vb2->stride == 32`, another mod's variable) is taken, so what it draws
-    // shows, but what it sets is not kept: such checks look for other mods (`$toota = 1` when an add-on is there)
-    // and would switch the mod to parts that are not in it.
-    let mut stack: Vec<(bool, bool, bool, bool)> = Vec::new();
-    let on = |s: &Vec<(bool, bool, bool, bool)>| s.last().is_none_or(|f| f.0);
+/// `vb0`..`vb2 = ResourceX`, `draw = <n>, 0` and `override_vertex_count = <n>` into `st` (`strong`: in a branch
+/// Huss takes, else a fallback). False when the line is none of those.
+fn bind(st: &mut State, key: &str, v: &str, strong: bool) -> bool {
+    if let Some(k) = key.strip_prefix("vb").and_then(|n| n.parse::<usize>().ok()).filter(|&k| k < 3) {
+        let r = resource_name(v);
+        if r.starts_with("resource") && !r.contains('\\') {
+            let list = &mut st.vb[k];
+            if strong {
+                list.retain(|x| *x != r);
+                list.insert(0, r);
+            } else if !list.contains(&r) {
+                list.push(r);
+            }
+        }
+        return true;
+    }
+    if key == "draw" || key == "override_vertex_count" {
+        if let Some(n) = v.split(',').next().and_then(|n| n.trim().parse::<u32>().ok()).filter(|&n| n > 0)
+            && (strong || st.vcount.is_none())
+        {
+            st.vcount = Some(n);
+        }
+        return true;
+    }
+    false
+}
+
+fn run(ini: &Ini, lines: &[Line], vars: &mut HashMap<String, f64>, st: &mut State, out: &mut Out, depth: u32) {
+    // A branch on something only the game knows (`if vb2->stride == 32`, another mod's variable) is taken, so what
+    // it draws shows, but what it sets is not kept: such checks look for other mods (`$toota = 1` when an add-on
+    // is there) and would switch the mod to parts that are not in it.
+    let mut stack: Vec<Frame> = Vec::new();
+    let on = |s: &Vec<Frame>| s.last().is_none_or(|f| f.on);
+    let loose = |s: &Vec<Frame>| s.last().is_none_or(|f| f.loose);
     let outer = st.guess;
     for l in lines {
-        st.guess = outer || stack.iter().any(|f| f.3);
+        st.guess = outer || stack.iter().any(|f| f.unknown);
         match l {
             Line::If(c) => {
-                let parent = on(&stack);
+                let (parent, lp) = (on(&stack), loose(&stack));
                 let e = ini::eval(c, vars);
                 let v = e.unwrap_or(true);
-                stack.push((parent && v, v, parent, e.is_none()));
+                stack.push(Frame { on: parent && v, taken: v, parent, unknown: e.is_none(), loose: lp && e != Some(false), loose_parent: lp, settled: e == Some(true) });
             }
             Line::ElseIf(c) => {
                 if let Some(f) = stack.last_mut() {
-                    let v = !f.1 && ini::eval(c, vars).unwrap_or(true);
-                    f.0 = f.2 && v;
-                    f.1 |= v;
+                    let e = ini::eval(c, vars);
+                    let v = !f.taken && e.unwrap_or(true);
+                    f.on = f.parent && v;
+                    f.taken |= v;
+                    f.loose = f.loose_parent && !f.settled && e != Some(false);
+                    f.settled |= e == Some(true);
                 }
             }
             Line::Else => {
                 if let Some(f) = stack.last_mut() {
-                    f.0 = f.2 && !f.1;
-                    f.1 = true;
+                    f.on = f.parent && !f.taken;
+                    f.taken = true;
+                    f.loose = f.loose_parent && !f.settled;
+                    f.settled = true;
                 }
             }
             Line::EndIf => {
                 stack.pop();
             }
+            Line::Set(k, v) if !on(&stack) => {
+                if loose(&stack) {
+                    bind(st, &k.to_lowercase(), v, false);
+                }
+            }
             _ if !on(&stack) => {}
-            // a look's name, from `pack_text`
             // a look's name, from `pack_text`
             Line::Comment(c) if c.starts_with("huss-look:") => {}
             Line::Comment(c) => {
@@ -443,7 +507,7 @@ fn run(ini: &Ini, lines: &[Line], vars: &mut HashMap<String, f64>, st: &mut Stat
                         let nums: Vec<i64> = v.split(',').filter_map(|n| n.trim().parse().ok()).collect();
                         let auto = v.trim().eq_ignore_ascii_case("auto");
                         if auto || nums.len() >= 2 {
-                            draws.push(Draw {
+                            out.draws.push(Draw {
                                 ib: ib.clone(),
                                 count: if auto { None } else { Some(nums[0].max(0) as u32) },
                                 start: if auto { 0 } else { nums[1].max(0) as u32 },
@@ -451,6 +515,7 @@ fn run(ini: &Ini, lines: &[Line], vars: &mut HashMap<String, f64>, st: &mut Stat
                                 diffuse: st.diffuse.clone(),
                                 maps: st.maps.clone(),
                                 label: st.label.take(),
+                                vb: st.vb.clone(),
                             });
                         }
                     }
@@ -458,12 +523,27 @@ fn run(ini: &Ini, lines: &[Line], vars: &mut HashMap<String, f64>, st: &mut Stat
                     if depth < 16
                         && let Some(s) = ini.section(v.trim())
                     {
-                        run(ini, &s.lines, vars, st, draws, depth + 1);
+                        run(ini, &s.lines, vars, st, out, depth + 1);
                     }
                 } else if key.ends_with("\\diffuse") || (key.starts_with("ps-t") && v.to_lowercase().contains("diffuse")) {
                     st.diffuse = Some(resource_name(v));
                 } else if let Some(k) = MAP_SLOTS.iter().position(|m| key.ends_with(&format!("\\{m}")) || (key.starts_with("ps-t") && v.to_lowercase().contains(m))) {
                     st.maps[k] = Some(resource_name(v));
+                } else if bind(st, &key, v, true) {
+                } else if key.starts_with("resource") && !key.contains('\\') {
+                    // one resource made another (a shape key's buffer filled from the base one)
+                    let r = resource_name(v);
+                    if r.starts_with("resource") && !r.contains('\\') && r != key {
+                        out.aliases.insert(key, r);
+                    } else if let Some(k) = r.strip_prefix("vb").and_then(|n| n.parse::<usize>().ok()).filter(|&k| k < 3) {
+                        // a copy of what is bound now (a clone of another part's vertices)
+                        match st.vb[k].first() {
+                            Some(b) => {
+                                out.aliases.insert(key, b.clone());
+                            }
+                            None => out.copied.push((key, k, st.ib.clone())),
+                        }
+                    }
                 } else if let Some(var) = key.strip_prefix('$').filter(|n| !n.contains('\\'))
                     && let Ok(n) = v.parse::<f64>()
                     && !st.guess
@@ -570,6 +650,245 @@ struct GroupInfo {
     diffuse: Option<String>,
     /// The light, material and normal maps it binds (files).
     maps: [Option<String>; 3],
+    /// The vertex buffers it binds (see `State::vb`).
+    vb: [Vec<String>; 3],
+    /// How many vertices they hold, when it says.
+    vcount: Option<u32>,
+    /// Its first section's name, lower case, without "textureoverride".
+    name: String,
+}
+
+/// A name cut to what parts of one component share: letters and digits only, without the endings of the
+/// sections a component's buffers are bound in ("NicoleBodyBlend", "NicoleBodyVertexLimitRaise" -> "nicolebody").
+fn stem(name: &str) -> String {
+    let mut s: String = name.to_lowercase().chars().filter(|c| c.is_alphanumeric()).collect();
+    const ENDS: [&str; 10] = ["vertexlimitraise", "preskinning", "position", "texcoord", "blend", "vlr", "pos", "ib", "vb", "uv"];
+    while let Some(e) = ENDS.iter().find(|e| s.len() > e.len() && s.ends_with(**e)) {
+        s.truncate(s.len() - e.len());
+    }
+    s
+}
+
+/// Whether `name` holds `hash` as a word of its own ("TextureOverride_VB_c209c22b_Body_Position", "c209c22b").
+fn has_token(name: &str, hash: &str) -> bool {
+    !hash.is_empty() && name.to_lowercase().split(|c: char| !c.is_ascii_alphanumeric()).any(|t| t == hash)
+}
+
+/// The resource a name ends at: one assigned another as run (`ResourceA = ref ResourceB`) goes to that one, else
+/// one with a file is itself, else an empty one goes to what fills it in lines Huss does not run (`[Present]`'s
+/// `ResourceA = copy_desc ResourceA.B`).
+fn resolve(name: &str, files: &HashMap<String, String>, aliases: &HashMap<String, String>, fills: &HashMap<String, Vec<String>>, depth: u32) -> Option<String> {
+    if depth > 16 {
+        return None;
+    }
+    if let Some(a) = aliases.get(name)
+        && let Some(r) = resolve(a, files, aliases, fills, depth + 1)
+    {
+        return Some(r);
+    }
+    if files.contains_key(name) {
+        return Some(name.to_string());
+    }
+    fills.get(name)?.iter().find_map(|f| resolve(f, files, aliases, fills, depth + 1))
+}
+
+/// A part's vertex buffers: positions, texture coordinates and skinning (resources holding a file).
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct VbSet {
+    pos: String,
+    tex: Option<String>,
+    blend: Option<String>,
+}
+
+/// The mod's vertex buffers, read when a part needs them.
+struct Buffers<'a> {
+    src: &'a Source,
+    ini: &'a Ini,
+    /// Lower-case resource name -> its file.
+    files: &'a HashMap<String, String>,
+    /// The size of each buffer looked at (None: it is not there).
+    sizes: HashMap<String, Option<usize>>,
+    /// Vertex counts the mod states for position buffers (`draw = <n>, 0` where it binds them).
+    hint: HashMap<String, u32>,
+    /// Each set of buffers added to the model: its first vertex and vertex count.
+    added: HashMap<VbSet, (u32, u32)>,
+}
+
+impl Buffers<'_> {
+    fn len(&mut self, res: &str, b: &mut Builder) -> Option<usize> {
+        if !self.sizes.contains_key(res) {
+            let got = self.files.get(res).and_then(|f| match self.src.size(f) {
+                Ok(x) => Some(x as usize),
+                Err(e) => {
+                    b.warnings.push(format!("{f}: {e}"));
+                    None
+                }
+            });
+            self.sizes.insert(res.to_string(), got);
+        }
+        self.sizes[res]
+    }
+
+    fn read(&mut self, res: &str, b: &mut Builder) -> Option<Vec<u8>> {
+        self.len(res, b)?;
+        let f = self.files.get(res)?;
+        match self.src.read(f) {
+            Ok(x) => Some(x),
+            Err(e) => {
+                b.warnings.push(format!("{f}: {e}"));
+                None
+            }
+        }
+    }
+
+    fn stride(&self, res: &str) -> Option<usize> {
+        self.ini.get(res, "stride").and_then(|v| v.trim().parse::<usize>().ok()).filter(|&v| v > 0)
+    }
+
+    /// A position buffer's stride: the section's, else its size over the vertex count the mod states, else 40.
+    fn pos_stride(&mut self, res: &str, b: &mut Builder) -> usize {
+        if let Some(s) = self.stride(res).filter(|&s| s >= 12) {
+            return s;
+        }
+        let hint = self.hint.get(res).copied();
+        let len = self.len(res, b).unwrap_or(0);
+        match hint {
+            Some(n) if len > 0 && len % n as usize == 0 && len / n as usize >= 12 => len / n as usize,
+            _ => 40,
+        }
+    }
+
+    /// How many vertices a position buffer holds (None: it would not read, or it is a texture).
+    fn count(&mut self, res: &str, b: &mut Builder) -> Option<u32> {
+        let f = self.files.get(res)?.to_lowercase();
+        if [".dds", ".png", ".jpg", ".jpeg", ".ib"].iter().any(|e| f.ends_with(e)) {
+            return None;
+        }
+        let stride = self.pos_stride(res, b);
+        let n = self.len(res, b)? / stride;
+        (n > 0).then_some(n as u32)
+    }
+
+    /// Whether `res` can be the texture coordinates (`min` 8) or skinning (`min` 32) of `n` vertices.
+    fn fits(&mut self, res: &str, n: u32, min: usize, b: &mut Builder) -> bool {
+        let given = self.stride(res);
+        let Some(len) = self.len(res, b) else { return false };
+        let n = n as usize;
+        let s = given.unwrap_or(if n > 0 { len / n } else { 0 });
+        n > 0 && s >= min && len >= s * n
+    }
+
+    /// Adds a set of buffers' vertices to the model (once); returns the first one and how many.
+    fn add(&mut self, set: &VbSet, b: &mut Builder) -> Option<(u32, u32)> {
+        if let Some(&x) = self.added.get(set) {
+            return Some(x);
+        }
+        let cname = {
+            let (n, t) = split_tag(&set.pos);
+            let n = n.strip_prefix("resource").unwrap_or(n);
+            let n = n.rfind("position").map_or(n, |i| &n[..i]);
+            format!("{}{t}", n.strip_suffix("pos").unwrap_or(n))
+        };
+        let stride = self.pos_stride(&set.pos, b);
+        let pos = self.read(&set.pos, b)?;
+        let n = pos.len() / stride;
+        let mut p = Vec::with_capacity(n);
+        let mut nr = Vec::with_capacity(n);
+        for i in 0..n {
+            let o = i * stride;
+            p.push([f32_at(&pos, o), f32_at(&pos, o + 4), f32_at(&pos, o + 8)]);
+            nr.push(if stride >= 24 { [f32_at(&pos, o + 12), f32_at(&pos, o + 16), f32_at(&pos, o + 20)] } else { [0.0, 1.0, 0.0] });
+        }
+        // the texture coordinates: COLOR (4 bytes), then TEXCOORD0 as two halves
+        let mut uv = vec![[0.0f32; 2]; n];
+        let mut col: Vec<[u8; 4]> = Vec::new();
+        match set.tex.as_deref() {
+            Some(tsec) if n > 0 => {
+                let given = self.stride(tsec);
+                let t = self.read(tsec, b).unwrap_or_default();
+                let ts = given.unwrap_or(t.len() / n);
+                if ts >= 8 && t.len() >= ts * n {
+                    for (i, u) in uv.iter_mut().enumerate() {
+                        let o = i * ts + 4;
+                        // 28 bytes a vertex (a rigid part such as a hairpin) is COLOR then full floats; the 20 and 24 byte
+                        // layouts of skinned parts carry halves
+                        *u = if ts >= 28 {
+                            [f32_at(&t, o), f32_at(&t, o + 4)]
+                        } else {
+                            [f16(u16::from_le_bytes([t[o], t[o + 1]])), f16(u16::from_le_bytes([t[o + 2], t[o + 3]]))]
+                        };
+                    }
+                    col = (0..n).map(|i| [t[i * ts], t[i * ts + 1], t[i * ts + 2], t[i * ts + 3]]).collect();
+                } else {
+                    b.warnings.push(format!("{cname}: texture coordinates do not fit its vertices"));
+                }
+            }
+            _ => b.warnings.push(format!("{cname}: no texture coordinates")),
+        }
+        // the skinning: four weights (floats), then four bone slots (u32)
+        let blend: Option<Vec<Blend>> = set.blend.as_deref().and_then(|bsec| {
+            let given = self.stride(bsec);
+            let bb = self.read(bsec, b)?;
+            let bs = given.unwrap_or(if n > 0 { bb.len() / n } else { 0 });
+            (bs >= 32 && bb.len() >= bs * n).then(|| {
+                (0..n)
+                    .map(|i| {
+                        let o = i * bs;
+                        let w = [f32_at(&bb, o), f32_at(&bb, o + 4), f32_at(&bb, o + 8), f32_at(&bb, o + 12)];
+                        let j = [0, 1, 2, 3].map(|k| u32::from_le_bytes(bb[o + 16 + k * 4..o + 20 + k * 4].try_into().unwrap()));
+                        (j, w)
+                    })
+                    .collect()
+            })
+        });
+        let first = b.vertices(&p, &nr, &uv, blend.as_deref());
+        for (i, c) in col.into_iter().enumerate() {
+            b.model.colors[first as usize + i] = c;
+        }
+        let got = (first, n as u32);
+        self.added.insert(set.clone(), got);
+        Some(got)
+    }
+}
+
+/// The vertex buffers some groups bind, slot by slot, in their order.
+fn merge<'a>(groups: impl Iterator<Item = &'a GroupInfo>) -> [Vec<String>; 3] {
+    let mut m: [Vec<String>; 3] = Default::default();
+    for g in groups {
+        for (k, list) in g.vb.iter().enumerate() {
+            for r in list {
+                if !m[k].contains(r) {
+                    m[k].push(r.clone());
+                }
+            }
+        }
+    }
+    m
+}
+
+/// The tag `pack_text` gave a resource of one ini of a pack ("resource__2_bodyaib" -> "resource__2_").
+fn untag_prefix(res: &str) -> Option<String> {
+    let rest = res.strip_prefix("resource__")?;
+    let (n, _) = rest.split_once('_')?;
+    (!n.is_empty() && n.bytes().all(|c| c.is_ascii_digit())).then(|| format!("resource__{n}_"))
+}
+
+/// The buffer named like `pos` for another role: "resourcebodyposition.2" -> "resourcebodytexcoord.2", then
+/// "resourcebodytexcoord".
+fn sibling(pos: &str, role: &str) -> Vec<String> {
+    let (n, t) = split_tag(pos);
+    let base = match n.rfind("position") {
+        Some(i) => format!("{}{role}{}", &n[..i], &n[i + "position".len()..]),
+        None => match n.strip_suffix("pos") {
+            Some(h) => format!("{h}{role}"),
+            None => return Vec::new(),
+        },
+    };
+    let mut out = vec![format!("{base}{t}")];
+    if !t.is_empty() {
+        out.push(base);
+    }
+    out
 }
 
 /// Reads a mod: `ini_rel` is its ini inside the source. The parts of the original character it leaves alone
@@ -772,85 +1091,46 @@ fn load_text(src: &Source, dir: &str, text: &str, name: &str, step: Option<Box<d
     let mut b = Builder::new(name);
     b.step = step;
 
-    // the vertex buffers: [Resource<Name>Position] (+ Texcoord, Blend)
-    let mut comps: Vec<Component> = Vec::new();
+    // the resources holding a file, and what fills an empty one in lines Huss does not run ([Present]'s
+    // `ResourceBodyPosition = copy_desc ResourceBodyPosition.B`)
+    let mut files: HashMap<String, String> = HashMap::new();
+    let mut fills: HashMap<String, Vec<String>> = HashMap::new();
+    for s in &ini.sections {
+        let lower = s.name.to_lowercase();
+        if lower.starts_with("resource")
+            && let Some(f) = file_of(&s.name)
+        {
+            files.entry(lower).or_insert(f);
+        }
+        for l in &s.lines {
+            if let Line::Set(k, v) = l {
+                let (k, r) = (k.to_lowercase(), resource_name(v));
+                if k.starts_with("resource") && !k.contains('\\') && r.starts_with("resource") && !r.contains('\\') && r != k {
+                    let e = fills.entry(k).or_default();
+                    if !e.contains(&r) {
+                        e.push(r);
+                    }
+                }
+            }
+        }
+    }
+    // the position buffers by name, for a part whose buffers the ini does not say: [Resource<Name>Position]
+    // (name, look tag, resource)
+    let mut named: Vec<(String, String, String)> = Vec::new();
     for s in &ini.sections {
         let full = s.name.to_lowercase();
         let (lower, ctag) = split_tag(&full);
-        let Some(cname) = lower.strip_prefix("resource").and_then(|n| n.strip_suffix("position")) else { continue };
-        let Some(file) = file_of(&s.name) else { continue };
-        if !file.to_lowercase().ends_with(".buf") {
-            continue;
+        let Some(cname) = lower.strip_prefix("resource").and_then(|n| n.strip_suffix("position").or_else(|| n.strip_suffix("pos"))) else { continue };
+        if files.get(&full).is_some_and(|f| f.to_lowercase().ends_with(".buf")) && !named.iter().any(|n| n.2 == full) {
+            named.push((cname.to_string(), ctag.to_string(), full.clone()));
         }
-        let pos = match src.read(&file) {
-            Ok(p) => p,
-            Err(e) => {
-                b.warnings.push(format!("{file}: {e}"));
-                continue;
-            }
-        };
-        let stride = ini.get(&s.name, "stride").and_then(|v| v.parse::<usize>().ok()).filter(|&v| v >= 12).unwrap_or(40);
-        let n = pos.len() / stride;
-        let mut p = Vec::with_capacity(n);
-        let mut nr = Vec::with_capacity(n);
-        for i in 0..n {
-            let o = i * stride;
-            p.push([f32_at(&pos, o), f32_at(&pos, o + 4), f32_at(&pos, o + 8)]);
-            nr.push(if stride >= 24 { [f32_at(&pos, o + 12), f32_at(&pos, o + 16), f32_at(&pos, o + 20)] } else { [0.0, 1.0, 0.0] });
-        }
-        // the texture coordinates: COLOR (4 bytes), then TEXCOORD0 as two halves
-        let tsec = format!("resource{cname}texcoord{ctag}");
-        let mut uv = vec![[0.0f32; 2]; n];
-        let mut col: Vec<[u8; 4]> = Vec::new();
-        match file_of(&tsec).map(|f| src.read(&f)) {
-            Some(Ok(t)) if n > 0 => {
-                let ts = ini.get(&tsec, "stride").and_then(|v| v.parse::<usize>().ok()).unwrap_or(t.len() / n);
-                if ts >= 8 && t.len() >= ts * n {
-                    for (i, u) in uv.iter_mut().enumerate() {
-                        let o = i * ts + 4;
-                        // 28 bytes a vertex (a rigid part such as a hairpin) is COLOR then full floats; the 20 and 24 byte
-                        // layouts of skinned parts carry halves
-                        *u = if ts >= 28 {
-                            [f32_at(&t, o), f32_at(&t, o + 4)]
-                        } else {
-                            [f16(u16::from_le_bytes([t[o], t[o + 1]])), f16(u16::from_le_bytes([t[o + 2], t[o + 3]]))]
-                        };
-                    }
-                    col = (0..n).map(|i| [t[i * ts], t[i * ts + 1], t[i * ts + 2], t[i * ts + 3]]).collect();
-                } else {
-                    b.warnings.push(format!("{cname}: texture coordinates do not fit its vertices"));
-                }
-            }
-            Some(Err(e)) => b.warnings.push(format!("{cname}: {e}")),
-            _ => b.warnings.push(format!("{cname}: no texture coordinates")),
-        }
-        // the skinning: four weights (floats), then four bone slots (u32)
-        let bsec = format!("resource{cname}blend{ctag}");
-        let blend: Option<Vec<Blend>> = file_of(&bsec).and_then(|f| src.read(&f).ok()).and_then(|bb| {
-            let bs = ini.get(&bsec, "stride").and_then(|v| v.parse::<usize>().ok()).unwrap_or(if n > 0 { bb.len() / n } else { 0 });
-            (bs >= 32 && bb.len() >= bs * n).then(|| {
-                (0..n)
-                    .map(|i| {
-                        let o = i * bs;
-                        let w = [f32_at(&bb, o), f32_at(&bb, o + 4), f32_at(&bb, o + 8), f32_at(&bb, o + 12)];
-                        let j = [0, 1, 2, 3].map(|k| u32::from_le_bytes(bb[o + 16 + k * 4..o + 20 + k * 4].try_into().unwrap()));
-                        (j, w)
-                    })
-                    .collect()
-            })
-        });
-        let first = b.vertices(&p, &nr, &uv, blend.as_deref());
-        for (i, c) in col.into_iter().enumerate() {
-            b.model.colors[first as usize + i] = c;
-        }
-        comps.push(Component { name: cname.to_string(), tag: ctag.to_string(), first, count: n as u32 });
     }
 
     // what it draws: every TextureOverride, those that share a hash and first index run together
     // the toggles as the mod starts them, but for those the user switched (its looks)
     let mut vars = ini.constants();
     vars.extend(look.iter().map(|(k, v)| (k.to_lowercase(), *v)));
-    let mut draws = Vec::new();
+    let mut out = Out::default();
     let mut groups: Vec<(String, Vec<&ini::Section>)> = Vec::new();
     // the game draws a far-away level of detail on its own hashes: a mod's sections for it (named ...LOD1) are left out
     let far = |n: &str| {
@@ -869,46 +1149,129 @@ fn load_text(src: &Source, dir: &str, text: &str, name: &str, step: Option<Box<d
     }
     let resource_file = |res: &str| ini.sections.iter().find(|x| x.name.eq_ignore_ascii_case(res)).and_then(|x| file_of(&x.name));
     let mut infos = Vec::new();
-    for (_, sections) in &groups {
+    // the group each draw came from
+    let mut draw_group: Vec<usize> = Vec::new();
+    let mut copied: Vec<(String, usize, usize, Option<String>)> = Vec::new();
+    for (gi, (_, sections)) in groups.iter().enumerate() {
         let mut st = State::default();
-        let before = draws.len();
+        let before = out.draws.len();
         for s in sections {
-            run(&ini, &s.lines, &mut vars, &mut st, &mut draws, 0);
+            run(&ini, &s.lines, &mut vars, &mut st, &mut out, 0);
         }
         // the older layout (GIMI, early ZZMI): a part's section only swaps in its index buffer (`ib = ResourceBodyAIB`
         // under `match_first_index`) and the game's own draw call, kept by `drawindexed = auto` in the [..IB]
         // section, draws it
-        if draws.len() == before
+        if out.draws.len() == before
             && let Some(ib) = st.ib.clone()
         {
-            draws.push(Draw { ib, count: None, start: 0, base: 0, diffuse: st.diffuse.clone(), maps: st.maps.clone(), label: st.label.take() });
+            out.draws.push(Draw { ib, count: None, start: 0, base: 0, diffuse: st.diffuse.clone(), maps: st.maps.clone(), label: st.label.take(), vb: st.vb.clone() });
         }
+        draw_group.resize(out.draws.len(), gi);
+        copied.extend(out.copied.drain(..).map(|(k, slot, ib)| (k, slot, gi, ib)));
         let first = sections[0];
+        let lower = first.name.to_lowercase();
         infos.push(GroupInfo {
             hash: ini.get(&first.name, "hash").map(|h| h.trim().to_lowercase()),
             first_index: ini.get(&first.name, "match_first_index").and_then(|v| v.trim().parse().ok()),
-            drew: draws.len() > before,
+            drew: out.draws.len() > before,
             skip: sections.iter().any(|s| s.lines.iter().any(|l| matches!(l, Line::Set(k, v) if k.eq_ignore_ascii_case("handling") && v.eq_ignore_ascii_case("skip")))),
             diffuse: st.diffuse.as_deref().and_then(resource_file),
             maps: st.maps.clone().map(|m| m.as_deref().and_then(resource_file)),
+            vb: st.vb.clone(),
+            vcount: st.vcount,
+            name: lower.strip_prefix("textureoverride").unwrap_or(&lower).to_string(),
         });
     }
+    let Out { draws, mut aliases, .. } = out;
+    // the groups that bind vertex buffers for others (the sections on a part's vertex buffer hashes: what a group
+    // that draws binds goes with its own draws), and their name stems
+    let binders: Vec<usize> = (0..infos.len()).filter(|&i| !infos[i].drew && infos[i].vb.iter().any(|v| !v.is_empty())).collect();
+    let stems: Vec<String> = infos.iter().map(|g| stem(&g.name)).collect();
+    // the game's vertex buffers each of its index buffers is drawn with (every agent the library knows)
+    let mut lib_vbs: HashMap<String, Vec<String>> = HashMap::new();
+    for a in library::index().agents.values() {
+        for c in &a.components {
+            let e = lib_vbs.entry(c.ib.to_lowercase()).or_default();
+            for h in [&c.position_vb, &c.texcoord_vb, &c.blend_vb, &c.draw_vb].into_iter().flatten() {
+                let h = h.to_lowercase();
+                if !h.is_empty() && !e.contains(&h) {
+                    e.push(h);
+                }
+            }
+        }
+    }
+    // an index buffer's own group: of those drawing it, the one named most like it (a part's index buffer can be
+    // drawn again from another part's section, on that part's hash, with that part's vertices copied in)
+    let ib_stem = |ib: &str| stem(split_tag(ib).0.strip_prefix("resource").unwrap_or(ib));
+    let mut home: HashMap<String, (usize, usize)> = HashMap::new();
+    for (di, d) in draws.iter().enumerate() {
+        let gi = draw_group[di];
+        let own = ib_stem(&d.ib);
+        let common = own.chars().zip(stems[gi].chars()).take_while(|(a, b)| a == b).count();
+        let e = home.entry(d.ib.clone()).or_insert((gi, common));
+        if common > e.1 {
+            *e = (gi, common);
+        }
+    }
+    // the position buffer named for an index buffer: the longest [Resource<Name>Position] whose name its own starts
+    // with (BelleBodyA -> BelleBody), of the same look in a merged mod (underscores aside: one exporter writes
+    // Resource53d3f4e5Position and Resource_53d3f4e5_Head); with the length of the name matched
+    let by_name = |ib: &str| -> Option<(usize, String)> {
+        let (ib_name, itag) = split_tag(ib);
+        let short = ib_name.strip_prefix("resource").unwrap_or(ib_name);
+        let short = short.strip_suffix("ib").unwrap_or(short);
+        let bare = |s: &str| s.replace('_', "");
+        named.iter().filter(|c| c.1 == itag && bare(short).starts_with(&bare(&c.0))).max_by_key(|c| c.0.len()).or(if named.len() == 1 { named.first() } else { None }).map(|c| (bare(&c.0).len(), c.2.clone()))
+    };
+    // the vertex buffers the ini binds for an index buffer drawn in group `gi`, from the surest: those the sections
+    // on the vertex buffer hashes the game draws it with bind (the library's); those of the sections named with its
+    // hash (SSMT's TextureOverride_VB_<ib hash>_...); those of the sections named as its own are (NicoleBodyBlend
+    // for NicoleBodyA), unless a position buffer is named more closely for it
+    let sources_for = |gi: usize, ib: &str| -> Vec<[Vec<String>; 3]> {
+        let gi = home.get(ib).map_or(gi, |h| h.0);
+        let g = &infos[gi];
+        let mut out = Vec::new();
+        if let Some(h) = &g.hash {
+            if let Some(vbs) = lib_vbs.get(h) {
+                out.push(merge(infos.iter().filter(|o| o.hash.as_ref().is_some_and(|x| vbs.contains(x)))));
+            }
+            out.push(merge(binders.iter().map(|&i| &infos[i]).filter(|o| has_token(&o.name, h))));
+        }
+        let own = [stems[gi].clone(), ib_stem(ib)];
+        let named_len = by_name(ib).map_or(0, |n| n.0);
+        if let Some(best) = binders.iter().map(|&i| &stems[i]).filter(|s| s.len() >= 3 && s.len() >= named_len && own.iter().any(|x| x.starts_with(s.as_str()))).max_by_key(|s| s.len()) {
+            out.push(merge(binders.iter().filter(|&&i| &stems[i] == best).map(|&i| &infos[i])));
+        }
+        out
+    };
+    // `ResourceClone = copy vb0`: the buffer the ini binds for the index buffer drawn there
+    for (key, slot, gi, ib) in &copied {
+        let ib = ib.clone().unwrap_or_default();
+        let got = sources_for(*gi, &ib).iter().flat_map(|s| s[*slot].clone()).find_map(|c| resolve(&c, &files, &aliases, &fills, 0)).or_else(|| (*slot == 0).then(|| by_name(&ib).map(|n| n.1)).flatten());
+        if let Some(r) = got
+            && !aliases.contains_key(key)
+        {
+            aliases.insert(key.clone(), r);
+        }
+    }
+    let res = |n: &str| resolve(n, &files, &aliases, &fills, 0);
+    let has_buffers = !named.is_empty() || binders.iter().any(|&i| infos[i].vb[0].iter().any(|c| res(c).is_some()));
+    let mut hint = HashMap::new();
+    for g in &infos {
+        if let Some(n) = g.vcount {
+            for r in g.vb[0].iter().filter_map(|c| res(c)) {
+                hint.entry(r).or_insert(n);
+            }
+        }
+    }
+    let mut bufs = Buffers { src, ini: &ini, files: &files, sizes: HashMap::new(), hint, added: HashMap::new() };
 
     let mut ibs: HashMap<String, Vec<u32>> = HashMap::new();
-    let mut named: HashMap<String, u32> = HashMap::new();
-    for d in &draws {
+    let mut named_parts: HashMap<String, u32> = HashMap::new();
+    for (di, d) in draws.iter().enumerate() {
         let (ib_name, itag) = split_tag(&d.ib);
         let short = ib_name.strip_prefix("resource").unwrap_or(ib_name);
         let short = short.strip_suffix("ib").unwrap_or(short).to_string();
-        // the component: the longest one whose name this index buffer's starts with (BelleBodyA -> BelleBody), of
-        // the same look in a merged mod
-        // (underscores aside: one exporter writes Resource53d3f4e5Position and Resource_53d3f4e5_Head)
-        let bare = |s: &str| s.replace('_', "");
-        let comp = comps.iter().filter(|c| c.tag == itag && bare(&short).starts_with(&bare(&c.name))).max_by_key(|c| c.name.len()).or(if comps.len() == 1 { comps.first() } else { None });
-        let Some(comp) = comp else {
-            b.warnings.push(format!("{short}: no vertex buffer goes with it; left out"));
-            continue;
-        };
         if !ibs.contains_key(&d.ib) {
             let Some(sec) = ini.sections.iter().find(|s| s.name.eq_ignore_ascii_case(&d.ib)) else { continue };
             let Some(file) = file_of(&sec.name) else { continue };
@@ -931,6 +1294,89 @@ fn load_text(src: &Source, dir: &str, text: &str, name: &str, step: Option<Box<d
         let start = (d.start as usize).min(all.len());
         let end = d.count.map_or(all.len(), |c| (start + c as usize).min(all.len()));
         let idx: Vec<u32> = all[start..end].iter().map(|&i| (i as i64 + d.base).max(0) as u32).collect();
+        let need = idx.iter().max().map_or(0, |&m| m + 1);
+
+        // its vertex buffers, as the ini binds them: those bound with the draw itself, then as `sources_for` finds
+        let mut sources: Vec<[Vec<String>; 3]> = vec![d.vb.clone()];
+        sources.extend(sources_for(draw_group[di], &d.ib));
+        // of a merged mod's look, its own resources first
+        let pack = untag_prefix(&d.ib);
+        let order = |l: &[String]| -> Vec<String> {
+            let mut v = l.to_vec();
+            if let Some(p) = &pack {
+                v.sort_by_key(|r| !r.starts_with(p.as_str()));
+            }
+            v
+        };
+        // the positions: the first bound that holds every vertex the draw uses
+        let mut chosen: Option<(usize, String)> = None;
+        let mut unfit: Option<String> = None;
+        'find: for (si, s) in sources.iter().enumerate() {
+            for c in order(&s[0]) {
+                let Some(r) = res(&c) else { continue };
+                let Some(n) = bufs.count(&r, &mut b) else { continue };
+                if n >= need {
+                    chosen = Some((si, r));
+                    break 'find;
+                }
+                unfit.get_or_insert(r);
+            }
+        }
+        // else by name
+        let by_name = by_name(&d.ib).map(|n| n.1);
+        if chosen.is_none()
+            && let Some(r) = &by_name
+            && bufs.count(r, &mut b).is_some_and(|n| n >= need)
+        {
+            chosen = Some((sources.len(), r.clone()));
+        }
+        // else the one position buffer exactly as long as the whole index buffer needs (its highest index + 1)
+        if chosen.is_none() {
+            let whole = all.iter().max().map(|&m| (m as i64 + d.base).max(0) as u32 + 1);
+            let mut pool: Vec<String> = named.iter().map(|n| n.2.clone()).collect();
+            for o in binders.iter().map(|&i| &infos[i]) {
+                for r in o.vb[0].iter().filter_map(|c| res(c)) {
+                    if !pool.contains(&r) {
+                        pool.push(r);
+                    }
+                }
+            }
+            let mut hits: Vec<String> = Vec::new();
+            for r in pool {
+                if whole.is_some() && bufs.count(&r, &mut b) == whole && !hits.iter().any(|h| files.get(h) == files.get(&r)) {
+                    hits.push(r);
+                }
+            }
+            if hits.len() == 1 {
+                chosen = hits.pop().map(|r| (sources.len(), r));
+            }
+        }
+        // else what was found, too short for it (the part is left out, with a warning)
+        let Some((si, pos)) = chosen.or(by_name.map(|r| (sources.len(), r))).or(unfit.map(|r| (0, r))) else {
+            b.warnings.push(format!("{short}: no vertex buffer goes with it; left out"));
+            continue;
+        };
+        // (HUSS_LINK: which buffers each draw got, and from where)
+        if std::env::var_os("HUSS_LINK").is_some() {
+            println!("link {} [{start}+{}] needs {need}: {pos} (source {si} of {:?})", d.ib, idx.len(), sources);
+        }
+        // its texture coordinates and skinning, the first that fits its vertices: bound with the positions, else
+        // named as the positions are (ResourceBodyTexcoord with ResourceBodyPosition), else bound elsewhere for it
+        let n = bufs.count(&pos, &mut b).unwrap_or(0);
+        let mut pick = |k: usize, role: &str, min: usize, b: &mut Builder| -> Option<String> {
+            let mut cands: Vec<String> = Vec::new();
+            if let Some(s) = sources.get(si) {
+                cands.extend(order(&s[k]));
+            }
+            cands.extend(sibling(&pos, role));
+            for s in &sources {
+                cands.extend(order(&s[k]));
+            }
+            cands.iter().filter_map(|c| res(c)).find(|r| bufs.fits(r, n, min, b))
+        };
+        let tex = pick(1, "texcoord", 8, &mut b);
+        let blend = pick(2, "blend", 32, &mut b);
+        let Some((first, count)) = bufs.add(&VbSet { pos, tex, blend }, &mut b) else { continue };
         // the colour map: the resource bound as Diffuse, else <Part>Diffuse
         let tex_section = d.diffuse.clone().unwrap_or_else(|| format!("resource{short}diffuse{itag}"));
         let texture = resource_file(&tex_section).and_then(|f| {
@@ -952,10 +1398,10 @@ fn load_text(src: &Source, dir: &str, text: &str, name: &str, step: Option<Box<d
             let n = untag(split_tag(&s.name["resource".len().min(s.name.len())..]).0);
             n.strip_suffix("IB").or_else(|| n.strip_suffix("ib")).unwrap_or(n).to_string()
         }));
-        let k = named.entry(base_name.to_lowercase()).or_insert(0);
+        let k = named_parts.entry(base_name.to_lowercase()).or_insert(0);
         *k += 1;
         let name = if *k > 1 { format!("{base_name} {k}") } else { base_name };
-        b.part(name, &idx, comp.first, comp.count, texture, maps);
+        b.part(name, &idx, first, count, texture, maps);
     }
 
     // the original character under it: the parts it does not replace, with the textures it gives them
@@ -1017,7 +1463,7 @@ fn load_text(src: &Source, dir: &str, text: &str, name: &str, step: Option<Box<d
                 b.face_tex = b.image_with(src, "mod", &f, true);
             }
         }
-        None if comps.is_empty() => {
+        None if !has_buffers => {
             return Err("This mod only changes textures, and Huss does not know which character it is for, so there is no model to show.".into());
         }
         None => {
@@ -1252,11 +1698,233 @@ mod tests {
         let ini = Ini::parse(text);
         let mut vars = ini.constants();
         let mut st = State::default();
-        let mut draws = Vec::new();
-        run(&ini, &ini.section("TextureOverrideBodyA").unwrap().lines, &mut vars, &mut st, &mut draws, 0);
+        let mut out = Out::default();
+        run(&ini, &ini.section("TextureOverrideBodyA").unwrap().lines, &mut vars, &mut st, &mut out, 0);
+        let draws = out.draws;
         let got: Vec<_> = draws.iter().map(|d| (d.label.clone().unwrap_or_default(), d.count, d.start)).collect();
         assert_eq!(got, vec![("Body".into(), Some(30), 0), ("Bare".into(), Some(3), 36), (String::new(), None, 0)]);
         assert_eq!(draws[0].diffuse.as_deref(), Some("resourcebodyadiffuse"));
         assert_eq!(draws[0].ib, "resourcebodyaib");
+    }
+    /// A mod folder in the temp folder with these files.
+    fn mod_dir(tag: &str, files: &[(&str, Vec<u8>)]) -> std::path::PathBuf {
+        let d = std::env::temp_dir().join(format!("huss-zzz-test-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        for (f, b) in files {
+            let p = d.join(f);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, b).unwrap();
+        }
+        d
+    }
+
+    /// `n` vertices (stride 40) on a line, `x` apart, so a part's vertices tell which buffer they came from.
+    fn positions(n: usize, x: f32) -> Vec<u8> {
+        let mut out = Vec::new();
+        for i in 0..n {
+            for v in [x * i as f32, (i % 2) as f32, (i % 3) as f32, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0] {
+                out.extend(v.to_le_bytes());
+            }
+        }
+        out
+    }
+
+    /// Texture coordinates (stride 20): COLOR, then u = 0.5 and v = 0.25 as halves, then padding.
+    fn texcoords(n: usize) -> Vec<u8> {
+        let mut out = Vec::new();
+        for _ in 0..n {
+            out.extend([128, 128, 0, 0]);
+            out.extend(0x3800u16.to_le_bytes());
+            out.extend(0x3400u16.to_le_bytes());
+            out.extend([0u8; 12]);
+        }
+        out
+    }
+
+    fn blends(n: usize) -> Vec<u8> {
+        let mut out = Vec::new();
+        for _ in 0..n {
+            for w in [1.0f32, 0.0, 0.0, 0.0] {
+                out.extend(w.to_le_bytes());
+            }
+            out.extend([0u8; 16]);
+        }
+        out
+    }
+
+    fn indices(idx: &[u32]) -> Vec<u8> {
+        idx.iter().flat_map(|i| i.to_le_bytes()).collect()
+    }
+
+    /// Loads `ini` from a folder with `files`; (part name, vertex count, the first vertex's u) per part.
+    fn load(tag: &str, ini: &str, files: &[(&str, Vec<u8>)], look: &[(&str, f64)]) -> (Vec<(String, u32, f32)>, Vec<String>) {
+        let d = mod_dir(tag, files);
+        let src = Source::open(&d).unwrap();
+        let look: HashMap<String, f64> = look.iter().map(|(k, v)| (k.to_string(), *v)).collect();
+        let l = load_text(&src, "", ini, "test", None, &look).unwrap();
+        let _ = std::fs::remove_dir_all(&d);
+        let m = &l.model;
+        (m.parts.iter().map(|p| (p.name.clone(), p.vertex_count, m.uvs[p.start_vertex as usize][0])).collect(), l.warnings)
+    }
+
+    #[test]
+    fn ssmt_buffers_named_by_hash() {
+        // SSMT: [Resource<ib hash>Position] and [Resource_LOD0.<ib hash>_0_Index], bound on the vertex buffer hash
+        let ini = "[TextureOverride_VB_fa000001_Body_Position]\nhash = fa000002\nvb2 = Resourcefa000001Blend\nvb0 = Resourcefa000001Position\nhandling = skip\ndraw = 4, 0\n\
+            [TextureOverride_VB_fa000001_Body_Texcoord]\nhash = fa000003\nvb1 = Resourcefa000001Texcoord\n\
+            [TextureOverride_LOD0.fa000001_0]\nhash = fa000001\nmatch_first_index = 0\nib = Resource_LOD0.fa000001_0_Index\n; [mesh:Body] [vertex_count:4]\ndrawindexed = 6,0,0\n\
+            [Resourcefa000001Position]\ntype = Buffer\nstride = 40\nfilename = Meshes/fa000001-Position.buf\n\
+            [Resourcefa000001Texcoord]\ntype = Buffer\nstride = 20\nfilename = Meshes/fa000001-Texcoord.buf\n\
+            [Resourcefa000001Blend]\ntype = Buffer\nstride = 32\nfilename = Meshes/fa000001-Blend.buf\n\
+            [Resource_LOD0.fa000001_0_Index]\ntype = Buffer\nformat = DXGI_FORMAT_R32_UINT\nfilename = Meshes/LOD0.fa000001-0-Index.buf\n";
+        let files = [
+            ("Meshes/fa000001-Position.buf", positions(4, 1.0)),
+            ("Meshes/fa000001-Texcoord.buf", texcoords(4)),
+            ("Meshes/fa000001-Blend.buf", blends(4)),
+            ("Meshes/LOD0.fa000001-0-Index.buf", indices(&[0, 1, 2, 2, 1, 3])),
+        ];
+        let (parts, warn) = load("ssmt", ini, &files, &[]);
+        assert_eq!(parts.len(), 1, "{warn:?}");
+        assert_eq!((parts[0].1, parts[0].2), (4, 0.5), "{warn:?}");
+    }
+
+    #[test]
+    fn buffers_bound_under_other_names() {
+        // positions, texture coordinates and skinning named freely (ResourceFLVUV), the index buffer too
+        let ini = "[TextureOverrideFLVTexcoord]\nhash = fa000004\nvb1 = ResourceFLVUV\n\
+            [TextureOverrideFLVBlend]\nhash = fa000005\nhandling = skip\nif DRAW_TYPE == 2\n    vb1 = ResourceFLVUV\n    vb2 = ResourceFLVSkin\nelif DRAW_TYPE == 1\n    vb0 = ResourceFLVVerts\n    vb2 = ResourceFLVSkin\n    draw = 4, 0\nendif\n\
+            [TextureOverrideFLVBodyIB]\nhash = fa000006\nmatch_first_index = 0\nib = ResourceFLVIB\ndrawindexed = 6, 0, 0\n\
+            [ResourceFLVVerts]\ntype = Buffer\nstride = 40\nfilename = Position.buf\n\
+            [ResourceFLVSkin]\ntype = Buffer\nstride = 32\nfilename = Blend.buf\n\
+            [ResourceFLVUV]\ntype = Buffer\nstride = 20\nfilename = Texcoord.buf\n\
+            [ResourceFLVIB]\ntype = Buffer\nformat = DXGI_FORMAT_R32_UINT\nfilename = FeiLing.ib\n";
+        let files = [("Position.buf", positions(4, 1.0)), ("Texcoord.buf", texcoords(4)), ("Blend.buf", blends(4)), ("FeiLing.ib", indices(&[0, 1, 2, 2, 1, 3]))];
+        let (parts, warn) = load("free", ini, &files, &[]);
+        assert_eq!(parts.len(), 1, "{warn:?}");
+        assert_eq!((parts[0].1, parts[0].2), (4, 0.5), "{warn:?}");
+    }
+
+    #[test]
+    fn empty_buffer_filled_from_another() {
+        // [ResourceBodyPosition] has no file: [Present] copies ResourceBodyPosition.B into it (shape keys)
+        let ini = "[Constants]\nglobal $active = 0\nglobal $first_run = 1\n[Present]\nif $active\n  if $first_run\n    ResourceSunBodyPosition = copy_desc ResourceSunBodyPosition.B\n  endif\nendif\n\
+            [TextureOverrideSunBodyBlend]\nhash = fa000007\nhandling = skip\n$active = 1\nif DRAW_TYPE == 2 || DRAW_TYPE == 4\n\tvb1 = ResourceSunBodyTexcoord\n\tvb2 = ResourceSunBodyBlend\nelif DRAW_TYPE == 1\n\tvb0 = ResourceSunBodyPosition\n\tvb2 = ResourceSunBodyBlend\n\tDraw = 4, 0\nendif\n\
+            [TextureOverrideSunBodyA]\nhash = fa000008\nmatch_first_index = 0\nib = ResourceSunBodyAIB\ndrawindexed = 6, 0, 0\n\
+            [ResourceSunBodyPosition]\n\n[ResourceSunBodyPosition.B]\ntype = Buffer\nstride = 40\nfilename = SunBodyPosition.buf\n\
+            [ResourceSunBodyPosition.Pre]\ntype = Buffer\nstride = 40\nfilename = SunBodyPositionPre.buf\n\
+            [ResourceSunBodyBlend]\ntype = Buffer\nstride = 32\nfilename = SunBodyBlend.buf\n\
+            [ResourceSunBodyTexcoord]\ntype = Buffer\nstride = 20\nfilename = SunBodyTexcoord.buf\n\
+            [ResourceSunBodyAIB]\ntype = Buffer\nformat = DXGI_FORMAT_R32_UINT\nfilename = SunBodyA.ib\n";
+        let files = [
+            ("SunBodyPosition.buf", positions(4, 1.0)),
+            ("SunBodyPositionPre.buf", positions(4, 9.0)),
+            ("SunBodyTexcoord.buf", texcoords(4)),
+            ("SunBodyBlend.buf", blends(4)),
+            ("SunBodyA.ib", indices(&[0, 1, 2, 2, 1, 3])),
+        ];
+        let d = mod_dir("fill", &files);
+        let src = Source::open(&d).unwrap();
+        let l = load_text(&src, "", ini, "test", None, &HashMap::new()).unwrap();
+        let _ = std::fs::remove_dir_all(&d);
+        assert_eq!(l.model.parts.len(), 1, "{:?}", l.warnings);
+        let p = &l.model.parts[0];
+        // the base buffer's (1 apart), not the shape key's (9 apart), with its texture coordinates
+        let at = |i: u32| l.model.positions[(p.start_vertex + i) as usize];
+        assert_eq!((at(1)[0] - at(0)[0]).abs(), ZZZ_SCALE, "{:?}", l.warnings);
+        assert_eq!(l.model.uvs[p.start_vertex as usize], [0.5, 0.25]);
+    }
+
+    #[test]
+    fn toggles_pick_the_bound_buffers() {
+        // a look switches the vertex buffers (and the index buffer) of one component
+        let ini = "[Constants]\nglobal persist $variant = 1\n[KeyVariant]\nkey = ]\n$variant = 1,2\n\
+            [TextureOverrideNicoleBodyBlend]\nhash = fa000009\nhandling = skip\nif $variant == 1\n    vb2 = ResourceNicoleBodyBlendV1\nelse\n    vb2 = ResourceNicoleBodyBlendV2\nendif\nif DRAW_TYPE == 1\n    if $variant == 1\n        vb0 = ResourceNicoleBodyPositionV1\n        draw = 4,0\n    else\n        vb0 = ResourceNicoleBodyPositionV2\n        draw = 5,0\n    endif\nendif\n\
+            [TextureOverrideNicoleBodyTexcoord]\nhash = fa00000a\nif $variant == 1\n    vb1 = ResourceNicoleBodyTexcoordV1\nelse\n    vb1 = ResourceNicoleBodyTexcoordV2\nendif\n\
+            [TextureOverrideNicoleBodyA]\nhash = fa00000b\nmatch_first_index = 0\nif $variant == 1\n    ib = ResourceNicoleBodyAIBV1\nelse\n    ib = ResourceNicoleBodyAIBV2\nendif\ndrawindexed = 6, 0, 0\n\
+            [ResourceNicoleBodyPositionV1]\ntype = Buffer\nstride = 40\nfilename = P1.buf\n[ResourceNicoleBodyPositionV2]\ntype = Buffer\nstride = 40\nfilename = P2.buf\n\
+            [ResourceNicoleBodyTexcoordV1]\ntype = Buffer\nstride = 20\nfilename = T1.buf\n[ResourceNicoleBodyTexcoordV2]\ntype = Buffer\nstride = 20\nfilename = T2.buf\n\
+            [ResourceNicoleBodyBlendV1]\ntype = Buffer\nstride = 32\nfilename = B1.buf\n[ResourceNicoleBodyBlendV2]\ntype = Buffer\nstride = 32\nfilename = B2.buf\n\
+            [ResourceNicoleBodyAIBV1]\ntype = Buffer\nformat = DXGI_FORMAT_R32_UINT\nfilename = A1.ib\n[ResourceNicoleBodyAIBV2]\ntype = Buffer\nformat = DXGI_FORMAT_R32_UINT\nfilename = A2.ib\n";
+        let files = [
+            ("P1.buf", positions(4, 1.0)),
+            ("P2.buf", positions(5, 1.0)),
+            ("T1.buf", texcoords(4)),
+            ("T2.buf", texcoords(5)),
+            ("B1.buf", blends(4)),
+            ("B2.buf", blends(5)),
+            ("A1.ib", indices(&[0, 1, 2, 2, 1, 3])),
+            ("A2.ib", indices(&[0, 1, 2, 2, 3, 4])),
+        ];
+        let (one, w1) = load("look1", ini, &files, &[]);
+        assert_eq!(one.iter().map(|p| (p.1, p.2)).collect::<Vec<_>>(), [(4, 0.5)], "{w1:?}");
+        let (two, w2) = load("look2", ini, &files, &[("variant", 2.0)]);
+        assert_eq!(two.iter().map(|p| (p.1, p.2)).collect::<Vec<_>>(), [(5, 0.5)], "{w2:?}");
+    }
+
+    #[test]
+    fn bound_buffer_wins_over_a_name_match() {
+        // by name ResourceYeFrontHairAIB would take ResourceYePosition; the draw's section binds its own
+        let ini = "[TextureOverrideYeFrontHairA]\nhash = fa00000c\nmatch_first_index = 0\nvb0 = ResourceYeBaseHairFrontPosition\nvb1 = ResourceYeBaseHairFrontTexcoord\nib = ResourceYeFrontHairAIB\ndrawindexed = 6, 0, 0\n\
+            [ResourceYePosition]\ntype = Buffer\nstride = 40\nfilename = Ye.buf\n[ResourceYeTexcoord]\ntype = Buffer\nstride = 20\nfilename = YeT.buf\n\
+            [ResourceYeBaseHairFrontPosition]\ntype = Buffer\nstride = 40\nfilename = Hair.buf\n[ResourceYeBaseHairFrontTexcoord]\ntype = Buffer\nstride = 20\nfilename = HairT.buf\n\
+            [ResourceYeFrontHairAIB]\ntype = Buffer\nformat = DXGI_FORMAT_R32_UINT\nfilename = A.ib\n";
+        let files = [("Ye.buf", positions(8, 1.0)), ("YeT.buf", texcoords(8)), ("Hair.buf", positions(4, 1.0)), ("HairT.buf", texcoords(4)), ("A.ib", indices(&[0, 1, 2, 2, 1, 3]))];
+        let (parts, warn) = load("bound", ini, &files, &[]);
+        assert_eq!(parts.iter().map(|p| p.1).collect::<Vec<_>>(), [4], "{warn:?}");
+    }
+
+    #[test]
+    fn unbound_buffer_found_by_its_vertex_count() {
+        // nothing binds or names the positions: the one buffer exactly as long as the index buffer needs
+        let ini = "[TextureOverrideThing]\nhash = 11111111\nmatch_first_index = 0\nib = ResourceThingIndices\ndrawindexed = 6, 0, 0\n\
+            [ResourceMeshAPosition]\ntype = Buffer\nstride = 40\nfilename = A.buf\n[ResourceMeshBPosition]\ntype = Buffer\nstride = 40\nfilename = B.buf\n\
+            [ResourceThingIndices]\ntype = Buffer\nformat = DXGI_FORMAT_R32_UINT\nfilename = T.ib\n";
+        let files = [("A.buf", positions(8, 1.0)), ("B.buf", positions(4, 1.0)), ("T.ib", indices(&[0, 1, 2, 2, 1, 3]))];
+        let (parts, warn) = load("count", ini, &files, &[]);
+        assert_eq!(parts.iter().map(|p| p.1).collect::<Vec<_>>(), [4], "{warn:?}");
+    }
+
+    #[test]
+    fn name_rule_still_links_plain_mods() {
+        // the plain XXMI layout, nothing bound: BelleBodyA and BelleBodyB draw from [ResourceBelleBodyPosition]
+        let ini = "[TextureOverrideBelleBodyA]\nhash = 22222222\nmatch_first_index = 0\nib = ResourceBelleBodyAIB\ndrawindexed = 3, 0, 0\n\
+            [TextureOverrideBelleBodyB]\nhash = 22222222\nmatch_first_index = 3\nib = ResourceBelleBodyBIB\ndrawindexed = 3, 0, 0\n\
+            [TextureOverrideBelleHairA]\nhash = 33333333\nmatch_first_index = 0\nib = ResourceBelleHairAIB\ndrawindexed = 3, 0, 0\n\
+            [ResourceBelleBodyPosition]\ntype = Buffer\nstride = 40\nfilename = Body.buf\n[ResourceBelleBodyTexcoord]\ntype = Buffer\nstride = 20\nfilename = BodyT.buf\n\
+            [ResourceBelleHairPosition]\ntype = Buffer\nstride = 40\nfilename = Hair.buf\n\
+            [ResourceBelleBodyAIB]\nformat = DXGI_FORMAT_R32_UINT\nfilename = BA.ib\n[ResourceBelleBodyBIB]\nformat = DXGI_FORMAT_R32_UINT\nfilename = BB.ib\n[ResourceBelleHairAIB]\nformat = DXGI_FORMAT_R32_UINT\nfilename = HA.ib\n";
+        let files = [
+            ("Body.buf", positions(6, 1.0)),
+            ("BodyT.buf", texcoords(6)),
+            ("Hair.buf", positions(3, 1.0)),
+            ("BA.ib", indices(&[0, 1, 2])),
+            ("BB.ib", indices(&[3, 4, 5])),
+            ("HA.ib", indices(&[0, 1, 2])),
+        ];
+        let (parts, warn) = load("plain", ini, &files, &[]);
+        assert_eq!(parts.iter().map(|p| (p.1, p.2)).collect::<Vec<_>>(), [(6, 0.5), (6, 0.5), (3, 0.0)], "{warn:?}");
+        assert!(warn.iter().any(|w| w.contains("bellehair: no texture coordinates")), "{warn:?}");
+    }
+    #[test]
+    fn copied_vertex_buffer_follows_its_part() {
+        // the legs' index buffer is drawn again from the body's section, with the legs' vertices copied in
+        let ini = "[TextureOverrideLegsBlend]\nhash = fb000001\nvb0 = ResourceLegsVerts\nvb1 = ResourceLegsUV\n\
+            [TextureOverrideBodyBlend]\nhash = fb000002\nvb0 = ResourceBodyVerts\nvb1 = ResourceBodyUV\n\
+            [ResourceClone]\n\
+            [TextureOverrideLegsA]\nResourceClone = copy vb0\nhash = fb000003\nmatch_first_index = 0\nib = ResourceLegsAIB\ndrawindexed = 3, 0, 0\n\
+            [TextureOverrideBodyA]\nhash = fb000004\nmatch_first_index = 0\nib = ResourceBodyAIB\ndrawindexed = 3, 0, 0\nib = ResourceLegsAIB\nvb0 = ResourceClone\ndrawindexed = 3, 3, 0\n\
+            [ResourceLegsVerts]\nstride = 40\nfilename = L.buf\n[ResourceLegsUV]\nstride = 20\nfilename = LT.buf\n\
+            [ResourceBodyVerts]\nstride = 40\nfilename = B.buf\n[ResourceBodyUV]\nstride = 20\nfilename = BT.buf\n\
+            [ResourceLegsAIB]\nformat = DXGI_FORMAT_R32_UINT\nfilename = L.ib\n[ResourceBodyAIB]\nformat = DXGI_FORMAT_R32_UINT\nfilename = B.ib\n";
+        let files = [
+            ("L.buf", positions(5, 1.0)),
+            ("LT.buf", texcoords(5)),
+            ("B.buf", positions(4, 1.0)),
+            ("BT.buf", texcoords(4)),
+            ("L.ib", indices(&[0, 1, 2, 2, 3, 4])),
+            ("B.ib", indices(&[0, 1, 2])),
+        ];
+        let (parts, warn) = load("clone", ini, &files, &[]);
+        assert_eq!(parts.iter().map(|p| (p.1, p.2)).collect::<Vec<_>>(), [(5, 0.5), (4, 0.5), (5, 0.5)], "{warn:?}");
     }
 }
