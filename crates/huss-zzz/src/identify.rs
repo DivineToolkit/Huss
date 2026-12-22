@@ -328,7 +328,21 @@ pub fn identify(ini: &Ini, hint: &str) -> Option<&'static str> {
 pub fn by_names(paths: &[&str], sections: &[&str]) -> Option<&'static str> {
     let text: String = sections.iter().filter(|s| !s.contains([']', '\n'])).map(|s| format!("[{s}]\n")).collect();
     let hint: Vec<&str> = paths.iter().map(|p| p.rsplit_once('.').filter(|(_, e)| e.eq_ignore_ascii_case("ini")).map_or(*p, |x| x.0)).collect();
-    identify(&Ini::parse(&text), &hint.join("/"))
+    let ini = Ini::parse(&text);
+    let hint = hint.join("/");
+    if let Some(a) = identify(&ini, &hint) {
+        return Some(a);
+    }
+    // a mod with no numbers that names one character in its own folders or ini names and nothing else anywhere
+    // ("Miyabi-Muramasa FX/MiyabiSword.ini" over [TextureOverrideSword]): that character, the base one
+    let t = table();
+    let group_of = |k: &str| t.agents.iter().position(|a| a.0 == k).map(|a| t.group[a]);
+    let s = scores(&ini, &hint);
+    let g = group_of(s.first()?.0)?;
+    if s.iter().any(|x| x.2 > 0.0 || group_of(x.0) != Some(g)) || s[0].3 < 1.5 {
+        return None;
+    }
+    s.iter().filter(|x| group_of(x.0) == Some(g)).min_by_key(|x| (extract::entry(x.0).is_some_and(|e| e.base.is_some()), x.0.len(), x.0)).map(|x| x.0)
 }
 
 /// Whether the mod's own numbers point at another character than `agent` (named some other way), clearly enough
@@ -352,6 +366,14 @@ mod tests {
 
     fn id(text: &str, hint: &str) -> Option<&'static str> {
         identify(&Ini::parse(text), hint)
+    }
+
+    #[test]
+    fn a_folder_alone_names_a_mod_with_no_numbers() {
+        assert_eq!(by_names(&["Miyabi-Muramasa FX 1.1/MiyabiSword.ini"], &["Constants", "TextureOverrideSword", "TextureOverrideSheath"]), Some("Miyabi"));
+        // two characters named: nobody
+        assert_eq!(by_names(&["Miyabi and Yanagi/Swords.ini"], &["TextureOverrideSword"]), None);
+        assert_eq!(by_names(&["Glow/A.ini"], &["TextureOverrideSword"]), None);
     }
 
     #[test]

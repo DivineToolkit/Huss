@@ -325,3 +325,8 @@ mod tests {
         assert_eq!(faces.face().unwrap().name, "MAT_X_Face");
     }
 }
+
+/// A PNG's bytes as RGBA8 (see `read_png`).
+pub fn decode_png(bytes: &[u8], flip: bool) -> Result<Image, String> {
+    png_from(std::io::Cursor::new(bytes), flip)
+}

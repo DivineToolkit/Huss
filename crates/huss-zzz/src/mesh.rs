@@ -64,6 +64,9 @@ pub(crate) struct Builder {
     /// The mod's textures that swap the game's own by hash (`this = ...`): their look and image, to put on the
     /// game's meshes in place of the game texture they resemble.
     pub(crate) swaps: Vec<(Vec<f32>, u32)>,
+    /// A mod that replaces pieces of a character drawn whole from the asset repo's original: its own groups come
+    /// first, this many (gamerig::place_loose stands those off the body beside the character).
+    pub(crate) pieces: Option<u32>,
     /// The vertex and index buffer files the mod names that are not in it (an incomplete upload).
     missing: Vec<String>,
     /// Textures decoded ahead, side by side (`prefetch`), by file identity: held for this load.
@@ -74,7 +77,7 @@ impl Builder {
     pub(crate) fn new(name: &str) -> Self {
         // cel shaded with outlines, as the game draws its characters
         let model = Model { name: name.to_string(), game: "zzz".into(), lit: false, toon: true, ..Default::default() };
-        Builder { model, blend: Vec::new(), group: Vec::new(), groups: 0, step: None, images: HashMap::new(), warnings: Vec::new(), agent: None, face_tex: None, game_body: None, swaps: Vec::new(), missing: Vec::new(), pre: HashMap::new() }
+        Builder { model, blend: Vec::new(), group: Vec::new(), groups: 0, step: None, images: HashMap::new(), warnings: Vec::new(), agent: None, face_tex: None, game_body: None, swaps: Vec::new(), pieces: None, missing: Vec::new(), pre: HashMap::new() }
     }
 
     pub(crate) fn say(&self, s: &str) {
@@ -233,6 +236,16 @@ impl Builder {
     fn finish(mut self) -> Result<Loaded, String> {
         // the textures decoded ahead are in the model by now (the cache of decoded textures keeps some for next time)
         self.pre = HashMap::new();
+        // a mod whose own model was left out (its buffers not found) would show the game's character with holes
+        // where the mod's model should be: say so instead
+        if self.model.parts.is_empty() && self.missing.is_empty() && self.game_body.as_ref().is_some_and(|t| !t.is_empty()) {
+            let mut lost: Vec<&str> = self.warnings.iter().filter_map(|w| w.strip_suffix(": no vertex buffer goes with it; left out")).collect();
+            if !lost.is_empty() {
+                lost.sort();
+                lost.dedup();
+                return Err(format!("This mod's model could not be read: no vertex buffer goes with its parts ({}), so Huss cannot draw it. The mod may be missing files, or build its buffers in a way Huss does not follow.", lost.join(", ")));
+            }
+        }
         // a mod that draws nothing of its own still shows on the game's own meshes, when Huss knows whose
         if self.model.parts.is_empty() && (self.game_body.is_none() || std::env::var_os("HUSS_NO_GAME_RIG").is_some() && self.agent.as_deref().and_then(crate::gamerig::find).is_none()) {
             return Err(nothing_drawn(self.agent.as_deref(), &self.missing));
@@ -2007,7 +2020,10 @@ fn load_text(src: &Source, dir: &str, text: &str, name: &str, hint: &str, step: 
             };
             if missing {
                 match base {
-                    Ok(base) => add_dump(&mut b, &base, "", &keep, &texture_of, &maps_of, src),
+                    Ok(base) => {
+                        b.pieces = Some(b.groups);
+                        add_dump(&mut b, &base, "", &keep, &texture_of, &maps_of, src);
+                    }
                     Err(e) => {
                         // no original to put under it: the game's own meshes, when its rig is there
                         let rig_ok = crate::gamerig::find(agent_name).is_some() || (std::env::var_os("HUSS_NO_GAME_RIG").is_none() && crate::extract::can_extract(agent_name));

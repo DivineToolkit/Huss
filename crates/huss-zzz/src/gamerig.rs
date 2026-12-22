@@ -1492,6 +1492,10 @@ pub(crate) fn apply(b: &mut crate::mesh::Builder, dir: &Path) -> Result<Vec<Clip
             }
             v.extend(m.turn);
         }
+        // a buffer stored with y and z swapped (a renderer turned a quarter about x, as some weapon pieces are:
+        // Miyabi's handle lies along z in her mod's buffer)
+        v.push([1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, -1.0, 0.0]);
+        v.push([1.0, 0.0, 0.0, 0.0, 0.0, -1.0, 0.0, 1.0, 0.0]);
         let mut out: Vec<[f32; 9]> = Vec::new();
         for f in v {
             if !out.iter().any(|o| o.iter().zip(&f).all(|(a, c)| (a - c).abs() < 1e-3)) {
@@ -1542,7 +1546,7 @@ pub(crate) fn apply(b: &mut crate::mesh::Builder, dir: &Path) -> Result<Vec<Clip
         }
     }
 
-    let stray = stray_groups(&rig, &grid, &b.model.positions, &b.group);
+    let mut stray = stray_groups(&rig, &grid, &b.model.positions, &b.group);
     // HUSS_ZZZ_DIAG=1: how far each part lies from the game's mesh (the sweep example reads these lines)
     if std::env::var("HUSS_ZZZ_DIAG").is_ok() {
         let mut groups: HashMap<u32, Vec<usize>> = HashMap::new();
@@ -1619,6 +1623,14 @@ pub(crate) fn apply(b: &mut crate::mesh::Builder, dir: &Path) -> Result<Vec<Clip
     dress_bare_parts(b, dir);
     // the game's own meshes for what the mod leaves to the game (a texture-only mod, or one that replaces a piece),
     // when there is no original from the asset repo
+    if std::env::var("HUSS_ZZZ_DIAG").is_ok() {
+        eprintln!("HUSSLOOSE game_body={} pieces={:?}", b.game_body.is_some(), b.pieces);
+    }
+    if b.game_body.is_some() || b.pieces.is_some() {
+        // what it stands beside the character is no longer apart from it
+        let moved = place_loose(b, &rig, b.pieces.unwrap_or(u32::MAX - 1));
+        stray.retain(|g| !moved.contains(g));
+    }
     if let Some(touched) = b.game_body.clone() {
         add_body(b, &rig, dir, &touched, root);
     }
@@ -1715,9 +1727,155 @@ pub(crate) fn apply(b: &mut crate::mesh::Builder, dir: &Path) -> Result<Vec<Clip
 }
 
 /// Whether a game mesh is drawn as the body by `add_body` (not the face, its shadow helper, the brows or a weapon).
+/// A mod that replaces only pieces the game draws off the body (a weapon, a shield, a gun): Huss shows them, the
+/// point of the mod, standing on the floor beside the character, still. Held where the game holds it, it would
+/// often be out of sight (most poses put the weapon away) or bent between the hand's and the body's bones, and a
+/// piece remade in a space of its own lies nowhere on the game's model at all. Pieces that lie together (a blade in
+/// its sheath) move together.
+fn place_loose(b: &mut crate::mesh::Builder, rig: &GameRig, mine: u32) -> Vec<u32> {
+    type Cells = HashMap<(i32, i32, i32), Vec<[f32; 3]>>;
+    let near_in = |cells: &Cells, p: [f32; 3], r: f32| {
+        let (cx, cy, cz) = cell(p);
+        let k = (r / CELL).ceil() as i32;
+        (-k..=k).any(|dx| (-k..=k).any(|dy| (-k..=k).any(|dz| cells.get(&(cx + dx, cy + dy, cz + dz)).is_some_and(|v| v.iter().any(|q| (q[0] - p[0]).powi(2) + (q[1] - p[1]).powi(2) + (q[2] - p[2]).powi(2) <= r * r)))))
+    };
+    let (mut body, mut other): (Cells, Cells) = (HashMap::new(), HashMap::new());
+    let (mut lo, mut hi) = ([f32::MAX; 3], [f32::MIN; 3]);
+    for m in rig.meshes.iter().filter(|m| !is_face(&m.name.to_lowercase())) {
+        let on = body_mesh(&m.name);
+        for p in &m.positions {
+            if on {
+                for k in 0..3 {
+                    lo[k] = lo[k].min(p[k]);
+                    hi[k] = hi[k].max(p[k]);
+                }
+            }
+            let e = if on { &mut body } else { &mut other }.entry(cell(*p)).or_default();
+            if e.len() < 64 {
+                e.push(*p);
+            }
+        }
+    }
+    if lo[0] > hi[0] {
+        return Vec::new();
+    }
+    let mut groups: HashMap<u32, Vec<usize>> = HashMap::new();
+    for v in 0..b.model.positions.len() {
+        if b.group[v] < mine {
+            groups.entry(b.group[v]).or_default().push(v);
+        }
+    }
+    let shown = |b: &crate::mesh::Builder, g: u32| b.model.parts.iter().any(|p| p.visible && p.vertex_count > 0 && b.group.get(p.start_vertex as usize) == Some(&g));
+    let mut loose: Vec<(u32, [f32; 3], [f32; 3])> = Vec::new();
+    let mut keys: Vec<u32> = groups.keys().copied().filter(|&g| shown(b, g)).collect();
+    keys.sort();
+    for g in keys {
+        let vs = &groups[&g];
+        let step = (vs.len() / 300).max(1);
+        let (mut on, mut off_body, mut all) = (0usize, 0usize, 0usize);
+        for &v in vs.iter().step_by(step) {
+            let p = b.model.positions[v];
+            all += 1;
+            if near_in(&body, p, 2.0 * CELL) {
+                on += 1;
+            } else if near_in(&other, p, 2.0 * CELL) {
+                off_body += 1;
+            }
+        }
+        let (mut glo, mut ghi) = ([f32::MAX; 3], [f32::MIN; 3]);
+        for &v in vs {
+            let p = b.model.positions[v];
+            for k in 0..3 {
+                glo[k] = glo[k].min(p[k]);
+                ghi[k] = ghi[k].max(p[k]);
+            }
+        }
+        // loose: lying on the game's weapon more than on its body, nowhere near the character, or reaching well
+        // under the floor (in a space of its own); anything else (a hair, boots, a hat) is drawn where it is
+        let far = vs.iter().step_by(step).filter(|&&v| !near_in(&body, b.model.positions[v], 4.0 * CELL) && !near_in(&other, b.model.positions[v], 4.0 * CELL)).count();
+        if std::env::var("HUSS_ZZZ_DIAG").is_ok() {
+            eprintln!("HUSSLOOSE group={g} on={on} weapon={off_body} far={far} of={all} low={} floor={}", glo[1], lo[1]);
+        }
+        // far bigger than the character: a skill's effect, left to be hidden as one
+        if (0..3).any(|k| ghi[k] - glo[k] > 2.0 * (hi[1] - lo[1])) {
+            return Vec::new();
+        }
+        if !(off_body > on || far * 10 >= all * 9 || glo[1] < lo[1] - 2.0 * CELL) {
+            continue;
+        }
+        loose.push((g, glo, ghi));
+    }
+    // only a mod of such pieces alone (a weapon mod): one that also dresses the body may hang a cape or wings far
+    // from it, which stay where the mod puts them
+    if loose.is_empty() || loose.len() < groups.keys().filter(|&&g| shown(b, g)).count() {
+        return Vec::new();
+    }
+    // pieces whose boxes touch go together
+    let mut set: Vec<usize> = (0..loose.len()).collect();
+    let touch = |a: &(u32, [f32; 3], [f32; 3]), c: &(u32, [f32; 3], [f32; 3])| (0..3).all(|k| a.1[k] <= c.2[k] + CELL && c.1[k] <= a.2[k] + CELL);
+    for i in 0..loose.len() {
+        for j in 0..i {
+            if touch(&loose[i], &loose[j]) {
+                let (from, to) = (set[i], set[j]);
+                for s in set.iter_mut() {
+                    if *s == from {
+                        *s = to;
+                    }
+                }
+            }
+        }
+    }
+    let still = rig.bones.iter().position(|x| x.parent < 0).unwrap_or(0) as u16;
+    let mut x = hi[0] + 4.0 * CELL;
+    let mut heads: Vec<usize> = set.clone();
+    heads.sort();
+    heads.dedup();
+    for h in heads {
+        let members: Vec<u32> = (0..loose.len()).filter(|&i| set[i] == h).map(|i| loose[i].0).collect();
+        let verts: Vec<usize> = members.iter().flat_map(|g| groups[g].iter().copied()).collect();
+        let bounds = |b: &crate::mesh::Builder| {
+            let (mut clo, mut chi) = ([f32::MAX; 3], [f32::MIN; 3]);
+            for &v in &verts {
+                let p = b.model.positions[v];
+                for k in 0..3 {
+                    clo[k] = clo[k].min(p[k]);
+                    chi[k] = chi[k].max(p[k]);
+                }
+            }
+            (clo, chi)
+        };
+        // upright: its longest side turned a quarter to stand along y (a katana lying across, a gun), so the
+        // picture keeps the character's height and width
+        let (clo, chi) = bounds(b);
+        let long = (0..3).max_by(|&a, &c| (chi[a] - clo[a]).total_cmp(&(chi[c] - clo[c]))).unwrap_or(1);
+        if long != 1 {
+            let turn = |q: [f32; 3]| if long == 0 { [-q[1], q[0], q[2]] } else { [q[0], q[2], -q[1]] };
+            for &v in &verts {
+                b.model.positions[v] = turn(b.model.positions[v]);
+                if let Some(n) = b.model.normals.get_mut(v) {
+                    *n = turn(*n);
+                }
+            }
+        }
+        let (clo, chi) = bounds(b);
+        let shift = [x - clo[0], lo[1] - clo[1], -(clo[2] + chi[2]) / 2.0];
+        x += chi[0] - clo[0] + 2.0 * CELL;
+        for &v in &verts {
+            let p = &mut b.model.positions[v];
+            for k in 0..3 {
+                p[k] += shift[k];
+            }
+            b.model.joints[v] = [still, 0, 0, 0];
+            b.model.weights[v] = [1.0, 0.0, 0.0, 0.0];
+        }
+    }
+    loose.iter().map(|l| l.0).collect()
+}
+
 fn body_mesh(name: &str) -> bool {
     let l = name.to_lowercase();
-    !(is_face(&l) || l.contains("eyebrow") || l.contains("weapon"))
+    // Miyabi's pet floats above her in the bind pose, where the game does not show it
+    !(is_face(&l) || l.contains("eyebrow") || l.contains("weapon") || l.ends_with("_pet"))
 }
 
 /// The share of a mesh's vertices that lie on the mod's own drawn geometry (`near` tells).
@@ -2040,6 +2198,45 @@ mod body_tests {
         // a body part with no material of its own: a body map, never the weapon's, the face's or an outfit's
         assert_eq!(t("X_Body_5", 0).1.as_deref(), Some("X_Body_Map1_D"));
         assert!(!body_mesh("X_Face") && !body_mesh("X_HairShadow") && !body_mesh("X_Weapon01") && !body_mesh("X_Eyebrow") && body_mesh("X_Body_T"));
+        assert!(!body_mesh("Unagi_PET"));
+    }
+
+    /// A weapon-only mod: its blade, lying across under the floor in a space of its own, stands upright on the floor
+    /// beside the character, held still; a mod that also dresses the body keeps its pieces where they are.
+    #[test]
+    fn a_loose_weapon_stands_beside_the_character() {
+        let column: Vec<[f32; 3]> = (0..=100).flat_map(|y| [[-10.0, y as f32, 0.0], [10.0, y as f32, 0.0]]).collect();
+        let rig = GameRig {
+            bones: vec![huss_core::model::Bone { name: "Bip001".into(), parent: -1, r: [0.0, 0.0, 0.0, 1.0], s: [1.0; 3], ..Default::default() }],
+            meshes: vec![RigMesh { name: "X_Body".into(), positions: column.clone(), ..Default::default() }],
+            paths: HashMap::new(),
+        };
+        let build = |pieces: &[Vec<[f32; 3]>]| {
+            let mut b = crate::mesh::Builder::new("t");
+            for (g, ps) in pieces.iter().enumerate() {
+                let start = b.model.positions.len() as u32;
+                b.model.positions.extend_from_slice(ps);
+                b.model.normals.extend(ps.iter().map(|_| [0.0, 0.0, 1.0]));
+                b.model.joints.extend(ps.iter().map(|_| [0u16; 4]));
+                b.model.weights.extend(ps.iter().map(|_| [1.0, 0.0, 0.0, 0.0]));
+                b.group.extend(ps.iter().map(|_| g as u32));
+                b.model.parts.push(huss_core::model::Part { name: format!("P{g}"), start_vertex: start, vertex_count: ps.len() as u32, visible: true, ..Default::default() });
+            }
+            b
+        };
+        let blade: Vec<[f32; 3]> = (0..=60).map(|x| [x as f32 - 30.0, -50.0, 0.0]).collect();
+        let mut b = build(&[blade.clone()]);
+        b.game_body = Some(Vec::new());
+        place_loose(&mut b, &rig, u32::MAX - 1);
+        let (lo, hi) = b.model.positions.iter().fold(([f32::MAX; 3], [f32::MIN; 3]), |(l, h), p| ([l[0].min(p[0]), l[1].min(p[1]), l[2].min(p[2])], [h[0].max(p[0]), h[1].max(p[1]), h[2].max(p[2])]));
+        assert!((hi[1] - lo[1] - 60.0).abs() < 1e-3 && hi[0] - lo[0] < 1e-3, "upright: {lo:?} {hi:?}");
+        assert!(lo[1].abs() < 1e-3 && lo[0] > 10.0, "on the floor beside: {lo:?}");
+        assert!(b.model.weights.iter().all(|w| w[0] == 1.0) && b.model.joints.iter().all(|j| j[0] == 0));
+        // with a hair on the body too, nothing moves
+        let hair: Vec<[f32; 3]> = column.iter().step_by(4).copied().collect();
+        let mut b = build(&[hair, blade.clone()]);
+        place_loose(&mut b, &rig, u32::MAX - 1);
+        assert_eq!(b.model.positions[b.model.positions.len() - 1], blade[60]);
     }
 }
 
