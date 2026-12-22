@@ -64,11 +64,11 @@ $('overlay').addEventListener('contextmenu', (e) => {
   openMenu({
     ...at(e),
     items: [
-      picture && { label: 'Reset view', icon: 'focus-view', hint: 'R', onSelect: () => ctx.resetView() },
+      picture && { label: 'Reset view', hint: 'R', onSelect: () => ctx.resetView() },
       ...(picture ? [{ separator: true }, { heading: 'Camera' }, ...CAMERA_KEYS.filter((c) => c.id !== 'default').map((c) => ({ label: c.label, hint: c.hint.join(' '), onSelect: () => ctx.applyCamera(c.id) }))] : []),
       picture && { separator: true },
-      { label: fs ? 'Leave full screen' : 'Full screen', icon: fs ? 'fullscreen-exit' : 'fullscreen', hint: fs ? 'Esc' : 'Shift F', onSelect: () => ctx.toggleFullscreen() },
-      picture && { label: 'Copy picture', icon: 'copy', hint: 'Ctrl Shift C', disabled: S.exporting, onSelect: () => ctx.copyPicture() },
+      { label: fs ? 'Leave full screen' : 'Full screen', hint: fs ? 'Esc' : 'Shift F', onSelect: () => ctx.toggleFullscreen() },
+      picture && { label: 'Copy picture', hint: 'Ctrl Shift C', disabled: S.exporting, onSelect: () => ctx.copyPicture() },
     ].filter(Boolean),
   });
 }, true);

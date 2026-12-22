@@ -44,6 +44,7 @@ function cameraMoved(angle, framing) {
   ctx.touchPreviews?.();
   ctx.generateStripSoon?.();
   ui.refreshAll();
+  ctx.recordHistory?.(); // one undo step per camera key
 }
 
 export const CAMERA_KEYS = [
@@ -212,7 +213,7 @@ $('btn-reset-view')?.addEventListener('click', () => resetView());
 $('btn-fullscreen')?.addEventListener('click', () => toggleFullscreen());
 $('btn-keys')?.addEventListener('click', () => openShortcuts());
 ui.onRefresh(() => {
-  for (const id of ['btn-reset-view', 'btn-fullscreen']) { const b = $(id); if (b) b.disabled = !S.loaded; }
+  for (const id of ['btn-reset-view', 'btn-fullscreen']) { const b = $(id); if (b) b.disabled = !S.loaded || S.mode === 'thumbnail'; }
   const r = $('btn-reset-view');
   if (r) r.hidden = S.mode !== 'picture';
 });
