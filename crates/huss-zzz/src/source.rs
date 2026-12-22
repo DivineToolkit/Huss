@@ -137,6 +137,61 @@ pub fn is_packed(path: &Path) -> bool {
     path.is_file() && (name.ends_with(".rar") || name.ends_with(".7z"))
 }
 
+// unrar's C++ reads the registry and process tokens (advapi32), which its crate does not link
+#[cfg(windows)]
+#[link(name = "advapi32")]
+unsafe extern "system" {}
+
+/// Where an archive entry goes under `dir`; None for a name that would leave it (`..`, a drive, a rooted path).
+fn inside(dir: &Path, name: &str) -> Option<PathBuf> {
+    let mut out = dir.to_path_buf();
+    let mut any = false;
+    for c in name.split(['/', '\\']) {
+        match c {
+            "" | "." => {}
+            ".." => return None,
+            c if c.contains(':') => return None,
+            c => {
+                out.push(c);
+                any = true;
+            }
+        }
+    }
+    any.then_some(out)
+}
+
+/// Unpacks a .rar (RarLab's unrar) or .7z (a Rust reader) into `dir`.
+fn unpack_here(path: &Path, dir: &Path) -> Result<(), String> {
+    let is_7z = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("7z"));
+    if is_7z {
+        return sevenz_rust2::decompress_file_with_extract_fn(path, dir, |entry, reader, _| {
+            if let Some(to) = inside(dir, entry.name()) {
+                sevenz_rust2::default_entry_extract_fn(entry, reader, &to)
+            } else {
+                std::io::copy(reader, &mut std::io::sink())?;
+                Ok(true)
+            }
+        })
+        .map_err(|e| e.to_string());
+    }
+    let mut a = unrar::Archive::new(path).open_for_processing().map_err(|e| e.to_string())?;
+    while let Some(h) = a.read_header().map_err(|e| e.to_string())? {
+        let name = h.entry().filename.to_string_lossy().into_owned();
+        a = match inside(dir, &name).filter(|_| h.entry().is_file()) {
+            Some(to) => {
+                let (bytes, next) = h.read().map_err(|e| e.to_string())?;
+                if let Some(p) = to.parent() {
+                    std::fs::create_dir_all(p).map_err(|e| e.to_string())?;
+                }
+                std::fs::write(&to, bytes).map_err(|e| e.to_string())?;
+                next
+            }
+            None => h.skip().map_err(|e| e.to_string())?,
+        };
+    }
+    Ok(())
+}
+
 /// Unpacks a .rar or .7z into the cache (once: the folder is named after its path, size and date).
 fn unpack(path: &Path) -> io::Result<PathBuf> {
     let meta = std::fs::metadata(path)?;
@@ -152,7 +207,18 @@ fn unpack(path: &Path) -> io::Result<PathBuf> {
     }
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir)?;
-    // Windows 10 and 11 ship tar (libarchive), which reads both
+    // read here first: tar turns names through the system code page and cannot write Chinese or Japanese ones
+    match unpack_here(path, &dir) {
+        Ok(()) => {
+            std::fs::write(dir.join(".done"), b"")?;
+            return Ok(dir);
+        }
+        Err(_) => {
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir)?;
+        }
+    }
+    // else Windows' own tar (libarchive), which reads more kinds of each
     let tar = std::env::var_os("SystemRoot").map(|r| PathBuf::from(r).join("System32").join("tar.exe")).filter(|t| t.is_file()).unwrap_or_else(|| PathBuf::from("tar"));
     let mut cmd = std::process::Command::new(tar);
     cmd.arg("-xf").arg(path).arg("-C").arg(&dir);
