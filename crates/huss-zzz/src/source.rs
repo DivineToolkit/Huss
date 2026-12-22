@@ -98,6 +98,25 @@ impl Source {
         self.by_lower.get(&norm.to_lowercase()).map(|&i| self.files[i].as_str())
     }
 
+    /// What tells this file's bytes apart from any other's (its path on disk with its size and date, or the
+    /// zip's and the entry's place in it): the key of the decoded-texture cache. None when it is not listed.
+    pub fn identity(&self, rel: &str) -> Option<String> {
+        let listed = self.find(rel)?;
+        let stamp = |p: &Path| std::fs::metadata(p).ok().map(|m| (m.len(), m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos())));
+        match &self.kind {
+            Kind::Dir(root) => {
+                let p = root.join(listed);
+                let (len, t) = stamp(&p)?;
+                Some(format!("{}|{len}|{t}", p.to_string_lossy().to_lowercase()))
+            }
+            Kind::Zip(path, map) => {
+                let (len, t) = stamp(path)?;
+                let e = &map[listed];
+                Some(format!("{}|{len}|{t}|{}|{}", path.to_string_lossy().to_lowercase(), e.local_offset, e.csize))
+            }
+        }
+    }
+
     /// The bytes of a listed file.
     pub fn read(&self, rel: &str) -> io::Result<Vec<u8>> {
         let listed = self.find(rel).ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, format!("{rel} is not in the mod")))?;
@@ -227,6 +246,34 @@ fn inside(dir: &Path, name: &str) -> Option<PathBuf> {
     any.then_some(out)
 }
 
+/// Says how far unpacking has got (through `crate::progress`), when the percent changes.
+struct Unpacking {
+    name: String,
+    total: u64,
+    done: u64,
+    shown: Option<u64>,
+}
+
+impl Unpacking {
+    fn new(path: &Path, total: u64) -> Self {
+        let name = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+        let u = Unpacking { name, total, done: 0, shown: None };
+        crate::progress(&format!("Unpacking {} (once)", u.name));
+        u
+    }
+
+    fn add(&mut self, n: u64) {
+        self.done += n;
+        if self.total > 0 {
+            let pct = (self.done * 100 / self.total).min(99);
+            if self.shown != Some(pct) {
+                self.shown = Some(pct);
+                crate::progress(&format!("Unpacking {} (once) · {pct}%", self.name));
+            }
+        }
+    }
+}
+
 /// Unpacks a .rar (RarLab's unrar) or .7z (a Rust reader) into `dir`.
 fn unpack_here(path: &Path, dir: &Path) -> Result<(), String> {
     let kind = sniff(path);
@@ -234,7 +281,10 @@ fn unpack_here(path: &Path, dir: &Path) -> Result<(), String> {
         return Err("not a rar or 7z".into());
     }
     if kind == Packed::SevenZ {
+        let total = sevenz_rust2::Archive::open(path).map(|a| a.files.iter().map(|f| f.size()).sum()).unwrap_or(0);
+        let mut said = Unpacking::new(path, total);
         return sevenz_rust2::decompress_file_with_extract_fn(path, dir, |entry, reader, _| {
+            said.add(entry.size());
             if let Some(to) = inside(dir, entry.name()) {
                 sevenz_rust2::default_entry_extract_fn(entry, reader, &to)
             } else {
@@ -244,9 +294,13 @@ fn unpack_here(path: &Path, dir: &Path) -> Result<(), String> {
         })
         .map_err(|e| e.to_string());
     }
+    // the sizes first (the headers only), for the percent
+    let total = unrar::Archive::new(path).open_for_listing().map(|l| l.flatten().filter(|h| h.is_file()).map(|h| h.unpacked_size).sum()).unwrap_or(0);
+    let mut said = Unpacking::new(path, total);
     let mut a = unrar::Archive::new(path).open_for_processing().map_err(|e| e.to_string())?;
     while let Some(h) = a.read_header().map_err(|e| e.to_string())? {
         let name = h.entry().filename.to_string_lossy().into_owned();
+        said.add(h.entry().unpacked_size);
         a = match inside(dir, &name).filter(|_| h.entry().is_file()) {
             Some(to) => {
                 let (bytes, next) = h.read().map_err(|e| e.to_string())?;
@@ -277,6 +331,13 @@ fn unpack(path: &Path) -> io::Result<PathBuf> {
     }
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir)?;
+    let r = unpack_into(path, dir);
+    // the line is cleared when done
+    crate::progress("");
+    r
+}
+
+fn unpack_into(path: &Path, dir: PathBuf) -> io::Result<PathBuf> {
     // read here first: tar turns names through the system code page and cannot write Chinese or Japanese ones
     match unpack_here(path, &dir) {
         Ok(()) => {

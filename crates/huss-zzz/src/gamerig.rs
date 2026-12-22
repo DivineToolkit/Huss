@@ -147,6 +147,7 @@ pub struct RigMesh {
     pub palette: Vec<u16>,
 }
 
+#[derive(Clone)]
 pub struct GameRig {
     pub bones: Vec<Bone>,
     pub meshes: Vec<RigMesh>,
@@ -693,7 +694,32 @@ fn graft(scene: &mut fbx::Scene, weapon: &fbx::Scene) {
     }
 }
 
+/// The rig in an extracted rig folder: the last one read is kept (a look switch reads it again), until its files
+/// change.
 pub fn load_dir(dir: &Path) -> Result<GameRig, String> {
+    type Kept = Option<(String, GameRig)>;
+    static LAST: std::sync::Mutex<Kept> = std::sync::Mutex::new(None);
+    // the folder and the size and date of each file read
+    let stamp = |p: &Path| std::fs::metadata(p).ok().map(|m| format!("{}:{}", m.len(), m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos())));
+    let mut key = format!("{}|{:?}", dir.to_string_lossy(), stamp(&dir.join("model.fbx")));
+    if let Ok(rd) = std::fs::read_dir(dir.join("meshes")) {
+        let mut files: Vec<PathBuf> = rd.flatten().map(|e| e.path()).collect();
+        files.sort();
+        for f in files {
+            key.push_str(&format!("|{}:{:?}", f.to_string_lossy(), stamp(&f)));
+        }
+    }
+    if let Some((k, rig)) = LAST.lock().unwrap().as_ref()
+        && *k == key
+    {
+        return Ok(rig.clone());
+    }
+    let rig = read_dir(dir)?;
+    *LAST.lock().unwrap() = Some((key, rig.clone()));
+    Ok(rig)
+}
+
+fn read_dir(dir: &Path) -> Result<GameRig, String> {
     let mut extra = Vec::new();
     if let Ok(rd) = std::fs::read_dir(dir.join("meshes")) {
         let mut files: Vec<PathBuf> = rd.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("json"))).collect();
