@@ -1,7 +1,7 @@
 // Opening skins and loading models (app.js openSkin / loadModel): the backend reads the files (League, Deadlock or ZZZ),
 // the engine gets the packed model and clips, the skin's own settings come back, and the character opens on its
 // calmest idle, framed as a thumbnail, with auto exposure.
-import { ctx, $, skinTitle, prettyName, putPixels } from './core.js';
+import { ctx, $, skinTitle, prettyName, putPixels, nextFrame } from './core.js';
 import { settings, useSkinSettings, saveSettings, getKey, setKey, applyLook, clone } from './settings.js';
 import * as ui from './ui.js';
 import { icon } from './icons.js';
@@ -241,6 +241,8 @@ async function zzzFace(root) {
   const key = root.toLowerCase();
   if (faces[key]) return faces[key];
   try {
+    // after the opening pose has reached the rig (a render before it frames the bind pose, far too wide)
+    await nextFrame(); await nextFrame();
     const temp = clone(settings);
     temp.dof.enabled = false; temp.view.backdrop = 'dark'; temp.quality.samples = 8;
     const pic = await Promise.resolve().then(() => ctx.engine.renderPreview(JSON.stringify(temp), 224, 224, 4, 'Front', 0.5));
@@ -249,11 +251,13 @@ async function zzzFace(root) {
     putPixels(src.getContext('2d'), pic);
     const c = document.createElement('canvas'); c.width = c.height = 112;
     const g = c.getContext('2d'); g.imageSmoothingQuality = 'high';
-    g.drawImage(src, 0, 0, 112, 112);
+    // the head-and-shoulders view is 224 px; the face sits in its top-centre 136 px square
+    const side = Math.round(pic.width * 0.61), x0 = Math.round((pic.width - side) / 2);
+    g.drawImage(src, x0, Math.round(pic.height * 0.02), side, side, 0, 0, 112, 112);
     faces[key] = c.toDataURL('image/png');
     const keep = new Set(recent.map((r) => r.toLowerCase()).concat(key));
     for (const k of Object.keys(faces)) if (!keep.has(k)) delete faces[k];
-    setKey('zzzFaces', faces);
+    setKey('zzzFaces2', faces);
     buildRecent();
     return faces[key];
   } catch (e) { console.warn(e); return null; }
@@ -289,7 +293,7 @@ export async function loadRecent() {
   recent = Array.isArray(list) ? list.filter((x) => typeof x === 'string') : [];
   const who = await getKey('recentWho');
   recentWho = who && typeof who === 'object' ? who : {};
-  const f = await getKey('zzzFaces');
+  const f = await getKey('zzzFaces2');
   faces = f && typeof f === 'object' ? f : {};
   if (last && !recent.some((r) => r.toLowerCase() === String(last).toLowerCase())) recent.unshift(last);
   buildSkinMenu();
