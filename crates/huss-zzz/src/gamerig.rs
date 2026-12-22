@@ -1425,7 +1425,9 @@ fn rigid_groups(rig: &GameRig, positions: &[[f32; 3]], group: &[u32], blend: &[O
 /// renderer is the one, and its list says every slot's bone, those its vertices vote for wrongly (a slot whose
 /// vertices sit nearer another bone's: a made-over body) or not at all (geometry of the mod's own) included.
 /// Otherwise, and for slots past the list or on a bone this rig lacks, the vote stands.
-fn slot_bones(rig: &GameRig, votes: &HashMap<(u32, u32), HashMap<u16, f32>>, group: &[u32], blend: &[Option<crate::mesh::Blend>]) -> HashMap<(u32, u32), u16> {
+/// Also returns, for each part whose renderer was found, that renderer (an index into the rig's meshes).
+fn slot_bones(rig: &GameRig, votes: &HashMap<(u32, u32), HashMap<u16, f32>>, group: &[u32], blend: &[Option<crate::mesh::Blend>]) -> (HashMap<(u32, u32), u16>, HashMap<u32, usize>) {
+    let mut renderers: HashMap<u32, usize> = HashMap::new();
     let mut map: HashMap<(u32, u32), u16> = votes.iter().filter_map(|(k, m)| m.iter().max_by(|a, c| a.1.total_cmp(c.1)).map(|(&bone, _)| (*k, bone))).collect();
     // each part's slots in use, and how many vertices weigh on each
     let mut used: HashMap<u32, HashMap<u32, usize>> = HashMap::new();
@@ -1459,18 +1461,19 @@ fn slot_bones(rig: &GameRig, votes: &HashMap<(u32, u32), HashMap<u16, f32>>, gro
                 .sum::<f32>()
                 / total
         };
-        let best = rig.meshes.iter().filter(|m| m.palette.len() > top).map(|m| (m, score(m))).max_by(|a, c| a.1.total_cmp(&c.1));
+        let best = rig.meshes.iter().enumerate().filter(|(_, m)| m.palette.len() > top).map(|(i, m)| ((i, m), score(m))).max_by(|a, c| a.1.total_cmp(&c.1));
         if diag {
-            eprintln!("HUSSPAL part={g} slots={} renderer={:?}", slots.len(), best.map(|(m, s)| format!("{} {s:.2}", m.name)));
+            eprintln!("HUSSPAL part={g} slots={} renderer={:?}", slots.len(), best.map(|((_, m), s)| format!("{} {s:.2}", m.name)));
         }
-        let Some((m, _)) = best.filter(|b| b.1 >= 0.6) else { continue };
+        let Some(((mi, m), _)) = best.filter(|b| b.1 >= 0.6) else { continue };
+        renderers.insert(g, mi);
         for &slot in slots.keys() {
             if let Some(&bone) = m.palette.get(slot as usize).filter(|&&b| (b as usize) < rig.bones.len()) {
                 map.insert((g, slot), bone);
             }
         }
     }
-    map
+    (map, renderers)
 }
 
 /// Puts the mod on the game's skeleton (each palette slot voted to a bone), adds the face, and returns the clips.
@@ -1578,7 +1581,7 @@ pub(crate) fn apply(b: &mut crate::mesh::Builder, dir: &Path) -> Result<Vec<Clip
             }
         }
     }
-    let map = slot_bones(&rig, &votes, &b.group, &b.blend);
+    let (map, renderers) = slot_bones(&rig, &votes, &b.group, &b.blend);
     let pack = |l: &mut Vec<(u16, f32)>| -> ([u16; 4], [f32; 4]) {
         l.sort_by(|a, c| c.1.total_cmp(&a.1));
         l.truncate(4);
@@ -1620,7 +1623,7 @@ pub(crate) fn apply(b: &mut crate::mesh::Builder, dir: &Path) -> Result<Vec<Clip
     }
 
     // a part the mod draws as the game has it but with no colour map of its own takes the game's
-    dress_bare_parts(b, dir);
+    dress_bare_parts(b, dir, &rig, &renderers);
     // the game's own meshes for what the mod leaves to the game (a texture-only mod, or one that replaces a piece),
     // when there is no original from the asset repo
     if std::env::var("HUSS_ZZZ_DIAG").is_ok() {
@@ -2045,23 +2048,45 @@ fn game_mesh_of(sizes: &HashMap<String, crate::extract::MeshSize>, index_count: 
     found.next().is_none().then_some(first)
 }
 
-/// Gives a part the mod draws with no colour map anywhere (not in the mod, not in the asset repo: a weapon or shield
-/// the mod moves but leaves the game's texture on) the game's own colour map of the game mesh it is, found by its size.
-fn dress_bare_parts(b: &mut crate::mesh::Builder, dir: &Path) {
+/// The submesh of a game mesh a part drawn with `match_first_index = first` stands for: the one starting there, else
+/// the one starting nearest before it (a mod's first indices follow its own, edited, mesh), else the first.
+fn closest_sub(size: Option<&crate::extract::MeshSize>, first: Option<u32>) -> u32 {
+    let (Some(m), Some(f)) = (size, first) else { return 0 };
+    m.subs.iter().enumerate().filter(|(_, s)| s[0] <= f).max_by_key(|(_, s)| s[0]).map_or(0, |(i, _)| i as u32)
+}
+
+/// Gives a part the mod draws with no colour map anywhere (not in the mod, not in the asset repo: a weapon the mod
+/// moves or reshapes but leaves the game's texture on) the game's own colour map of the game mesh it replaces: the one
+/// game submesh of its exact size, else the renderer its skinning was found to be (`renderers`, by `slot_bones`), at
+/// the submesh its first index points at.
+fn dress_bare_parts(b: &mut crate::mesh::Builder, dir: &Path, rig: &GameRig, renderers: &HashMap<u32, usize>) {
     let agent = b.agent.clone().unwrap_or_default();
     let Some(e) = crate::extract::entry(&agent) else { return };
-    let bare: Vec<(usize, &str, u32)> = b.model.parts.iter().enumerate().filter(|(_, p)| p.texture.is_none() && p.index_count >= 3).filter_map(|(i, p)| game_mesh_of(&e.mesh_sizes, p.index_count, p.vertex_count).map(|(m, slot)| (i, m, slot))).collect();
+    let mut bare: Vec<(usize, String, u32)> = Vec::new();
+    for (i, p) in b.model.parts.iter().enumerate().filter(|(_, p)| p.texture.is_none() && p.index_count >= 3) {
+        if let Some((m, slot)) = game_mesh_of(&e.mesh_sizes, p.index_count, p.vertex_count) {
+            bare.push((i, m.to_string(), slot));
+            continue;
+        }
+        let group = b.model.indices.get(p.start_index as usize).and_then(|&v| b.group.get(v as usize));
+        if let Some(m) = group.and_then(|g| renderers.get(g)).map(|&mi| &rig.meshes[mi])
+            && !is_face(&m.name.to_lowercase())
+        {
+            bare.push((i, m.name.clone(), closest_sub(e.mesh_sizes.get(&m.name), b.part_first.get(&i).copied())));
+        }
+    }
     if bare.is_empty() {
         return;
     }
     let (tex_dir, have) = game_textures(b, dir, &agent);
     let mats = crate::material::Set::load(dir);
+    let mut images: HashMap<String, Option<u32>> = HashMap::new();
     for (i, mesh, slot) in bare {
-        let (_, d) = textures_for(mesh, slot, mats.as_ref(), &have);
+        let (_, d) = textures_for(&mesh, slot, mats.as_ref(), &have);
         let Some(d) = d else { continue };
-        if let Ok(img) = crate::material::read_png(&tex_dir.join(format!("{d}.png")), true) {
-            let t = b.push_image(img);
-            b.model.parts[i].texture = Some(t);
+        let t = *images.entry(d.clone()).or_insert_with(|| crate::material::read_png(&tex_dir.join(format!("{d}.png")), true).ok().map(|img| b.push_image(img)));
+        if t.is_some() {
+            b.model.parts[i].texture = t;
         }
     }
 }
@@ -2161,6 +2186,16 @@ fn add_body(b: &mut crate::mesh::Builder, rig: &GameRig, dir: &Path, touched: &[
 #[cfg(test)]
 mod body_tests {
     use super::*;
+
+    #[test]
+    fn a_part_stands_for_the_submesh_its_first_index_points_at() {
+        let m = crate::extract::MeshSize { verts: 5796, subs: vec![[0, 60, 28], [60, 5067, 1298], [5127, 16383, 4470]] };
+        assert_eq!(closest_sub(Some(&m), Some(60)), 1);
+        // an edited mesh's first index lands past the game's: the submesh it falls in
+        assert_eq!(closest_sub(Some(&m), Some(6000)), 2);
+        assert_eq!(closest_sub(Some(&m), None), 0);
+        assert_eq!(closest_sub(None, Some(60)), 0);
+    }
 
     #[test]
     fn a_part_is_the_game_mesh_of_its_size() {
@@ -2268,7 +2303,9 @@ mod tests {
         votes.insert((1, 0), [(5, 1.0)].into());
         votes.insert((1, 1), [(0, 1.0)].into());
         let blend = vec![Some(([0, 1, 2, 0], [0.5, 0.3, 0.2, 0.0])), Some(([2, 0, 0, 0], [1.0, 0.0, 0.0, 0.0])), Some(([0, 1, 0, 0], [0.5, 0.5, 0.0, 0.0]))];
-        let map = slot_bones(&r, &votes, &[0, 0, 1], &blend);
+        let (map, renderers) = slot_bones(&r, &votes, &[0, 0, 1], &blend);
+        // part 0's renderer is A; part 1 agrees with none
+        assert_eq!((renderers.get(&0), renderers.get(&1)), (Some(&0), None));
         assert_eq!((map[&(0, 0)], map[&(0, 1)], map[&(0, 2)]), (2, 3, 4));
         assert_eq!((map[&(1, 0)], map[&(1, 1)]), (5, 0));
     }
