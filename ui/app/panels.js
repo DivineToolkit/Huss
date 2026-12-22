@@ -6,6 +6,8 @@ import { ctx, $, putPixels } from './core.js';
 import { settings, TABLES, DEFAULTS, clone, merge, applyLook, isLook, applyPreset, isPreset, saveSettings } from './settings.js';
 import * as ui from './ui.js';
 import { icon } from './icons.js';
+import { buildLayers } from './layers.js';
+import { buildCameraView, buildLightView, lightDial } from './view.js';
 import { buildPoseList, pushAdjust, resetCustomPose, lookAtCamera } from './poses.js';
 
 const S = ctx.state;
@@ -349,6 +351,7 @@ export function buildPanel() {
   untilSkin(angleHead, ui.tiles(L.camera, Object.keys(TABLES.angles).map((name) => ({ name, desc: ANGLE_INFO[name], media: previewCanvas('camera', name) })), { onPick: (n) => ctx.setAngle(n), isActive: (n) => S.angle === n }), 'angles');
   const camHead = ui.header(R.camera, 'Camera');
   ui.onRefresh(() => camHead.setTitle(S.angle || 'Custom angle'));
+  buildCameraView(R.camera);
   g = ui.group(R.camera, 'Lens');
   ui.slider(g, 'Zoom', s.camera, 'focal', { min: 14, max: 300, step: 1, log: true, unit: ' mm', ...on, title: 'Long lenses flatten the face and look cinematic' });
   ui.slider(g, 'Tilt', s.camera, 'roll', { min: -45, max: 45, step: 0.5, unit: '°', ...on });
@@ -369,10 +372,11 @@ export function buildPanel() {
   const lightHead = ui.header(R.light, 'Lighting', { action: ui.el('button', { type: 'button', text: 'Reset', title: 'Reset the light', onclick: () => { merge(s.light, clone(DEFAULTS.light)); merge(s.highlights, clone(DEFAULTS.highlights)); ctx.changed(); } }) });
   ui.onRefresh(() => lightHead.setTitle(Object.keys(TABLES.lighting).find((n) => isPreset(s.light, TABLES.lighting[n])) || 'Custom light'));
   ui.showWhen(ui.note(R.light, 'The map lights the character. Change it in Map.'), () => S.mode === 'video' && s.video.sceneLight && s.video.background !== 'none');
+  buildLightView(R.light);
   g = ui.group(R.light, 'Main light');
   ui.slider(g, '3D lighting', s.light, 'relight', { min: 0, max: 1, step: 0.01, ...ui.pct, ...on, title: '0 keeps the flat painted texture from the game, 100 lights the model fully' });
   ui.slider(g, 'Strength', s.light, 'key', { min: 0, max: 4, step: 0.01, ...ui.pct, ...on });
-  ui.slider(g, 'Side', s.light, 'keyAz', { min: -180, max: 180, step: 1, unit: '°', ...on });
+  lightDial(g, 'Side');
   ui.slider(g, 'Height', s.light, 'keyEl', { min: -30, max: 89, step: 1, unit: '°', ...on });
   ui.color(g, 'Colour', s.light, 'keyColor', on);
   g = ui.group(R.light, 'Fill and shadow');
@@ -499,24 +503,5 @@ function pushQuiet() { ctx.engine?.setSettings(JSON.stringify(settings)); }
 
 /* ------------------------------------------------------------ parts and forms */
 
-export function buildPartsList() {
-  const wrap = $('parts-list');
-  wrap.replaceChildren();
-  if (S.parts.length) wrap.append(ui.el('h4', { text: 'Parts' }));
-  S.parts.forEach((p, i) => {
-    const cb = ui.el('input', { type: 'checkbox', class: 'switch', 'aria-label': 'Show ' + p.name, title: 'Show or hide this part' });
-    cb.checked = p.visible;
-    cb.addEventListener('change', () => { p.visible = cb.checked; row.classList.toggle('off', !cb.checked); ctx.engine.setPartShown(i, cb.checked); ctx.emit('pose'); ctx.touchPreviews(); });
-    // the mode the part draws with now (the model's own, a see-through texture makes it a cut-out), as 1.2.7 listed it
-    const now = ctx.engine.partAlpha?.(i);
-    if (now && p.cutoff == null) p.cutoff = now.cutoff;
-    const alpha = ui.el('select', { title: 'How see-through parts are drawn' }, [['opaque', 'Solid'], ['cutout', 'Cut-out'], ['blend', 'Blend']].map(([v, t]) => ui.el('option', { value: v, text: t })));
-    alpha.value = p.alpha || now?.mode || 'opaque';
-    alpha.addEventListener('change', () => { p.alpha = alpha.value; ctx.engine.setPartAlpha(i, alpha.value, alpha.value === 'cutout' ? p.cutoff ?? undefined : undefined); ctx.engine.invalidate(); ctx.touchPreviews(); });
-    // a box like every other control: the name, how it is drawn, and a switch to show it
-    const name = ui.el('span', { class: 'lbl', title: p.name }, [p.name, p.effect ? ui.el('small', { text: 'Effect' }) : null]);
-    const row = ui.el('div', { class: 'ctl box pick part' + (p.visible ? '' : ' off') }, [name, alpha, cb]);
-    wrap.append(row);
-  });
-}
+export function buildPartsList() { buildLayers($('parts-list')); }
 ctx.buildPartsList = buildPartsList;
