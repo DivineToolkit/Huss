@@ -34,18 +34,6 @@ body.empty #readout { display: none; }
 #empty h1 { font-size: 18px; font-weight: 600; line-height: 24px; margin-bottom: 6px; }
 #empty .row > button { height: var(--row); min-height: var(--row); padding: 0 12px; }
 
-/* ------------------------------------------------------------ timeline */
-
-#btn-best svg { color: var(--icon); width: 14px; height: 14px; }
-#btn-best:hover:not(:disabled) svg { color: var(--text); }
-/* the playhead: a 2px line with a small cap, the past a faint wash */
-#phl { border-radius: 1px; box-shadow: 0 0 0 1px rgb(0 0 0 / .35); }
-#phl::before { content: ""; position: absolute; top: 0; left: -3px; width: 8px; height: 4px; border-radius: 0 0 3px 3px; background: var(--hi); }
-/* under the pointer: where a click would land, with its frame number */
-#hover-line { position: absolute; top: 0; bottom: 0; width: 1px; background: rgb(255 255 255 / .4); pointer-events: none; }
-#hover-tag { position: absolute; bottom: 3px; left: 4px; height: 16px; padding: 0 5px; border-radius: 4px; background: rgb(6 6 7 / .85); color: var(--text); font: 500 11px/16px "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; font-variant-numeric: tabular-nums; white-space: nowrap; }
-#hover-line.flip #hover-tag { left: auto; right: 4px; }
-#track[data-drag] #hover-line { display: none; }
 #empty p.formats { margin-top: 2px; color: var(--text-3); font-size: 12px; }
 
 /* ------------------------------------------------------------ export bar */
