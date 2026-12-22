@@ -150,7 +150,8 @@ window.addEventListener('keydown', (e) => {
   const ctrl = e.ctrlKey || e.metaKey;
   if (document.querySelector('.wn-veil:not([hidden])')) return; // a dialog is open: it has the keyboard
   if (ctrl && e.code === 'KeyO') { e.preventDefault(); pickSkin('file'); return; }
-  if (ctrl && e.code === 'KeyE') { e.preventDefault(); ctx.exportPicture(); return; }
+  if (ctrl && e.code === 'KeyE') { e.preventDefault(); if (e.shiftKey || S.mode !== 'picture') ctx.exportPicture(); else ctx.openExport(); return; }
+  if (ctrl && e.shiftKey && e.code === 'KeyC' && !typing) { e.preventDefault(); ctx.copyPicture?.(); return; }
   if (S.mode === 'thumbnail' && ctrl && (e.code === 'KeyS' || e.code === 'KeyF')) { e.preventDefault(); return; }
   if (ctrl && e.code === 'KeyF') { e.preventDefault(); showTool('pose'); $('pose-search')?.focus(); return; }
   if (typing) return;

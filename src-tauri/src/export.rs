@@ -36,8 +36,11 @@ pub fn png_stem(name: &str) -> String {
     let name = if name.is_empty() { "shot.png" } else { name };
     let base = Path::new(name).file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
     let mut s = dashes(&base);
-    if s.to_lowercase().ends_with(".png") {
-        s.truncate(s.len() - 4);
+    for ext in [".png", ".jpg", ".jpeg", ".webp"] {
+        if s.to_lowercase().ends_with(ext) {
+            s.truncate(s.len() - ext.len());
+            break;
+        }
     }
     if s.is_empty() { "shot".into() } else { s }
 }
@@ -80,9 +83,11 @@ fn test_save_dir() -> Option<PathBuf> {
 pub async fn save_png(request: tauri::ipc::Request<'_>, app: AppHandle, session: tauri::State<'_, Session>) -> Result<Option<String>, String> {
     let name = procs::arg(&request, "name").filter(|n| !n.is_empty()).unwrap_or_else(|| "export.png".into());
     let dir = session.last_save_dir.lock().unwrap().clone().unwrap_or_else(|| pictures(&app));
-    let d = dialog(&app, "Save picture").set_directory(&dir).set_file_name(basename(&name)).add_filter("PNG image", &["png"]);
+    // header `x-ext`: png (default), jpg or webp
+    let (ext, label) = match procs::arg(&request, "ext").as_deref() { Some("jpg") => ("jpg", "JPEG image"), Some("webp") => ("webp", "WebP image"), _ => ("png", "PNG image") };
+    let d = dialog(&app, "Save picture").set_directory(&dir).set_file_name(basename(&name)).add_filter(label, &[ext]);
     // automated checks only (SKINSHOT_TEST=1 + SKINSHOT_SAVE_DIR): no dialog, the file goes into that folder
-    let test_file = test_save_dir().map(|d| crate::encoder::unique(&d, &png_stem(&name), ".png"));
+    let test_file = test_save_dir().map(|d| crate::encoder::unique(&d, &png_stem(&name), &format!(".{ext}")));
     let picked = match test_file {
         Some(f) => Some(f),
         None => blocking(move || d.blocking_save_file()).await?.and_then(|p| p.into_path().ok()),

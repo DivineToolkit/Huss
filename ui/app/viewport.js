@@ -283,7 +283,7 @@ ui.onRefresh(() => { if (settings.view && settings.view.backdrop !== 'dark') set
 ctx.updateReadout = () => {
   const [w, h] = ctx.exportSize();
   $('ro-left').textContent = S.loaded ? `${w} × ${h}` + (S.mode === 'video' ? '' : ` · ${Math.round(settings.camera.focal)} mm`) : '';
-  $('ro-right').textContent = !S.loaded ? '' : S.mode === 'video' ? `${String(settings.video.format).toUpperCase()} · ${settings.video.fps} fps` : 'PNG · transparent';
+  $('ro-right').textContent = !S.loaded ? '' : S.mode === 'video' ? `${String(settings.video.format).toUpperCase()} · ${settings.video.fps} fps` : (ctx.exportFormatLine?.() || 'PNG · transparent');
 };
 
 /* ------------------------------------------------------------ guides (the floating bar's button, or G) */

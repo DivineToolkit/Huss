@@ -49,24 +49,6 @@ body.empty #readout { display: none; }
 #empty p.formats { margin-top: 2px; color: var(--text-3); font-size: 12px; }
 
 /* ------------------------------------------------------------ export bar */
-/* the picture's size and quality as labelled boxes, the main action, then the other exports in a quieter row */
-.exportbar .ctl.box.pick .select-trigger { max-width: 70%; }
-#export-bar .btns:last-child > button { background: var(--bg-2); color: var(--text-2); font-weight: 500; }
-#export-bar .btns:last-child > button:hover:not(:disabled) { background: var(--bg-3); color: var(--text); }
-/* three across: 8 each side leaves "Turntable…" its whole width in a 292 panel */
-#export-bar .btns:last-child > button { padding: 0 8px; }
-#export-bar .ex-pair { display: flex; flex-direction: column; gap: var(--row-gap); }
-#export-bar .ex-pair > * { margin: 0 !important; } /* as .exportbar > * (the panel rows have margins of their own) */
-/* a short window (1280 × 800): size and quality side by side, as Video's bar has them, so the bar is a row shorter.
-   The values say what they are; the quality one gets its word back. */
-@media (max-height: 900px) {
-  #export-bar .ex-pair { flex-direction: row; }
-  #export-bar .ex-pair > .ctl.box.pick { flex: 1 1 0; min-width: 0; padding: 0; }
-  #export-bar .ex-pair .lbl { display: none; }
-  #export-bar .ex-pair .select-trigger { flex: 1 1 auto; width: 100%; max-width: none; height: var(--row); margin: 0; padding: 0 6px 0 12px; border-radius: var(--r); }
-  #export-bar .ex-pair > .ctl.box.pick:last-child .select-value::after { content: " quality"; }
-}
-
 /* ------------------------------------------------------------ right panel */
 /* Edge light: the white presets that differ only in direction sit in their own row under the colour swatches */
 #right .btns.edge-dirs > button { padding: 0 8px; font-size: 12px; }

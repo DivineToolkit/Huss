@@ -5,9 +5,8 @@ import { ctx } from './core.js';
 import { settings, getKey, setKey } from './settings.js';
 
 const S = ctx.state;
-const FPS = 30;
 const KEY = 'turntable';
-const opts = { seconds: 6, dir: 'left', format: 'mp4', back: 'black', idle: false, quality: 48, frame: 'body' };
+const opts = { fps: 30, seconds: 6, dir: 'left', format: 'mp4', back: 'black', idle: false, quality: 48, frame: 'body' };
 const BACKS = { black: [0, 0, 0], grey: [38, 38, 41], white: [255, 255, 255], green: [0, 177, 64] };
 const clean = (t) => String(t || '').split('/').pop().replace(/[^a-z0-9]+/gi, '-').replace(/^-|-$/g, '').toLowerCase();
 
@@ -135,7 +134,7 @@ export async function openTurntable() {
   const where = ui.el('span', { class: 'vwhere' });
   const info = () => {
     const [w, h] = size();
-    where.textContent = `${w} × ${h} · ${opts.seconds * FPS} frames`;
+    where.textContent = `${w} × ${h} · ${opts.seconds * opts.fps} frames`;
     backs.hidden = opts.format !== 'mp4';
     note.hidden = opts.format === 'mp4';
     paintStage();
@@ -151,6 +150,7 @@ export async function openTurntable() {
   const note = hint(ui, 'MOV and GIF keep the background see-through.');
   note.classList.add('vturn-note');
   cols[1].append(note);
+  choice(ui, cols[1], 'Frame rate', 'fps', [[30, '30 fps'], [60, '60 fps']], () => { info(); });
   choice(ui, cols[1], 'Quality', 'quality', [[16, 'Draft'], [48, 'High'], [128, 'Best']]);
 
   /* ----- the footer: the size, Cancel, Export; while it renders, its progress in their place ----- */
@@ -219,7 +219,7 @@ export async function openTurntable() {
 
 async function render(out, w, h, signal, step) {
   const engine = ctx.engine;
-  const frames = opts.seconds * FPS;
+  const frames = opts.seconds * opts.fps;
   const cam = engine.camera(), from = startCamera();
   const [, ey] = from.eye, [tx, ty, tz] = from.target;
   const dx = from.eye[0] - tx, dz = from.eye[2] - tz;
@@ -233,7 +233,7 @@ async function render(out, w, h, signal, step) {
   let id = null;
   try {
     step('Starting', 0);
-    const job = await ctx.invoke('video_start', { w, h, fps: FPS, format: opts.format, name: 'turntable', key: '', out });
+    const job = await ctx.invoke('video_start', { w, h, fps: opts.fps, format: opts.format, name: 'turntable', key: '', out });
     id = job.id;
     const t0 = performance.now();
     let sending = null;
@@ -241,7 +241,7 @@ async function render(out, w, h, signal, step) {
       if (signal.aborted) break;
       const a = sign * 2 * Math.PI * f / frames, c = Math.cos(a), s = Math.sin(a);
       engine.setCamera(tx + dx * c - dz * s, ey, tz + dx * s + dz * c, tx, ty, tz);
-      if (opts.idle && clip?.duration > 0) engine.setTime((keep.time + f / FPS) % clip.duration);
+      if (opts.idle && clip?.duration > 0) engine.setTime((keep.time + f / opts.fps) % clip.duration);
       const pic = await engine.renderStill(w, h, opts.quality, null, false);
       const raw = toFrame(pic.pixels, w, h);
       if (sending) await sending;
