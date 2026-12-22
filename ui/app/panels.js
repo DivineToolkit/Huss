@@ -6,8 +6,7 @@ import { ctx, $, putPixels } from './core.js';
 import { settings, TABLES, DEFAULTS, clone, merge, applyLook, isLook, applyPreset, isPreset, saveSettings } from './settings.js';
 import * as ui from './ui.js';
 import { icon } from './icons.js';
-import { buildPoseList } from './poses.js';
-import { buildAdjustPanel } from './posetabs.js';
+import { buildPoseList, pushAdjust, resetCustomPose, lookAtCamera } from './poses.js';
 import { buildLayers } from './layers.js';
 import { buildCameraView, buildLightView, lightDial } from './view.js';
 
@@ -300,8 +299,40 @@ export function buildPanel() {
 
   /* ===== Pose ===== */
   buildPoseList(L.pose);
-  let g;
-  buildAdjustPanel(R.pose);
+  ui.header(R.pose, 'Adjust pose', { action: ui.el('button', { type: 'button', text: 'Reset', title: 'Reset the pose', onclick: resetCustomPose }) });
+  const adj = { onChange: pushAdjust };
+  let g = ui.group(R.pose, 'Head');
+  ui.slider(g, 'Turn', S.adjust, 'headTurn', { min: -70, max: 70, step: 1, unit: '°', ...adj });
+  ui.slider(g, 'Nod', S.adjust, 'headUp', { min: -40, max: 40, step: 1, unit: '°', ...adj, title: 'Up and down' });
+  ui.slider(g, 'Tilt', S.adjust, 'headTilt', { min: -30, max: 30, step: 1, unit: '°', ...adj });
+  ui.buttons(g, [
+    { label: 'Face camera', onClick: lookAtCamera, title: 'Turns the head toward the camera' },
+    { label: 'Reset head', onClick: () => { Object.assign(S.adjust, { headTurn: 0, headUp: 0, headTilt: 0 }); pushAdjust(); ui.refreshAll(); }, title: 'Puts the head back as the pose had it' },
+  ]);
+  g = ui.group(R.pose, 'Body');
+  ui.slider(g, 'Twist', S.adjust, 'bodyTwist', { min: -45, max: 45, step: 1, unit: '°', ...adj });
+  ui.slider(g, 'Lean', S.adjust, 'bodyLean', { min: -30, max: 30, step: 1, unit: '°', ...adj, title: 'Forward and back' });
+  ui.slider(g, 'Side bend', S.adjust, 'bodySide', { min: -30, max: 30, step: 1, unit: '°', ...adj });
+  const armSide = { v: 'l' };
+  g = ui.group(R.pose, 'Arms');
+  ui.buttons(g, [
+    { label: 'Left arm', onClick: () => { armSide.v = 'l'; ui.refreshAll(); }, isOn: () => armSide.v === 'l' },
+    { label: 'Right arm', onClick: () => { armSide.v = 'r'; ui.refreshAll(); }, isOn: () => armSide.v === 'r' },
+  ], { seg: true });
+  for (const key of ['l', 'r']) {
+    const box = ui.el('div');
+    ui.slider(box, 'Raise', S.adjust, key + 'ArmRaise', { min: -90, max: 90, step: 1, unit: '°', ...adj });
+    ui.slider(box, 'Forward', S.adjust, key + 'ArmFwd', { min: -90, max: 90, step: 1, unit: '°', ...adj });
+    ui.slider(box, 'Elbow', S.adjust, key + 'Elbow', { min: -40, max: 140, step: 1, unit: '°', ...adj });
+    g.append(ui.showWhen(box, () => armSide.v === key));
+  }
+  ui.showWhen(g, () => !S.loaded || ctx.engine?.hasArms());
+  g = ui.group(R.pose, 'Joints');
+  ui.buttons(g, [
+    { label: 'Edit on picture', onClick: () => ctx.setPoseMode(!S.poseMode), ref: (b) => { b.id = 'btn-pose'; }, isOn: () => S.poseMode, title: 'Shows the joints as dots on the character' },
+    { label: 'Reset joint', onClick: () => { const i = S.selectedBone; if (S.loaded && i >= 0) { ctx.engine.clearTweak(i); ctx.engine.beginTweak(i); ctx.emit('pose'); } }, title: 'Undoes the changes to the selected joint', ref: (b) => { ui.onRefresh(() => { b.disabled = !S.poseMode || S.selectedBone < 0; }); } },
+  ]);
+  g.append(ui.el('div', { id: 'bone-name', class: 'note', hidden: true })); // the picked joint (viewport.js selectBone)
   const model = ui.more(R.pose, 'Model');
   model.open = true;
   ui.slider(model, 'Smooth bends', s.model, 'smooth', { min: 0, max: 1, step: 0.01, ...ui.pct, onChange: () => { ctx.changed(); ctx.engine?.repose(); }, title: 'Repairs creases at hips, chest and armpits when joints bend' });
