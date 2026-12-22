@@ -369,10 +369,14 @@ pub fn prepare(path: &Path) -> Result<Prepared, String> {
         }
     }
     let hint = name_hint(&path.to_string_lossy(), &source);
+    let rig_for = |a: &str| gamerig::find(a).is_some() || extract::can_extract(a);
+    // a bundle for several characters names none as a whole: each ini whose own names point at one
+    if hint.is_none() && models.is_empty() {
+        tex_inis.retain(|f| name_hint_in(f, &source, &[f]).is_some_and(|a| rig_for(&a)));
+    }
     if models.is_empty()
         && !tex_inis.is_empty()
-        && let Some(a) = hint.as_deref()
-        && (gamerig::find(a).is_some() || extract::can_extract(a))
+        && (hint.as_deref().is_none_or(rig_for))
     {
         let disabled = |f: &String| f.split('/').any(|c| c.to_lowercase().starts_with("disabled"));
         if tex_inis.iter().any(|f| !disabled(f)) {
