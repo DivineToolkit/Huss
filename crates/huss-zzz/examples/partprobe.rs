@@ -5,6 +5,8 @@ fn main() {
     let i: usize = a.get(2).and_then(|s| s.parse().ok()).unwrap_or(0);
     let l = prep.load_look(i, None, &Default::default()).unwrap();
     let m = &l.model;
+    println!("verts {} indices {} max index {:?} images {:?} bones {}", m.positions.len(), m.indices.len(), m.indices.iter().max(), m.images.iter().map(|i| (i.width, i.height)).collect::<Vec<_>>(), m.bones.len());
+    println!("bad positions {}", m.positions.iter().filter(|p| p.iter().any(|x| !x.is_finite() || x.abs() > 1e5)).count());
     for p in &m.parts {
         let mut vs: Vec<u32> = m.indices[p.start_index as usize..(p.start_index + p.index_count) as usize].to_vec();
         vs.sort();
