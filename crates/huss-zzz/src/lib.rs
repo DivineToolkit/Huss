@@ -60,7 +60,7 @@ impl GameAdapter for Zzz {
 /// a frame dump, a 3DMigoto helper ini (claimed to say what it is), or textures named after an agent's parts.
 fn looks_like_zzz(src: &Source) -> bool {
     let has = |end: &str| src.files().iter().any(|f| f.to_lowercase().ends_with(end));
-    (has(".ini") && (has(".buf") || has(".ib") || has(".dds")))
+    (has(".ini") && (has(".buf") || has(".ib") || has(".dds") || has(".png")))
         || src.files().iter().any(|f| f.to_lowercase().contains("-vb0=") && f.to_lowercase().ends_with(".txt"))
         || helper_inis(src).next().is_some()
         || textures_agent(src).is_some()
@@ -166,7 +166,8 @@ fn packs(source: &Source, inis: Vec<String>, helpers: Vec<String>, fallback: &st
             .sections
             .iter()
             .filter(|s| s.name.starts_with("textureoverride"))
-            .filter(|s| s.lines.iter().any(|l| matches!(l, ini::Line::Set(k, v) if k == "drawindexed" || k == "draw" || (k == "ib" && v != "null"))))
+            // (an index buffer the ini does not have draws nothing: the game skips it)
+            .filter(|s| s.lines.iter().any(|l| matches!(l, ini::Line::Set(k, v) if k == "drawindexed" || k == "draw" || (k == "ib" && v != "null" && ini.section(mesh::resource_ref(v)).is_some()))))
             .filter_map(|s| ini.get(&s.name, "hash").map(|h| h.trim().to_string()))
             .collect();
         Facts { rel: rel.clone(), agent: mesh::ini_agent(&text), claims, ns: mesh::ini_namespace(&text).map(|n| n.to_lowercase()), text }
@@ -270,8 +271,14 @@ fn packs(source: &Source, inis: Vec<String>, helpers: Vec<String>, fallback: &st
 /// The agent whose name (Huss's, or the game's code name) the mod's path, ini names and section names hold most
 /// often as a word ("LindverneBodyA" -> Lindverne); None for none or a tie.
 pub fn name_hint(path: &str, source: &Source) -> Option<String> {
+    let inis: Vec<&String> = source.files().iter().filter(|f| f.to_lowercase().ends_with(".ini")).take(64).collect();
+    name_hint_in(path, source, &inis)
+}
+
+/// The same over some inis of the mod only (one of a bundle for several characters).
+pub fn name_hint_in(path: &str, source: &Source, inis: &[&String]) -> Option<String> {
     let mut text = path.to_string();
-    for f in source.files().iter().filter(|f| f.to_lowercase().ends_with(".ini")).take(64) {
+    for f in inis.iter().copied() {
         text.push('/');
         text.push_str(f);
         let Ok(b) = source.read(f) else { continue };
@@ -332,6 +339,9 @@ pub fn prepare(path: &Path) -> Result<Prepared, String> {
     // they join the pack of the mod's character
     let mut helpers: Vec<(&String, bool)> = Vec::new();
     let mut texture_only = false;
+    // texture-only inis for a character the asset repo does not have: shown on the game's own model when the mod's
+    // names say whose it is and the game's rig is there
+    let mut tex_inis: Vec<String> = Vec::new();
     for f in source.files() {
         let file = last(f);
         let fl = file.to_lowercase();
@@ -351,6 +361,7 @@ pub fn prepare(path: &Path) -> Result<Prepared, String> {
             let hashes: Vec<String> = text.lines().filter_map(|l| l.trim().strip_prefix("hash")).filter_map(|r| r.trim_start().strip_prefix('=')).map(|h| h.trim().to_string()).collect();
             if library::match_agent(&hashes).is_none() {
                 texture_only = true;
+                tex_inis.push(f.clone());
                 if text.contains("[key") || mesh::ini_namespace(&text).is_some() {
                     helpers.push((f, f.split('/').any(|c| c.to_lowercase().starts_with("disabled"))));
                 }
@@ -374,6 +385,18 @@ pub fn prepare(path: &Path) -> Result<Prepared, String> {
             }
         }
     }
+    let hint = name_hint(&path.to_string_lossy(), &source);
+    if models.is_empty()
+        && !tex_inis.is_empty()
+        && let Some(a) = hint.as_deref()
+        && (gamerig::find(a).is_some() || extract::can_extract(a))
+    {
+        let disabled = |f: &String| f.split('/').any(|c| c.to_lowercase().starts_with("disabled"));
+        if tex_inis.iter().any(|f| !disabled(f)) {
+            tex_inis.retain(|f| !disabled(f));
+        }
+        models.extend(packs(&source, tex_inis, Vec::new(), &fallback));
+    }
     if models.is_empty()
         && only_ini.is_none()
         && let Some(agent) = textures_agent(&source)
@@ -393,7 +416,6 @@ pub fn prepare(path: &Path) -> Result<Prepared, String> {
     if models.is_empty() {
         return Err("No ZZZ model was found in there. Open a mod made with XXMI Tools (its folder, .zip or .ini), or a character dump folder.".into());
     }
-    let hint = name_hint(&path.to_string_lossy(), &source);
     Ok(Prepared { root: path.to_string_lossy().into_owned(), name, models, source, hint })
 }
 
@@ -440,7 +462,11 @@ impl Prepared {
     pub fn load_look(&self, id: usize, step: Option<Box<dyn Fn(&str) + Send>>, look: &std::collections::HashMap<String, f64>) -> Result<mesh::Loaded, String> {
         let e = self.models.get(id).ok_or("That model is not in the skin.")?;
         match &e.kind {
-            Kind::Mod(ini) => mesh::load_mod(&self.source, ini, &e.label, step, look, self.hint.as_deref()),
+            Kind::Mod(ini) => {
+                // its own names first: a bundle may hold mods for several characters
+                let own = name_hint_in(ini, &self.source, &[ini]).or_else(|| self.hint.clone());
+                mesh::load_mod(&self.source, ini, &e.label, step, look, own.as_deref())
+            }
             Kind::Dump(dir) => mesh::load_dump(&self.source, dir, &e.label),
             Kind::Textures(agent) => mesh::load_textures(&self.source, agent, &e.label, step),
             Kind::Pack { inis, slots } => {
@@ -451,7 +477,8 @@ impl Prepared {
                         Some(p) => p == look.get(&format!("__slot{n}")).map_or(0, |v| (*v as usize).min(s.options.len() - 1)),
                     })
                 };
-                mesh::load_pack(&self.source, inis, &keep, &e.label, step, look, self.hint.as_deref())
+                let own = name_hint_in(&e.label, &self.source, &inis.iter().collect::<Vec<_>>()).or_else(|| self.hint.clone());
+                mesh::load_pack(&self.source, inis, &keep, &e.label, step, look, own.as_deref())
             }
         }
     }

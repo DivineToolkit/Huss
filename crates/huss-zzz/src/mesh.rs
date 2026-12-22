@@ -61,7 +61,7 @@ pub(crate) struct Builder {
     pub(crate) face_tex: Option<u32>,
     /// With no original from the asset repo: the game's own meshes are drawn for what the mod leaves to the game
     /// (gamerig::add_body); these are the hashes the mod draws over or hides, with their index ranges.
-    pub(crate) game_body: Option<Vec<crate::extract::ModLayout>>,
+    pub(crate) game_body: Option<Vec<Touched>>,
     /// The mod's textures that swap the game's own by hash (`this = ...`): their look and image, to put on the
     /// game's meshes in place of the game texture they resemble.
     pub(crate) swaps: Vec<(Vec<f32>, u32)>,
@@ -304,6 +304,13 @@ impl Builder {
     }
 }
 
+/// A hash the mod draws over or hides (one game mesh): its index ranges, and the parts it drew.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Touched {
+    pub layout: crate::extract::ModLayout,
+    pub parts: Vec<usize>,
+}
+
 /// A texture's light and dark: 24 x 24 cells of brightness, made zero-mean and unit-spread (so two pictures' match
 /// is the mean of the products).
 pub(crate) fn tone(img: &Image) -> Vec<f32> {
@@ -451,6 +458,12 @@ struct State {
 
 /// The names ZZMI binds the data maps by, in Maps order.
 const MAP_SLOTS: [&str; 3] = ["lightmap", "materialmap", "normalmap"];
+
+/// The resource a value names, as written: `ref ResourceX`, `copy ResourceX` or `ResourceX` -> "ResourceX".
+pub(crate) fn resource_ref(v: &str) -> &str {
+    let v = v.trim();
+    v.strip_prefix("ref ").or_else(|| v.strip_prefix("copy ")).unwrap_or(v).trim()
+}
 
 /// The resource a value names: `ref ResourceX`, `copy ResourceX` or `ResourceX` -> "resourcex".
 fn resource_name(v: &str) -> String {
@@ -635,6 +648,9 @@ struct GroupInfo {
     drew: bool,
     /// `handling = skip`: the game's own part is not drawn.
     skip: bool,
+    /// Its hash is a vertex buffer's (`[TextureOverrideBodyPosition]`, `...Blend`): the same game mesh as an index
+    /// buffer's hash of the mod.
+    vertex: bool,
     /// The colour map it binds (file, relative to the mod).
     diffuse: Option<String>,
     /// The light, material and normal maps it binds (files).
@@ -979,6 +995,8 @@ fn load_text(src: &Source, dir: &str, text: &str, name: &str, step: Option<Box<d
         swaps.iter().find(|(n, _)| n.starts_with(&format!("{p}{sl}"))).or_else(|| swaps.iter().find(|(n, _)| n.contains(&p) && n.contains(&sl))).and_then(|(_, r)| resource_file(r))
     };
     let mut infos = Vec::new();
+    // the group (place in `infos`) each draw came from
+    let mut draw_group: Vec<usize> = Vec::new();
     for (_, sections) in &groups {
         let mut st = State::default();
         let before = draws.len();
@@ -993,11 +1011,14 @@ fn load_text(src: &Source, dir: &str, text: &str, name: &str, step: Option<Box<d
         {
             draws.push(Draw { ib, count: None, start: 0, base: 0, diffuse: st.diffuse.clone(), maps: st.maps.clone(), label: st.label.take() });
         }
+        draw_group.resize(draws.len(), infos.len());
         let first = sections[0];
         infos.push(GroupInfo {
             hash: ini.get(&first.name, "hash").map(|h| h.trim().to_lowercase()),
             first_index: ini.get(&first.name, "match_first_index").and_then(|v| v.trim().parse().ok()),
             drew: draws.len() > before,
+            // (no first index, no index buffer bound or drawn, and not named as an index buffer's)
+            vertex: ini.get(&first.name, "match_first_index").is_none() && draws.len() == before && st.ib.is_none() && !first.name.to_lowercase().ends_with("ib"),
             skip: st.skip,
             diffuse: st.diffuse.as_deref().and_then(resource_file),
             maps: st.maps.clone().map(|m| m.as_deref().and_then(resource_file)),
@@ -1006,7 +1027,9 @@ fn load_text(src: &Source, dir: &str, text: &str, name: &str, step: Option<Box<d
 
     let mut ibs: HashMap<String, Vec<u32>> = HashMap::new();
     let mut named: HashMap<String, u32> = HashMap::new();
-    for d in &draws {
+    // the parts each group drew
+    let mut group_parts: Vec<Vec<usize>> = vec![Vec::new(); infos.len()];
+    for (di, d) in draws.iter().enumerate() {
         let (ib_name, itag) = split_tag(&d.ib);
         let short = ib_name.strip_prefix("resource").unwrap_or(ib_name);
         let short = short.strip_suffix("ib").unwrap_or(short).to_string();
@@ -1066,7 +1089,11 @@ fn load_text(src: &Source, dir: &str, text: &str, name: &str, step: Option<Box<d
         let k = named.entry(base_name.to_lowercase()).or_insert(0);
         *k += 1;
         let name = if *k > 1 { format!("{base_name} {k}") } else { base_name };
-        b.part(name, &idx, comp.first, comp.count, texture, maps);
+        if b.part(name, &idx, comp.first, comp.count, texture, maps)
+            && let Some(g) = draw_group.get(di)
+        {
+            group_parts[*g].push(b.model.parts.len() - 1);
+        }
     }
 
     for c in comps.iter().filter(|c| c.used.get()) {
@@ -1076,18 +1103,19 @@ fn load_text(src: &Source, dir: &str, text: &str, name: &str, step: Option<Box<d
     let hashes: Vec<String> = infos.iter().filter_map(|g| g.hash.clone()).collect();
     // for the game's own meshes, when there is no original: the hashes the mod draws over or hides (one game mesh
     // each), and the textures it swaps in by hash
-    let touched: Vec<crate::extract::ModLayout> = {
-        let mut by: Vec<(String, crate::extract::ModLayout)> = Vec::new();
-        for g in infos.iter().filter(|g| g.drew || g.skip) {
+    let touched: Vec<Touched> = {
+        let mut by: Vec<(String, Touched)> = Vec::new();
+        for (gi, g) in infos.iter().enumerate().filter(|(_, g)| (g.drew || g.skip) && !g.vertex) {
             let Some(h) = &g.hash else { continue };
             let i = match by.iter().position(|x| &x.0 == h) {
                 Some(i) => i,
                 None => {
-                    by.push((h.clone(), Default::default()));
+                    by.push((h.clone(), Touched::default()));
                     by.len() - 1
                 }
             };
-            by[i].1.firsts.extend(g.first_index);
+            by[i].1.layout.firsts.extend(g.first_index);
+            by[i].1.parts.extend(group_parts[gi].iter().copied());
         }
         by.into_iter().map(|x| x.1).collect()
     };
@@ -1159,6 +1187,29 @@ fn load_text(src: &Source, dir: &str, text: &str, name: &str, step: Option<Box<d
             // named by the mod): the game's skeleton, face, animations and the meshes the mod leaves to the game
             // come with the rig (finish); the face keeps the mod's colour map
             game_body(&mut b);
+            // no game rig to be had here (the game is not installed): the asset repo's original, when it has one
+            let rig_ok = crate::gamerig::find(&agent).is_some() || (std::env::var_os("HUSS_NO_GAME_RIG").is_none() && crate::extract::can_extract(&agent));
+            if !rig_ok && library::index().agents.contains_key(&agent) {
+                b.game_body = None;
+                let got = {
+                    let say = |s: &str| b.say(s);
+                    library::ensure_agent(&agent, &say)
+                };
+                match got.and_then(|d| Source::open(&d).map_err(|e| e.to_string())) {
+                    Ok(base) => {
+                        let before = b.model.parts.len();
+                        add_dump(&mut b, &base, "", &|_| true, &|_| None, &|_| Default::default(), src);
+                        for i in before..b.model.parts.len() {
+                            if let Some(t) = b.model.parts[i].texture
+                                && let Some(s) = b.swap_for(&b.model.images[t as usize])
+                            {
+                                b.model.parts[i].texture = Some(s);
+                            }
+                        }
+                    }
+                    Err(e) => b.warnings.push(e),
+                }
+            }
             b.agent = Some(agent);
             let mut faces: Vec<&String> = src.files().iter().filter(|f| { let l = f.to_lowercase(); l.ends_with(".dds") && l.contains("face") && l.contains("diffuse") }).collect();
             faces.sort_by_key(|f| (f.to_lowercase().contains("eyebrow"), f.len()));
@@ -1166,8 +1217,11 @@ fn load_text(src: &Source, dir: &str, text: &str, name: &str, step: Option<Box<d
                 b.face_tex = b.image_with(src, "mod", &f, true);
             }
         }
+        None if comps.is_empty() && !draws.is_empty() => {
+            return Err("This mod draws its model from a vertex buffer laid out in a way Huss does not read (an object of the world or an older tool's export, not an agent exported with XXMI Tools), so there is no model to show.".into());
+        }
         None if comps.is_empty() => {
-            return Err("This mod only changes textures, and Huss does not know which character it is for, so there is no model to show.".into());
+            return Err("This mod only changes textures, and Huss cannot tell which character it is for, so there is no model to show.".into());
         }
         None => {
             // a face with no maps of its own (one drawn from the leftover files, see with_leftovers): lit flat, as the

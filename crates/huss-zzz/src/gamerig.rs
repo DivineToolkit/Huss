@@ -1523,50 +1523,80 @@ fn covered(m: &RigMesh, near: &dyn Fn([f32; 3]) -> bool) -> f32 {
 }
 
 /// Which of the rig's body meshes the game still draws under the mod: those its own geometry does not lie on, as
-/// long as every hash the mod draws or hides (`touched`, one game mesh each) is accounted for, by a covered mesh or
-/// by its index ranges fitting one mesh only. When that cannot be told, none (the mod may hide what would show).
-fn left_to_game(rig: &GameRig, b: &crate::mesh::Builder, touched: &[crate::extract::ModLayout], layouts: Option<&HashMap<String, Vec<[u32; 2]>>>) -> Vec<usize> {
-    // the mod's drawn vertices by cell
-    let mut cells: HashMap<(i32, i32, i32), Vec<[f32; 3]>> = HashMap::new();
-    for p in &b.model.parts {
-        for &i in &b.model.indices[p.start_index as usize..(p.start_index + p.index_count) as usize] {
-            let v = b.model.positions[i as usize];
-            let c = cell(v);
-            let e = cells.entry(c).or_default();
+/// long as every hash the mod draws or hides (`touched`, one game mesh each) is accounted for: by the body mesh its
+/// parts cover, by its parts lying off the body (a weapon or an accessory), or by its index ranges fitting one mesh
+/// only. When that cannot be told, none (the mod may hide what would show).
+fn left_to_game(rig: &GameRig, b: &crate::mesh::Builder, touched: &[crate::mesh::Touched], layouts: Option<&HashMap<String, Vec<[u32; 2]>>>) -> Vec<usize> {
+    type Cells = HashMap<(i32, i32, i32), Vec<[f32; 3]>>;
+    let near_in = |cells: &Cells, p: [f32; 3]| {
+        let (cx, cy, cz) = cell(p);
+        (-1..=1).any(|dx| (-1..=1).any(|dy| (-1..=1).any(|dz| cells.get(&(cx + dx, cy + dy, cz + dz)).is_some_and(|v| v.iter().any(|q| (q[0] - p[0]).powi(2) + (q[1] - p[1]).powi(2) + (q[2] - p[2]).powi(2) <= CELL * CELL)))))
+    };
+    // the vertices of some of the mod's parts, by cell
+    let part_cells = |parts: &mut dyn Iterator<Item = usize>| {
+        let mut cells: Cells = HashMap::new();
+        for pi in parts {
+            let p = &b.model.parts[pi];
+            for &i in &b.model.indices[p.start_index as usize..(p.start_index + p.index_count) as usize] {
+                let v = b.model.positions[i as usize];
+                let e = cells.entry(cell(v)).or_default();
+                if e.len() < 64 {
+                    e.push(v);
+                }
+            }
+        }
+        cells
+    };
+    let all = part_cells(&mut (0..b.model.parts.len()));
+    let body: Vec<usize> = (0..rig.meshes.len()).filter(|&i| body_mesh(&rig.meshes[i].name) && !rig.meshes[i].indices.is_empty()).collect();
+    let mut taken: Vec<usize> = body.iter().copied().filter(|&i| covered(&rig.meshes[i], &|p| near_in(&all, p)) > 0.25).collect();
+    // the body's vertices, by cell, to tell a part on the body from one off it
+    let mut body_cells: Cells = HashMap::new();
+    for &i in &body {
+        for &v in &rig.meshes[i].positions {
+            let e = body_cells.entry(cell(v)).or_default();
             if e.len() < 64 {
                 e.push(v);
             }
         }
     }
-    let near = |p: [f32; 3]| {
-        let (cx, cy, cz) = cell(p);
-        (-1..=1).any(|dx| (-1..=1).any(|dy| (-1..=1).any(|dz| cells.get(&(cx + dx, cy + dy, cz + dz)).is_some_and(|v| v.iter().any(|q| (q[0] - p[0]).powi(2) + (q[1] - p[1]).powi(2) + (q[2] - p[2]).powi(2) <= CELL * CELL)))))
+    let fits = |g: &crate::extract::ModLayout, name: &str| {
+        let Some(subs) = layouts.and_then(|l| l.get(name)) else { return true };
+        g.firsts.iter().all(|f| subs.iter().any(|s| s[0] == *f)) && g.counts.iter().all(|c| subs.iter().any(|s| s[1] == *c)) && !(g.firsts.iter().all(|&f| f == 0) && g.counts.is_empty())
     };
-    let body: Vec<usize> = (0..rig.meshes.len()).filter(|&i| body_mesh(&rig.meshes[i].name) && !rig.meshes[i].indices.is_empty()).collect();
-    let mut taken: Vec<usize> = body.iter().copied().filter(|&i| covered(&rig.meshes[i], &near) > 0.25).collect();
-    let free: Vec<usize> = body.iter().copied().filter(|i| !taken.contains(i)).collect();
-    if touched.len() > taken.len() {
-        // the hashes no covered mesh accounts for: each must fit exactly one mesh by its index ranges
-        let fits = |g: &crate::extract::ModLayout, name: &str| {
-            let Some(subs) = layouts.and_then(|l| l.get(name)) else { return true };
-            g.firsts.iter().all(|f| subs.iter().any(|s| s[0] == *f)) && g.counts.iter().all(|c| subs.iter().any(|s| s[1] == *c)) && !(g.firsts.iter().all(|&f| f == 0) && g.counts.is_empty())
-        };
-        let mut more = touched.len() - taken.len();
-        for g in touched {
-            if more == 0 {
-                break;
+    let mut accounted: Vec<usize> = Vec::new();
+    for t in touched {
+        if !t.parts.is_empty() {
+            let mine = part_cells(&mut t.parts.iter().copied());
+            // the body mesh it covers most
+            if let Some((i, c)) = body.iter().map(|&i| (i, covered(&rig.meshes[i], &|p| near_in(&mine, p)))).max_by(|a, c| a.1.total_cmp(&c.1))
+                && c > 0.25
+            {
+                if !accounted.contains(&i) {
+                    accounted.push(i);
+                }
+                continue;
             }
-            let cand: Vec<usize> = free.iter().copied().filter(|&i| !taken.contains(&i) && fits(g, &rig.meshes[i].name)).collect();
-            if cand.len() == 1 {
-                taken.push(cand[0]);
-                more -= 1;
+            // off the body: a weapon or an accessory, not one of the body's meshes
+            let pts: Vec<[f32; 3]> = mine.values().flatten().copied().collect();
+            let on = pts.iter().filter(|&&p| near_in(&body_cells, p)).count();
+            if pts.is_empty() || on * 2 < pts.len() {
+                continue;
             }
         }
-        if more > 0 {
-            return Vec::new();
+        let cand: Vec<usize> = body.iter().copied().filter(|&i| !taken.contains(&i) && !accounted.contains(&i) && fits(&t.layout, &rig.meshes[i].name)).collect();
+        if cand.len() == 1 {
+            accounted.push(cand[0]);
+            continue;
         }
+        // a hash that may hide any of the body's meshes: none can be drawn safely
+        if std::env::var("HUSS_ZZZ_DIAG").is_ok() {
+            eprintln!("HUSSBODY unresolved hash {:?} parts {:?} candidates {}", t.layout, t.parts, cand.len());
+        }
+        return Vec::new();
     }
-    free.into_iter().filter(|i| !taken.contains(i)).collect()
+    taken.extend(accounted);
+    body.into_iter().filter(|i| !taken.contains(i)).collect()
 }
 
 /// The game textures for a mesh's submesh: its material (`MAT_<mesh>`, a second submesh's `MAT_<mesh>_T`) and the
@@ -1609,10 +1639,13 @@ fn textures_for<'m>(mesh: &str, slot: u32, mats: Option<&'m crate::material::Set
 
 /// Adds the rig's body meshes the game still draws under the mod (see `left_to_game`), with the game's own textures
 /// (read from the game once, see extract::extract_textures), or the mod's where it swaps them.
-fn add_body(b: &mut crate::mesh::Builder, rig: &GameRig, dir: &Path, touched: &[crate::extract::ModLayout], root: u16) {
+fn add_body(b: &mut crate::mesh::Builder, rig: &GameRig, dir: &Path, touched: &[crate::mesh::Touched], root: u16) {
     let agent = b.agent.clone().unwrap_or_default();
     let layouts = crate::extract::entry(&agent).map(|e| &e.layouts);
     let keep = left_to_game(rig, b, touched, layouts);
+    if std::env::var("HUSS_ZZZ_DIAG").is_ok() {
+        eprintln!("HUSSBODY {} touched, keeps {:?}", touched.len(), keep.iter().map(|&i| rig.meshes[i].name.as_str()).collect::<Vec<_>>());
+    }
     if keep.is_empty() && b.face_tex.is_some() {
         return;
     }
