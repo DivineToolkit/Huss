@@ -791,16 +791,12 @@ fn hold_weapon(clips: &mut [Clip], rig: &GameRig) {
     }
 }
 
-/// The few clips a viewer shows (as skowt.cc does): the combat idle (weapon in hand), the AFK idle, walk, run and
-/// sprint, each from the agent's own clip or, for rigs read with fewer clips, the city one. With under two of
-/// them found the list stays as it was.
+/// The clips Huss shows: the combat idle (weapon in hand) and the AFK idle, each from the agent's own clip or,
+/// for rigs read with fewer clips, the city one. With none found the list stays as it was.
 pub fn main_set(clips: Vec<Clip>) -> Vec<Clip> {
     const SET: &[(&str, &[&str])] = &[
         ("Idle", &["idle loop", "idle", "maincity idle", "maincity idle loop", "mc idle loop", "maincity idle01", "maincity stand idle", "maincity stand idle01", "mc stand idle01 loop"]),
         ("Idle (AFK)", &["idle afk"]),
-        ("Walk", &["walk loop", "walk", "maincity walk loop", "mc walk loop"]),
-        ("Run", &["run loop", "run", "maincity run loop", "mc run loop"]),
-        ("Sprint", &["maincity sprint loop", "mc sprint loop", "sprint loop", "maincity sprint", "sprint"]),
     ];
     let picked: Vec<Clip> = SET
         .iter()
@@ -811,7 +807,7 @@ pub fn main_set(clips: Vec<Clip>) -> Vec<Clip> {
             Some(c)
         })
         .collect();
-    if picked.len() < 2 { clips } else { picked }
+    if picked.is_empty() { clips } else { picked }
 }
 
 /// Reads a Unity `.anim` and keeps it as a small `.hclip` beside it (Unity's text is huge: Belle's idle is
