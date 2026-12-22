@@ -70,7 +70,7 @@ export async function openSkin(path) {
     const opened = await ctx.invoke('open_skin', { path }).finally(() => { clearInterval(watch); opening = false; });
     if (!opened.models?.length) throw new Error('No champion model was found in there. Open the .modpkg / .fantome file of the skin, or its unpacked folder.');
     const otherSkin = opened.root !== S.root;
-    Object.assign(S, { game: opened.game, root: opened.root, name: opened.name, models: opened.models });
+    Object.assign(S, { game: opened.game, root: opened.root, name: opened.name, models: opened.models, look: {} });
     await rememberRecent(opened.root, opened.game, opened.models.find((m) => m.champion)?.champion);
     const restored = otherSkin && await useSkinSettings(settings, opened.root);
     if (otherSkin && opened.game === 'zzz') await gameLookOnce(opened.root);
@@ -102,7 +102,13 @@ function buildModelRow() {
   row.hidden = S.models.length < 2;
   if (S.models.length > 1) {
     const pick = { id: S.models[0].id };
-    ui.select(row, 'Model', pick, 'id', S.models.map((m) => [m.id, m.label, m.duplicates ? `${m.duplicates} more like it` : undefined]), { onChange: (id) => loadModel(id, {}) });
+    ui.select(row, 'Model', pick, 'id', S.models.map((m) => [m.id, m.label, m.duplicates ? `${m.duplicates} more like it` : undefined]), {
+      onChange: async (id) => {
+        // each model starts in the look its mod starts in
+        if (S.game === 'zzz') { S.look = {}; await ctx.invoke('zzz_set_look', { look: {} }); }
+        loadModel(id, {});
+      },
+    });
   }
   $('skin-name').textContent = skinTitle(S.root);
   $('skin-name').title = $('skin-name').scrollWidth > $('skin-name').clientWidth ? skinTitle(S.root) : '';
@@ -144,6 +150,7 @@ export async function loadModel(id, { restored = false, otherSkin = false } = {}
     ctx.layout();
     buildPartsList();
     buildFormRow();
+    buildLookRow(id);
     buildPoseTiles();
     $('st-skin').title = S.root;
     $('st-skin').textContent = `${S.root.split(/[\\/]/).pop()}  ·  ${label}  ·  ${info.vertices.toLocaleString()} vertices, ${info.bones} bones, ${clips.length} animations`;
@@ -191,6 +198,28 @@ ctx.autoExposure = autoExposure;
  * Those parts (hidden at start, not effects) are offered: the skin as it starts, with one of them, or that one alone.
  * A Deadlock hero's hidden meshes are ability props, not forms (Parts shows them).
  */
+/** A ZZZ mod's looks: one pick per toggle its keys flip in game (outfits, colours, accessories). */
+async function buildLookRow(id) {
+  const row = $('look-row');
+  row.replaceChildren();
+  row.hidden = true;
+  if (S.game !== 'zzz') return;
+  const looks = await ctx.invoke('zzz_looks', { id: Number(id) }).catch(() => []);
+  if (S.modelId !== id || !looks.length) return;
+  S.look ||= {};
+  for (const t of looks) {
+    const pick = { v: t.var in S.look ? S.look[t.var] : t.start };
+    ui.select(row, t.label, pick, 'v', t.values.map((v, i) => [v, t.names[i] || `Option ${i + 1}`]), {
+      onChange: async (v) => {
+        S.look[t.var] = v;
+        await ctx.invoke('zzz_set_look', { look: S.look });
+        loadModel(id, {});
+      },
+    });
+  }
+  row.hidden = false;
+}
+
 function buildFormRow() {
   const row = $('form-row');
   row.replaceChildren();
@@ -327,7 +356,7 @@ const GAME = { league: 'League', deadlock: 'Deadlock', zzz: 'ZZZ' };
 /** A recent skin's picture: the champion's or hero's own from the installed game when Huss knows who it is for,
  *  else a file or folder icon. `img` comes back as soon as it is known. */
 function recentFace(r, size) {
-  const ext = (r.split(/[\\/]/).filter(Boolean).at(-1).match(/\.(modpkg|fantome|zip|vpk|client|wad|ini)$/i)?.[1] || 'folder').toLowerCase();
+  const ext = (r.split(/[\\/]/).filter(Boolean).at(-1).match(/\.(modpkg|fantome|zip|rar|7z|vpk|client|wad|ini)$/i)?.[1] || 'folder').toLowerCase();
   const fallback = icon(ext === 'folder' ? 'folder' : 'file', size);
   const who = recentWho[r.toLowerCase()];
   const face = faces[r.toLowerCase()];
@@ -353,7 +382,7 @@ function buildEmpty() {
   if (!file || !folder) return;
   file.textContent = 'Open skin file…'; file.title = 'Open a skin file (Ctrl O)';
   folder.textContent = 'Open folder…'; folder.title = 'Open an unpacked skin folder';
-  const types = ui.el('div', { class: 'ez-types', 'aria-label': 'Files Huss opens' }, ['.fantome', '.modpkg', '.wad.client', '.vpk', '.zip', '.ini', 'folder'].map((t) => ui.el('span', { text: t })));
+  const types = ui.el('div', { class: 'ez-types', 'aria-label': 'Files Huss opens' }, ['.fantome', '.modpkg', '.wad.client', '.vpk', '.zip', '.rar', '.7z', '.ini', 'folder'].map((t) => ui.el('span', { text: t })));
   const zone = ui.el('div', { class: 'drop-zone' }, [
     ui.el('div', { class: 'ez-icon' }, [icon('folder-open', 22)]),
     ui.el('h1', { text: 'Open a skin' }),

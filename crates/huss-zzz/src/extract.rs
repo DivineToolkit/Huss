@@ -270,7 +270,17 @@ pub fn extract(agent: &str, step: &dyn Fn(&str)) -> Result<PathBuf, String> {
     let _ = std::fs::remove_dir_all(&part);
     std::fs::create_dir_all(part.join("meshes")).map_err(|e| format!("{}: {e}", part.display()))?;
     std::fs::create_dir_all(part.join("anims")).map_err(|e| format!("{}: {e}", part.display()))?;
-    let total = 2 + e.clips.len();
+    // only the clips the pose list shows (all of them for an agent that has none of those)
+    let full_name = |n: &String| match n.strip_prefix('^') {
+        Some(b) => format!("{}_{b}", base_avatar(e)),
+        None => format!("{}_{n}", e.avatar),
+    };
+    let mut files: Vec<(&String, Vec<String>)> = e.clips.iter().map(|(f, names)| (f, names.iter().map(full_name).filter(|n| gamerig::wanted_clip(n)).collect::<Vec<_>>())).filter(|(_, n)| !n.is_empty()).collect();
+    if files.is_empty() {
+        files = e.clips.iter().map(|(f, names)| (f, names.iter().map(full_name).collect())).collect();
+    }
+    files.sort();
+    let total = 3;
     let say = |done: usize, what: &str| step(&format!("Reading {agent} from the game (once) · {}% · {what}", done * 100 / total));
 
     // 1. the Animator: the skeleton, and the renderers' names
@@ -287,10 +297,14 @@ pub fn extract(agent: &str, step: &dyn Fn(&str)) -> Result<PathBuf, String> {
     // 2. the meshes those renderers draw, as the game has them
     say(1, "model");
     if !renderers.is_empty() {
-        let files: BTreeSet<&str> = renderers.iter().filter_map(|n| e.meshes.get(*n)).map(|s| s.as_str()).collect();
+        // an index value is the Blocks file, or `file|asset` when the game keeps the mesh under another name
+        // (`SeparateMesh_<avatar>_Model_<renderer>`, as it does for most agents since 2.0)
+        let at = |n: &str| e.meshes.get(n).map(|v| v.split_once('|').map_or((v.as_str(), n.to_string()), |(f, a)| (f, a.to_string())));
+        let files: BTreeSet<&str> = renderers.iter().filter_map(|n| at(n)).map(|x| x.0).collect();
+        let assets: Vec<String> = renderers.iter().filter_map(|n| at(n)).map(|x| exact(&x.1)).collect();
         stage(&blocks, &files, &inp)?;
         let _ = std::fs::remove_dir_all(&out);
-        run(&exe, &inp, &out, "Mesh", &format!("^({})$", renderers.join("|")), true)?;
+        run(&exe, &inp, &out, "Mesh", &format!("^({})$", assets.join("|")), true)?;
         for f in files_with(&out, "json") {
             if let Some(name) = f.file_name() {
                 std::fs::copy(&f, part.join("meshes").join(name)).map_err(|e| format!("{}: {e}", f.display()))?;
@@ -307,35 +321,50 @@ pub fn extract(agent: &str, step: &dyn Fn(&str)) -> Result<PathBuf, String> {
     }
     let rig_now = gamerig::load_dir(&part)?;
 
-    // 3. the clips, a Blocks file at a time, each turned into a small clip file as it comes
-    let mut files: Vec<(&String, &Vec<String>)> = e.clips.iter().collect();
-    files.sort();
-    let mut bad = 0;
-    for (k, (file, names)) in files.iter().enumerate() {
-        say(2 + k, "animations");
-        let full: Vec<String> = names
-            .iter()
-            .map(|n| match n.strip_prefix('^') {
-                Some(b) => format!("{}_{b}", base_avatar(e)),
-                None => format!("{}_{n}", e.avatar),
-            })
-            .collect();
-        stage(&blocks, &[file.as_str()].into_iter().collect(), &inp)?;
-        let _ = std::fs::remove_dir_all(&out);
-        run(&exe, &inp, &out, "AnimationClip", &format!("^({})$", full.join("|")), false)?;
-        for a in files_with(&out, "anim") {
-            match gamerig::compact(&a, &rig_now) {
-                Ok(_) => {
-                    let h = a.with_extension("hclip");
-                    if let Some(name) = h.file_name() {
-                        let _ = std::fs::rename(&h, part.join("anims").join(name)).or_else(|_| std::fs::copy(&h, part.join("anims").join(name)).map(|_| ()));
+    // 3. the clips: a Blocks file per run of the reader, four runs at a time, each clip turned into a small clip
+    // file as it comes
+    say(2, "animations");
+    let bad = std::sync::atomic::AtomicUsize::new(0);
+    let failed: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    std::thread::scope(|s| {
+        for w in 0..4 {
+            let (files, bad, failed, next, rig_now, exe, blocks, work, part) = (&files, &bad, &failed, &next, &rig_now, &exe, &blocks, &work, &part);
+            s.spawn(move || {
+                let (inp, out) = (work.join(format!("clips{w}")).join("in"), work.join(format!("clips{w}")).join("out"));
+                loop {
+                    let k = next.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    let Some((file, names)) = files.get(k) else { break };
+                    let res = stage(blocks, &[file.as_str()].into_iter().collect(), &inp).and_then(|_| {
+                        let _ = std::fs::remove_dir_all(&out);
+                        run(exe, &inp, &out, "AnimationClip", &format!("^({})$", names.join("|")), false)
+                    });
+                    if let Err(err) = res {
+                        failed.lock().unwrap().get_or_insert(err);
+                        break;
+                    }
+                    for a in files_with(&out, "anim") {
+                        match gamerig::compact(&a, rig_now) {
+                            Ok(_) => {
+                                let h = a.with_extension("hclip");
+                                if let Some(name) = h.file_name() {
+                                    let _ = std::fs::rename(&h, part.join("anims").join(name)).or_else(|_| std::fs::copy(&h, part.join("anims").join(name)).map(|_| ()));
+                                }
+                            }
+                            Err(_) => {
+                                bad.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                            }
+                        }
+                        let _ = std::fs::remove_file(&a);
                     }
                 }
-                Err(_) => bad += 1,
-            }
-            let _ = std::fs::remove_file(&a);
+            });
         }
+    });
+    if let Some(err) = failed.into_inner().unwrap() {
+        return Err(err);
     }
+    let bad = bad.into_inner();
     let _ = std::fs::remove_dir_all(&work);
     // 4. the materials: the game's own shading colours and values for each part
     say(total, "materials");
@@ -345,6 +374,7 @@ pub fn extract(agent: &str, step: &dyn Fn(&str)) -> Result<PathBuf, String> {
     if bad > 0 {
         let _ = std::fs::write(part.join("skipped.txt"), format!("{bad} clips did not fit this skeleton"));
     }
+    let _ = std::fs::write(part.join("version.txt"), gamerig::RIG_VERSION);
     let _ = std::fs::remove_dir_all(&rig);
     std::fs::rename(&part, &rig).map_err(|e| format!("{}: {e}", rig.display()))?;
     Ok(rig)
@@ -363,10 +393,11 @@ fn weapon_into(exe: &Path, blocks: &Path, e: &Entry, inp: &Path, out: &Path, dir
     if renderers.is_empty() {
         return Ok(());
     }
-    let files: BTreeSet<&str> = renderers.iter().filter_map(|n| e.meshes.get(*n)).map(|s| s.as_str()).collect();
+    let at = |n: &str| e.meshes.get(n).map(|v| v.split_once('|').map_or((v.as_str(), n.to_string()), |(f, a)| (f, a.to_string())));
+    let files: BTreeSet<&str> = renderers.iter().filter_map(|n| at(n)).map(|x| x.0).collect();
     stage(blocks, &files, inp)?;
     let _ = std::fs::remove_dir_all(out);
-    run(exe, inp, out, "Mesh", &format!("^({})$", renderers.iter().map(|n| exact(n)).collect::<Vec<_>>().join("|")), true)?;
+    run(exe, inp, out, "Mesh", &format!("^({})$", renderers.iter().filter_map(|n| at(n)).map(|x| exact(&x.1)).collect::<Vec<_>>().join("|")), true)?;
     std::fs::create_dir_all(dir.join("meshes")).map_err(|e| e.to_string())?;
     for f in files_with(out, "json") {
         if let Some(name) = f.file_name() {

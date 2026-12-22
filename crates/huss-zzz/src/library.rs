@@ -118,8 +118,12 @@ pub fn ensure_agent(name: &str, step: &dyn Fn(&str)) -> Result<PathBuf, String> 
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let todo: Vec<&(String, u64)> = agent.files.iter().filter(|(f, size)| wanted(f) && std::fs::metadata(dir.join(f)).map(|m| m.len()).ok() != Some(*size)).collect();
     let total: u64 = todo.iter().map(|(_, s)| s).sum();
-    let mut done = 0u64;
-    for (file, size) in todo {
+    // several files at once: one at a time spends most of its time waiting on each request
+    let done = std::sync::atomic::AtomicU64::new(0);
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let failed: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+    let running = std::sync::atomic::AtomicUsize::new(todo.len().min(6));
+    let one = |file: &str, size: u64| -> Result<(), String> {
         let url = format!("https://raw.githubusercontent.com/{}/{}/{}{}/{}", ix.repo, ix.branch, ix.folder, name, file.replace(' ', "%20"));
         let res = ureq::get(&url).header("User-Agent", "Huss").call().map_err(|e| format!("Could not get {name}'s original model ({e}). Check the internet connection."))?;
         let mut body = res.into_body().into_reader();
@@ -134,18 +138,43 @@ pub fn ensure_agent(name: &str, step: &dyn Fn(&str)) -> Result<PathBuf, String> 
             }
             out.write_all(&buf[..n]).map_err(|e| e.to_string())?;
             got += n as u64;
-            if total > 0 {
-                step(&format!("Getting {name}'s original model (once) · {}%", ((done + got) * 100 / total).min(99)));
-            }
+            done.fetch_add(n as u64, std::sync::atomic::Ordering::Relaxed);
         }
         out.flush().map_err(|e| e.to_string())?;
         drop(out);
-        if got != *size {
+        if got != size {
             let _ = std::fs::remove_file(&part);
             return Err(format!("{file} came in cut short. Try again."));
         }
-        std::fs::rename(&part, dir.join(file)).map_err(|e| e.to_string())?;
-        done += size;
+        std::fs::rename(&part, dir.join(file)).map_err(|e| e.to_string())
+    };
+    std::thread::scope(|sc| {
+        for _ in 0..todo.len().min(6) {
+            sc.spawn(|| {
+                loop {
+                    let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    let Some((file, size)) = todo.get(i) else { break };
+                    if failed.lock().unwrap().is_some() {
+                        break;
+                    }
+                    if let Err(e) = one(file, *size) {
+                        failed.lock().unwrap().get_or_insert(e);
+                        break;
+                    }
+                }
+                running.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+            });
+        }
+        // the progress line comes from here: `step` stays on this thread
+        while running.load(std::sync::atomic::Ordering::Relaxed) > 0 {
+            if total > 0 {
+                step(&format!("Getting {name}'s original model (once) · {}%", (done.load(std::sync::atomic::Ordering::Relaxed) * 100 / total).min(99)));
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+    });
+    if let Some(e) = failed.into_inner().unwrap() {
+        return Err(e);
     }
     Ok(dir)
 }

@@ -337,9 +337,21 @@ fn nice_names(names: &[String]) -> Vec<String> {
 /* ------------------------------------------------------------------ ZZMI mods */
 
 /// A component's vertex buffers, read once.
+/// A resource name and the ".<look>" after it: the GIMI merger numbers each look's copy of a resource in a merged
+/// mod ("resourceellenbodyaib.2" -> ("resourceellenbodyaib", ".2")), and some modders name them (".full", ".front").
+/// A part's position, index and texture resources of one look share it.
+fn split_tag(s: &str) -> (&str, &str) {
+    match s.rsplit_once('.') {
+        Some((a, n)) if !a.is_empty() && !n.is_empty() && n.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') => (a, &s[a.len()..]),
+        _ => (s, ""),
+    }
+}
+
 struct Component {
     /// Lower-case name ("bellebody").
     name: String,
+    /// The look number the GIMI merger puts after each of a merged mod's resources (".1"), else "".
+    tag: String,
     first: u32,
     count: u32,
 }
@@ -362,6 +374,8 @@ struct Draw {
 
 #[derive(Default, Clone)]
 struct State {
+    /// Inside a branch whose condition only the game knows (taken, see `run`).
+    guess: bool,
     ib: Option<String>,
     diffuse: Option<String>,
     maps: [Option<String>; 3],
@@ -379,15 +393,21 @@ fn resource_name(v: &str) -> String {
 }
 
 fn run(ini: &Ini, lines: &[Line], vars: &mut HashMap<String, f64>, st: &mut State, draws: &mut Vec<Draw>, depth: u32) {
-    // (branch on, a branch already taken, enclosing branch on)
-    let mut stack: Vec<(bool, bool, bool)> = Vec::new();
-    let on = |s: &Vec<(bool, bool, bool)>| s.last().is_none_or(|f| f.0);
+    // (branch on, a branch already taken, enclosing branch on, its condition only the game knows). A branch on
+    // something only the game knows (`if vb2->stride == 32`, another mod's variable) is taken, so what it draws
+    // shows, but what it sets is not kept: such checks look for other mods (`$toota = 1` when an add-on is there)
+    // and would switch the mod to parts that are not in it.
+    let mut stack: Vec<(bool, bool, bool, bool)> = Vec::new();
+    let on = |s: &Vec<(bool, bool, bool, bool)>| s.last().is_none_or(|f| f.0);
+    let outer = st.guess;
     for l in lines {
+        st.guess = outer || stack.iter().any(|f| f.3);
         match l {
             Line::If(c) => {
                 let parent = on(&stack);
-                let v = ini::eval(c, vars).unwrap_or(true);
-                stack.push((parent && v, v, parent));
+                let e = ini::eval(c, vars);
+                let v = e.unwrap_or(true);
+                stack.push((parent && v, v, parent, e.is_none()));
             }
             Line::ElseIf(c) => {
                 if let Some(f) = stack.last_mut() {
@@ -406,11 +426,12 @@ fn run(ini: &Ini, lines: &[Line], vars: &mut HashMap<String, f64>, st: &mut Stat
                 stack.pop();
             }
             _ if !on(&stack) => {}
+            // a look's name, from `pack_text`
+            // a look's name, from `pack_text`
+            Line::Comment(c) if c.starts_with("huss-look:") => {}
             Line::Comment(c) => {
-                // "Jacket (1234)" -> "Jacket"
-                let t = c.rsplit_once(" (").filter(|(_, n)| n.trim_end_matches(')').chars().all(|c| c.is_ascii_digit())).map_or(c.as_str(), |(a, _)| a);
-                if !t.is_empty() && !t.contains('=') {
-                    st.label = Some(t.trim().to_string());
+                if let Some(t) = ini::object_name(c) {
+                    st.label = Some(t);
                 }
             }
             Line::Set(k, v) => {
@@ -445,12 +466,14 @@ fn run(ini: &Ini, lines: &[Line], vars: &mut HashMap<String, f64>, st: &mut Stat
                     st.maps[k] = Some(resource_name(v));
                 } else if let Some(var) = key.strip_prefix('$').filter(|n| !n.contains('\\'))
                     && let Ok(n) = v.parse::<f64>()
+                    && !st.guess
                 {
                     vars.insert(var.to_string(), n);
                 }
             }
         }
     }
+    st.guess = outer;
 }
 
 /// The ini, plus sections that draw the parts exported next to it but not drawn by it, when Huss does not know the
@@ -523,6 +546,13 @@ fn layout_groups(ini: &Ini) -> Vec<crate::extract::ModLayout> {
     by.into_values().filter(|g| !g.firsts.is_empty() || !g.counts.is_empty()).collect()
 }
 
+/// The character an ini is for: the library's match for its hashes, else one from the user's game by its layout.
+pub fn ini_agent(text: &str) -> Option<String> {
+    let ini = Ini::parse(text);
+    let hashes: Vec<String> = text.lines().filter_map(|l| l.trim().strip_prefix("hash")).filter_map(|r| r.trim_start().strip_prefix('=')).map(|h| h.trim().to_lowercase()).collect();
+    library::match_agent(&hashes).map(|(n, _)| n.to_string()).or_else(|| game_agent(&ini).map(str::to_string))
+}
+
 /// A character from the user's game, for a mod whose hashes the library does not know, when Huss can pull its rig.
 fn game_agent(ini: &Ini) -> Option<&'static str> {
     crate::extract::match_layout(&layout_groups(ini)).filter(|a| crate::extract::can_extract(a) || crate::gamerig::find(a).is_some())
@@ -544,10 +574,197 @@ struct GroupInfo {
 
 /// Reads a mod: `ini_rel` is its ini inside the source. The parts of the original character it leaves alone
 /// come from the asset repo (fetched once), with the mod's textures on them.
-pub fn load_mod(src: &Source, ini_rel: &str, name: &str, step: Option<Box<dyn Fn(&str) + Send>>) -> Result<Loaded, String> {
+pub fn load_mod(src: &Source, ini_rel: &str, name: &str, step: Option<Box<dyn Fn(&str) + Send>>, look: &HashMap<String, f64>) -> Result<Loaded, String> {
     let text = src.read(ini_rel).map_err(|e| e.to_string())?;
     let dir = source::parent(ini_rel).to_string();
-    let ini = Ini::parse(&with_leftovers(src, &dir, &String::from_utf8_lossy(&text)));
+    let text = with_leftovers(src, &dir, &String::from_utf8_lossy(&text));
+    load_text(src, &dir, &text, name, step, look)
+}
+
+/// Reads several inis of one mod as one, the way the game loads every ini in a mod folder together (see `pack_text`).
+pub fn load_pack(src: &Source, inis: &[String], keep: &dyn Fn(usize) -> bool, name: &str, step: Option<Box<dyn Fn(&str) + Send>>, look: &HashMap<String, f64>) -> Result<Loaded, String> {
+    let text = pack_texts(src, inis, keep)?;
+    load_text(src, "", &text, name, step, look)
+}
+
+/// The inis of a pack that `keep` keeps as one text, each rewritten by `pack_text` (its tag is its place in
+/// `inis`, so a look's variables keep their names whichever inis are left out).
+pub fn pack_texts(src: &Source, inis: &[String], keep: &dyn Fn(usize) -> bool) -> Result<String, String> {
+    let mut texts = Vec::new();
+    let mut spaces: HashMap<String, usize> = HashMap::new();
+    for (tag, rel) in inis.iter().enumerate() {
+        let raw = src.read(rel).map_err(|e| format!("{rel}: {e}"))?;
+        let text = with_leftovers(src, source::parent(rel), &String::from_utf8_lossy(&raw));
+        if let Some(ns) = ini_namespace(&text) {
+            spaces.entry(ns.to_lowercase()).or_insert(tag);
+        }
+        texts.push(text);
+    }
+    let mut out = String::new();
+    for (tag, (rel, text)) in inis.iter().zip(&texts).enumerate().filter(|(t, _)| keep(*t)) {
+        // a look's name: its folder, unless other inis of the mod share it (then its file name)
+        let dir = source::parent(rel);
+        let stem = rel.rsplit('/').next().unwrap_or(rel);
+        let stem = stem.rsplit_once('.').map_or(stem, |(s, _)| s);
+        let shared = inis.iter().filter(|o| source::parent(o) == dir).count() > 1;
+        let name = if shared || dir.is_empty() { stem } else { dir.rsplit('/').next().unwrap_or(dir) };
+        out += &pack_text(text, tag, rel, name, &spaces);
+        out.push('\n');
+    }
+    Ok(out)
+}
+
+/// An ini's `namespace = ...` (the line before its first section), which other inis reach its variables by
+/// (`$\\<namespace>\\<var>`).
+pub fn ini_namespace(text: &str) -> Option<String> {
+    for l in text.lines().map(str::trim) {
+        if l.starts_with('[') {
+            break;
+        }
+        if let Some((k, v)) = l.split_once('=')
+            && k.trim().eq_ignore_ascii_case("namespace")
+        {
+            return Some(v.trim().trim_matches('\\').to_string()).filter(|v| !v.is_empty());
+        }
+    }
+    None
+}
+
+/// The section kinds other lines name (`ib = ResourceX`, `run = CommandListY`).
+const NAMED: [&str; 6] = ["resource", "commandlist", "customshader", "textureoverride", "shaderoverride", "shaderregex"];
+
+/// One ini rewritten so it can sit in one text with the others of its mod: its sections and `$variables` get
+/// the tag `__<tag>_` (two inis may both have a [ResourceBodyIB] or a `$swapvar`), a `$\\<namespace>\\var` or
+/// `Resource\\<namespace>\\X` of another ini of the mod points at that ini's, and file names are made relative
+/// to the mod's root. A merged toggle mod (the GIMI merger's master ini holding the key, each look in its own
+/// ini under `if $\\body\\Master\\swapvar == 1`) then works as in game, with each look named after its folder.
+fn pack_text(text: &str, tag: usize, rel: &str, look_name: &str, spaces: &HashMap<String, usize>) -> String {
+    let dir = source::parent(rel);
+    let own_ns = ini_namespace(text);
+    let ns_label = own_ns.as_deref().map(|n| {
+        let f = n.split('\\').next().unwrap_or(n);
+        let mut c = f.chars();
+        c.next().map(|x| x.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
+    });
+    let tagged = |name: &str, kind_len: usize, t: usize| format!("{}__{t}_{}", &name[..kind_len], &name[kind_len..]);
+    let kind_of = |l: &str| NAMED.iter().find(|k| l.starts_with(**k)).map(|k| k.len());
+    let own: std::collections::HashSet<String> = text
+        .lines()
+        .filter_map(|l| l.trim().strip_prefix('[').and_then(|x| x.strip_suffix(']')))
+        .map(|x| x.trim().to_lowercase())
+        .filter(|x| kind_of(x).is_some())
+        .collect();
+    let foreign = |cond: &str| {
+        let c = cond.to_lowercase();
+        spaces.iter().any(|(ns, &t)| t != tag && c.contains(&format!("$\\{ns}\\")))
+    };
+    // (names may hold any letter: CommandList_IB_Yixuan_身体_Component1)
+    let word = |c: char| c.is_alphanumeric() || c == '_' || c == '.';
+    let mut out = String::new();
+    for raw in text.trim_start_matches('\u{feff}').lines() {
+        let line = raw.trim();
+        if line.starts_with(';') || line.is_empty() {
+            out += raw;
+            out.push('\n');
+            continue;
+        }
+        if let Some(name) = line.strip_prefix('[').and_then(|x| x.strip_suffix(']')) {
+            let name = name.trim();
+            let l = name.to_lowercase();
+            let renamed = match kind_of(&l) {
+                Some(k) => tagged(name, k, tag),
+                // a master's key: named after its namespace ("hair\\Master" -> Hair), as every GIMI master calls it KeySwap
+                None if l.starts_with("key") && ns_label.is_some() => {
+                    let rest = &name[3..];
+                    let ns = ns_label.clone().unwrap_or_default();
+                    if rest.eq_ignore_ascii_case("swap") || rest.is_empty() { format!("Key{ns}") } else { format!("Key{ns}_{rest}") }
+                }
+                None => name.to_string(),
+            };
+            out += &format!("[{renamed}]\n");
+            continue;
+        }
+        if line.split_once('=').is_some_and(|(k, _)| k.trim().eq_ignore_ascii_case("namespace")) && !line.contains('[') {
+            continue;
+        }
+        if let Some((k, v)) = line.split_once('=')
+            && k.trim().eq_ignore_ascii_case("filename")
+        {
+            let f = v.trim().trim_matches('"');
+            let full = source::normalize(&source::join(dir, f)).unwrap_or_else(|| f.to_string());
+            out += &format!("filename = {full}\n");
+            continue;
+        }
+        let ch: Vec<char> = line.chars().collect();
+        let mut o = String::new();
+        let mut i = 0;
+        while i < ch.len() {
+            let c = ch[i];
+            if c == '$' {
+                let mut j = i + 1;
+                if j < ch.len() && ch[j] == '\\' {
+                    // $\\namespace\\var
+                    j += 1;
+                    while j < ch.len() && (word(ch[j]) || ch[j] == '\\' || ch[j] == '-') {
+                        j += 1;
+                    }
+                    let path: String = ch[i + 2..j].iter().collect();
+                    match path.rsplit_once('\\').and_then(|(ns, var)| spaces.get(&ns.to_lowercase()).map(|t| (*t, var))) {
+                        Some((t, var)) => o += &format!("$__{t}_{var}"),
+                        None => o.extend(&ch[i..j]),
+                    }
+                } else {
+                    while j < ch.len() && (ch[j].is_alphanumeric() || ch[j] == '_') {
+                        j += 1;
+                    }
+                    let var: String = ch[i + 1..j].iter().collect();
+                    if var.is_empty() { o.push('$') } else { o += &format!("$__{tag}_{var}") }
+                }
+                i = j;
+                continue;
+            }
+            if c.is_ascii_alphabetic() && (i == 0 || !(word(ch[i - 1]) || ch[i - 1] == '-' || ch[i - 1] == '\\')) {
+                let mut j = i;
+                while j < ch.len() && (word(ch[j]) || ch[j] == '\\') {
+                    j += 1;
+                }
+                let tok: String = ch[i..j].iter().collect();
+                let l = tok.to_lowercase();
+                let rewritten = match kind_of(&l) {
+                    // Resource\\namespace\\X -> that ini's ResourceX
+                    Some(k) if tok.contains('\\') => tok.rsplit_once('\\').and_then(|(head, last)| {
+                        let ns = head.get(k + 1..)?;
+                        spaces.get(&ns.to_lowercase()).map(|t| format!("{}__{t}_{last}", &tok[..k]))
+                    }),
+                    Some(k) if own.contains(&l) => Some(tagged(&tok, k, tag)),
+                    _ => None,
+                };
+                o += rewritten.as_deref().unwrap_or(&tok);
+                i = j;
+                continue;
+            }
+            o.push(c);
+            i += 1;
+        }
+        out += &o;
+        out.push('\n');
+        // a look's branch: named after the ini's folder, for the Look list
+        let low = line.to_lowercase();
+        if (low.starts_with("if ") || low.starts_with("elif ") || low.starts_with("else if ")) && foreign(line) {
+            out += &format!("; huss-look: {look_name}\n");
+        }
+    }
+    out
+}
+
+/// Section names as tagged by `pack_text` ("__2_BodyA" -> "BodyA"), for showing.
+pub(crate) fn untag(s: &str) -> &str {
+    s.strip_prefix("__").and_then(|r| r.split_once('_')).filter(|(n, _)| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())).map_or(s, |(_, r)| r)
+}
+
+fn load_text(src: &Source, dir: &str, text: &str, name: &str, step: Option<Box<dyn Fn(&str) + Send>>, look: &HashMap<String, f64>) -> Result<Loaded, String> {
+    let dir = dir.to_string();
+    let ini = Ini::parse(text);
     let file_of = |section: &str| -> Option<String> {
         let f = ini.get(section, "filename")?;
         source::normalize(&source::join(&dir, f.trim_matches('"')))
@@ -558,7 +775,8 @@ pub fn load_mod(src: &Source, ini_rel: &str, name: &str, step: Option<Box<dyn Fn
     // the vertex buffers: [Resource<Name>Position] (+ Texcoord, Blend)
     let mut comps: Vec<Component> = Vec::new();
     for s in &ini.sections {
-        let lower = s.name.to_lowercase();
+        let full = s.name.to_lowercase();
+        let (lower, ctag) = split_tag(&full);
         let Some(cname) = lower.strip_prefix("resource").and_then(|n| n.strip_suffix("position")) else { continue };
         let Some(file) = file_of(&s.name) else { continue };
         if !file.to_lowercase().ends_with(".buf") {
@@ -581,7 +799,7 @@ pub fn load_mod(src: &Source, ini_rel: &str, name: &str, step: Option<Box<dyn Fn
             nr.push(if stride >= 24 { [f32_at(&pos, o + 12), f32_at(&pos, o + 16), f32_at(&pos, o + 20)] } else { [0.0, 1.0, 0.0] });
         }
         // the texture coordinates: COLOR (4 bytes), then TEXCOORD0 as two halves
-        let tsec = format!("resource{cname}texcoord");
+        let tsec = format!("resource{cname}texcoord{ctag}");
         let mut uv = vec![[0.0f32; 2]; n];
         let mut col: Vec<[u8; 4]> = Vec::new();
         match file_of(&tsec).map(|f| src.read(&f)) {
@@ -607,7 +825,7 @@ pub fn load_mod(src: &Source, ini_rel: &str, name: &str, step: Option<Box<dyn Fn
             _ => b.warnings.push(format!("{cname}: no texture coordinates")),
         }
         // the skinning: four weights (floats), then four bone slots (u32)
-        let bsec = format!("resource{cname}blend");
+        let bsec = format!("resource{cname}blend{ctag}");
         let blend: Option<Vec<Blend>> = file_of(&bsec).and_then(|f| src.read(&f).ok()).and_then(|bb| {
             let bs = ini.get(&bsec, "stride").and_then(|v| v.parse::<usize>().ok()).unwrap_or(if n > 0 { bb.len() / n } else { 0 });
             (bs >= 32 && bb.len() >= bs * n).then(|| {
@@ -625,14 +843,21 @@ pub fn load_mod(src: &Source, ini_rel: &str, name: &str, step: Option<Box<dyn Fn
         for (i, c) in col.into_iter().enumerate() {
             b.model.colors[first as usize + i] = c;
         }
-        comps.push(Component { name: cname.to_string(), first, count: n as u32 });
+        comps.push(Component { name: cname.to_string(), tag: ctag.to_string(), first, count: n as u32 });
     }
 
     // what it draws: every TextureOverride, those that share a hash and first index run together
+    // the toggles as the mod starts them, but for those the user switched (its looks)
     let mut vars = ini.constants();
+    vars.extend(look.iter().map(|(k, v)| (k.to_lowercase(), *v)));
     let mut draws = Vec::new();
     let mut groups: Vec<(String, Vec<&ini::Section>)> = Vec::new();
-    for s in ini.sections.iter().filter(|s| s.name.to_lowercase().starts_with("textureoverride")) {
+    // the game draws a far-away level of detail on its own hashes: a mod's sections for it (named ...LOD1) are left out
+    let far = |n: &str| {
+        let t = n.trim_end_matches(|c: char| c.is_ascii_digit());
+        t.len() < n.len() && t.to_lowercase().ends_with("lod") && n[t.len()..].parse::<u32>().is_ok_and(|v| v > 0)
+    };
+    for s in ini.sections.iter().filter(|s| s.name.to_lowercase().starts_with("textureoverride") && !far(&s.name)) {
         let key = match ini.get(&s.name, "hash") {
             Some(h) => format!("{}|{}", h.to_lowercase(), ini.get(&s.name, "match_first_index").unwrap_or("")),
             None => s.name.to_lowercase(),
@@ -650,6 +875,14 @@ pub fn load_mod(src: &Source, ini_rel: &str, name: &str, step: Option<Box<dyn Fn
         for s in sections {
             run(&ini, &s.lines, &mut vars, &mut st, &mut draws, 0);
         }
+        // the older layout (GIMI, early ZZMI): a part's section only swaps in its index buffer (`ib = ResourceBodyAIB`
+        // under `match_first_index`) and the game's own draw call, kept by `drawindexed = auto` in the [..IB]
+        // section, draws it
+        if draws.len() == before
+            && let Some(ib) = st.ib.clone()
+        {
+            draws.push(Draw { ib, count: None, start: 0, base: 0, diffuse: st.diffuse.clone(), maps: st.maps.clone(), label: st.label.take() });
+        }
         let first = sections[0];
         infos.push(GroupInfo {
             hash: ini.get(&first.name, "hash").map(|h| h.trim().to_lowercase()),
@@ -664,10 +897,14 @@ pub fn load_mod(src: &Source, ini_rel: &str, name: &str, step: Option<Box<dyn Fn
     let mut ibs: HashMap<String, Vec<u32>> = HashMap::new();
     let mut named: HashMap<String, u32> = HashMap::new();
     for d in &draws {
-        let short = d.ib.strip_prefix("resource").unwrap_or(&d.ib);
+        let (ib_name, itag) = split_tag(&d.ib);
+        let short = ib_name.strip_prefix("resource").unwrap_or(ib_name);
         let short = short.strip_suffix("ib").unwrap_or(short).to_string();
-        // the component: the longest one whose name this index buffer's starts with (BelleBodyA -> BelleBody)
-        let comp = comps.iter().filter(|c| short.starts_with(&c.name)).max_by_key(|c| c.name.len()).or(if comps.len() == 1 { comps.first() } else { None });
+        // the component: the longest one whose name this index buffer's starts with (BelleBodyA -> BelleBody), of
+        // the same look in a merged mod
+        // (underscores aside: one exporter writes Resource53d3f4e5Position and Resource_53d3f4e5_Head)
+        let bare = |s: &str| s.replace('_', "");
+        let comp = comps.iter().filter(|c| c.tag == itag && bare(&short).starts_with(&bare(&c.name))).max_by_key(|c| c.name.len()).or(if comps.len() == 1 { comps.first() } else { None });
         let Some(comp) = comp else {
             b.warnings.push(format!("{short}: no vertex buffer goes with it; left out"));
             continue;
@@ -695,7 +932,7 @@ pub fn load_mod(src: &Source, ini_rel: &str, name: &str, step: Option<Box<dyn Fn
         let end = d.count.map_or(all.len(), |c| (start + c as usize).min(all.len()));
         let idx: Vec<u32> = all[start..end].iter().map(|&i| (i as i64 + d.base).max(0) as u32).collect();
         // the colour map: the resource bound as Diffuse, else <Part>Diffuse
-        let tex_section = d.diffuse.clone().unwrap_or_else(|| format!("resource{short}diffuse"));
+        let tex_section = d.diffuse.clone().unwrap_or_else(|| format!("resource{short}diffuse{itag}"));
         let texture = resource_file(&tex_section).and_then(|f| {
             if src.find(&f).is_none() {
                 b.warnings.push(format!("{f} is missing"));
@@ -706,13 +943,13 @@ pub fn load_mod(src: &Source, ini_rel: &str, name: &str, step: Option<Box<dyn Fn
         // the data maps: those bound, else <Part>LightMap and so on
         let mut maps = Maps::default();
         for (k, m) in MAP_SLOTS.iter().enumerate() {
-            let sec = d.maps[k].clone().unwrap_or_else(|| format!("resource{short}{m}"));
+            let sec = d.maps[k].clone().unwrap_or_else(|| format!("resource{short}{m}{itag}"));
             let got = resource_file(&sec).filter(|f| src.find(f).is_some()).and_then(|f| b.map(src, "mod", &f));
             *[&mut maps.light, &mut maps.material, &mut maps.normal][k] = got;
         }
         // a name for the Parts list: the object's, else the index buffer's; repeats get a number
         let base_name = d.label.clone().unwrap_or_else(|| ini.sections.iter().find(|s| s.name.eq_ignore_ascii_case(&d.ib)).map_or(short.clone(), |s| {
-            let n = &s.name["resource".len().min(s.name.len())..];
+            let n = untag(split_tag(&s.name["resource".len().min(s.name.len())..]).0);
             n.strip_suffix("IB").or_else(|| n.strip_suffix("ib")).unwrap_or(n).to_string()
         }));
         let k = named.entry(base_name.to_lowercase()).or_insert(0);
@@ -951,6 +1188,33 @@ pub fn load_dump(src: &Source, dir: &str, name: &str) -> Result<Loaded, String> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pack_joins_a_merged_toggle_mod() {
+        let master = "namespace = body\\Master\n[Constants]\nglobal persist $swapvar = 0\n[KeySwap]\n$swapvar = 0,1\n";
+        let look = "[TextureOverrideBodyA]\nhash = ced49ff8\nif $\\body\\Master\\swapvar==1\nib = ResourceBodyAIB\nrun = CommandListX\nendif\n[CommandListX]\n$local = 1\n[ResourceBodyAIB]\nfilename = .\\BodyA.ib\n";
+        let spaces: HashMap<String, usize> = [("body\\master".to_string(), 0)].into();
+        let m = pack_text(master, 0, "Mod/Masterbody.ini", "Masterbody", &spaces);
+        let l = pack_text(look, 1, "Mod/Short/Body.ini", "Short", &spaces);
+        assert!(m.contains("[KeyBody]") && m.contains("$__0_swapvar = 0,1"), "{m}");
+        assert!(!m.contains("namespace"), "{m}");
+        assert!(l.contains("[TextureOverride__1_BodyA]"), "{l}");
+        assert!(l.contains("if $__0_swapvar==1\n; huss-look: Short"), "{l}");
+        assert!(l.contains("ib = Resource__1_BodyAIB") && l.contains("run = CommandList__1_X") && l.contains("$__1_local = 1"), "{l}");
+        assert!(l.contains("filename = Mod/Short/BodyA.ib"), "{l}");
+        let t = Ini::parse(&(m + &l)).toggles();
+        assert_eq!(t.len(), 1);
+        assert_eq!((t[0].label.as_str(), t[0].names[1].as_str()), ("Body", "Short"));
+    }
+
+    #[test]
+    fn look_tags() {
+        assert_eq!(split_tag("resourceellenbodyaib.2"), ("resourceellenbodyaib", ".2"));
+        assert_eq!(split_tag("resourceerenhairposition.full"), ("resourceerenhairposition", ".full"));
+        assert_eq!(split_tag("resourcebodyaib"), ("resourcebodyaib", ""));
+        assert_eq!(untag("__12_BodyA"), "BodyA");
+        assert_eq!(untag("_53d3f4e5_Head"), "_53d3f4e5_Head");
+    }
 
     #[test]
     fn part_names() {

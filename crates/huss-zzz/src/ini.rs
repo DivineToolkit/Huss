@@ -80,6 +80,82 @@ impl Ini {
         })
     }
 
+    /// The looks a mod can switch between: each `$var` a [Key...] section sets (`$swap = 0,1,2`) that some `if`
+    /// tests, with its values and their names (the comment XXMI Tools writes inside each branch, else "Option n").
+    pub fn toggles(&self) -> Vec<Toggle> {
+        let start = self.constants();
+        let mut out: Vec<Toggle> = Vec::new();
+        for s in self.sections.iter().filter(|s| s.name.to_lowercase().starts_with("key")) {
+            for l in &s.lines {
+                let Line::Set(k, v) = l else { continue };
+                let Some(var) = k.trim().strip_prefix('$') else { continue };
+                let var = var.to_lowercase();
+                let mut vals: Vec<f64> = v.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+                if let Some(&s0) = start.get(&var) {
+                    vals.insert(0, s0);
+                }
+                // what the key does, when the modder wrote it in the section (";sleeves"), else its name
+                let label = s
+                    .lines
+                    .iter()
+                    .find_map(|l| match l {
+                        Line::Comment(c) => object_name(c).filter(|c| c.len() < 32),
+                        _ => None,
+                    })
+                    .unwrap_or_else(|| pretty(s.name.get(3..).unwrap_or(&s.name)));
+                match out.iter_mut().find(|t| t.var == var) {
+                    Some(t) => t.values.extend(vals),
+                    None => out.push(Toggle { var, label, start: 0.0, values: vals, names: Vec::new() }),
+                }
+            }
+        }
+        // only those an `if` tests, each value once, in order
+        let conds: Vec<(usize, usize, &str)> = self
+            .sections
+            .iter()
+            .enumerate()
+            .flat_map(|(si, s)| s.lines.iter().enumerate().filter_map(move |(li, l)| match l {
+                Line::If(c) | Line::ElseIf(c) => Some((si, li, c.as_str())),
+                _ => None,
+            }))
+            .collect();
+        out.retain(|t| conds.iter().any(|c| c.2.to_lowercase().contains(&format!("${}", t.var))));
+        for t in &mut out {
+            t.values.sort_by(f64::total_cmp);
+            t.values.dedup();
+            t.start = start.get(&t.var).copied().unwrap_or(t.values.first().copied().unwrap_or(0.0));
+            t.names = t
+                .values
+                .iter()
+                .enumerate()
+                .map(|(i, v)| {
+                    let want = format!("${} == {}", t.var, fmt(*v));
+                    conds
+                        .iter()
+                        .filter(|c| c.2.to_lowercase().replace(' ', "") == want.replace(' ', ""))
+                        .find_map(|&(si, li, _)| {
+                            self.sections[si].lines[li + 1..].iter().take_while(|l| !matches!(l, Line::If(_) | Line::ElseIf(_) | Line::Else | Line::EndIf)).find_map(|l| match l {
+                                Line::Comment(c) if c.len() < 64 => match c.strip_prefix("huss-look:") {
+                                    Some(l) => Some(l.trim().to_string()),
+                                    None => object_name(c),
+                                },
+                                _ => None,
+                            })
+                        })
+                        .unwrap_or_else(|| format!("Option {}", i + 1))
+                })
+                .collect();
+        }
+        // an on/off key that names only what it turns on
+        for t in &mut out {
+            if t.values == [0.0, 1.0] && t.names[0] == "Option 1" && t.names[1] != "Option 2" {
+                t.names[0] = "Off".into();
+            }
+        }
+        out.retain(|t| t.values.len() > 1);
+        out
+    }
+
     /// The toggles' starting values: `global persist $x = 1` and `$x = 1` in [Constants], by lower-case name
     /// without the `$`.
     pub fn constants(&self) -> HashMap<String, f64> {
@@ -237,10 +313,76 @@ impl Parser<'_> {
         self.at += 1;
         match t {
             Tok::Num(n) => Some(n),
-            Tok::Var(name) => self.vars.get(name.trim_start_matches('$')).copied(),
+            // a `$var` of this mod that nothing declares or sets is 0 in game (a key the modder took out); another
+            // mod's (`$\\mod\\var`) and the game's (`time`) stay unknown
+            Tok::Var(name) => match self.vars.get(name.trim_start_matches('$')) {
+                Some(v) => Some(*v),
+                None if name.starts_with('$') && !name.contains('\\') => Some(0.0),
+                None => None,
+            },
             Tok::Op(_) => None,
         }
     }
+}
+
+
+/// One switch of a mod's look (a toggle its keys flip in game).
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct Toggle {
+    /// The variable, lower-case, without the `$`.
+    pub var: String,
+    /// The key section's name, spaced out ("KeySwapJacket" -> "Swap Jacket").
+    pub label: String,
+    /// The value the mod starts with.
+    pub start: f64,
+    pub values: Vec<f64>,
+    /// A name per value.
+    pub names: Vec<String>,
+}
+
+/// The object name in a comment an exporter writes above a draw: "Jacket (1234)" (XXMI Tools) or
+/// "[sleeves] [53d3f4e5-1.004]  (28450)" (another exporter) -> "Jacket", "sleeves". None for what is not one: a
+/// commented-out section or line, a divider ("Resources -----").
+pub fn object_name(c: &str) -> Option<String> {
+    let c = c.trim();
+    let c = if c.starts_with('[') {
+        let (first, rest) = c[1..].split_once(']')?;
+        // "[TextureOverrideX]": a section, commented out
+        if rest.trim().is_empty() || first.is_empty() {
+            return None;
+        }
+        first
+    } else {
+        c
+    };
+    if c.is_empty() || c.contains("---") || c.contains('=') {
+        return None;
+    }
+    let c = c.rsplit_once(" (").filter(|(_, n)| n.trim().trim_end_matches(')').chars().all(|c| c.is_ascii_digit())).map_or(c, |(a, _)| a);
+    Some(c.trim().to_string()).filter(|c| !c.is_empty())
+}
+
+fn fmt(v: f64) -> String {
+    if v.fract() == 0.0 { format!("{}", v as i64) } else { format!("{v}") }
+}
+
+/// "SwapJacket_2" -> "Swap Jacket 2".
+fn pretty(s: &str) -> String {
+    let mut o = String::new();
+    let mut prev: Option<char> = None;
+    for c in s.chars() {
+        if c == '_' || c == '-' {
+            o.push(' ');
+        } else {
+            if c.is_uppercase() && prev.is_some_and(|p| p.is_lowercase()) {
+                o.push(' ');
+            }
+            o.push(c);
+        }
+        prev = Some(c);
+    }
+    let o = o.split_whitespace().collect::<Vec<_>>().join(" ");
+    if o.is_empty() { "Look".into() } else { o }
 }
 
 #[cfg(test)]
@@ -261,6 +403,35 @@ mod tests {
     }
 
     #[test]
+    fn looks_from_keys() {
+        let ini = Ini::parse("[Constants]\nglobal persist $jacket = 1\nglobal persist $unused = 0\n[KeySwapJacket]\nkey = VK_DOWN\ntype = cycle\n$jacket = 0,1,2\n[KeyOther]\n$unused = 0,1\n[TextureOverrideA]\nif $jacket == 0\n; Coat\ndrawindexed = 3, 0, 0\nelse if $jacket == 1\n; Jacket (10)\ndrawindexed = 3, 3, 0\nendif\n");
+        let t = ini.toggles();
+        assert_eq!(t.len(), 1);
+        assert_eq!(t[0].var, "jacket");
+        assert_eq!(t[0].label, "Swap Jacket");
+        assert_eq!(t[0].start, 1.0);
+        assert_eq!(t[0].values, vec![0.0, 1.0, 2.0]);
+        assert_eq!(t[0].names, vec!["Coat", "Jacket", "Option 3"]);
+    }
+
+    #[test]
+    fn object_names() {
+        assert_eq!(object_name("Jacket (1234)").as_deref(), Some("Jacket"));
+        assert_eq!(object_name("[sleeves] [53d3f4e5-1.004]  (28450)").as_deref(), Some("sleeves"));
+        assert_eq!(object_name("[TextureOverrideErenBodyALightMap.LOD1]"), None);
+        assert_eq!(object_name("Resources -------------------------"), None);
+        assert_eq!(object_name("hash = 5c33833e"), None);
+    }
+
+    #[test]
+    fn key_comment_names_a_toggle() {
+        let ini = Ini::parse("[Constants]\nglobal persist $swapkey0 = 1\n[KeySwap0]\nkey = 1\n$swapkey0 = 1,0\n;sleeves\n[CommandListA]\nif $swapkey0 == 1\n; [sleeves] [53d3f4e5-1.004]  (28450)\ndrawindexed = 3,0,0\nendif\n");
+        let t = ini.toggles();
+        assert_eq!(t[0].label, "sleeves");
+        assert_eq!(t[0].names, vec!["Off", "sleeves"]);
+    }
+
+    #[test]
     fn conditions() {
         let vars: HashMap<String, f64> = [("a".to_string(), 1.0), ("b".to_string(), 0.0)].into();
         assert_eq!(eval("$a == 1", &vars), Some(true));
@@ -269,5 +440,7 @@ mod tests {
         assert_eq!(eval("!$b", &vars), Some(true));
         assert_eq!(eval("DRAW_TYPE == 1", &vars), None);
         assert_eq!(eval("$\\other\\x == 1", &vars), None);
+        // a key the modder took out: 0, as in game
+        assert_eq!(eval("$swapkey1 == 1", &vars), Some(false));
     }
 }

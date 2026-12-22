@@ -158,7 +158,7 @@ async fn pick_skin(folder: bool, app: tauri::AppHandle) -> Option<String> {
         if folder {
             d.blocking_pick_folder()
         } else {
-            d.add_filter("Skins", &["fantome", "modpkg", "zip", "client", "wad", "vpk", "ini"]).blocking_pick_file()
+            d.add_filter("Skins", &["fantome", "modpkg", "zip", "rar", "7z", "client", "wad", "vpk", "ini"]).blocking_pick_file()
         }
     })
     .await
@@ -285,6 +285,8 @@ fn main() {
             deadlock::deadlock_load_animations,
             zzz::zzz_load_animations,
             zzz::zzz_agent_icon,
+            zzz::zzz_looks,
+            zzz::zzz_set_look,
             deadlock::deadlock_skin,
             deadlock::deadlock_decoder_status,
             deadlock::deadlock_maps,

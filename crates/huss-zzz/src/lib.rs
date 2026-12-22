@@ -46,7 +46,7 @@ impl GameAdapter for Zzz {
                 _ => Claim::No,
             };
         }
-        if !(name.ends_with(".zip") || path.is_dir()) {
+        if !(name.ends_with(".zip") || name.ends_with(".rar") || name.ends_with(".7z") || path.is_dir()) {
             return Claim::No;
         }
         match Source::open(path) {
@@ -69,6 +69,19 @@ pub enum Kind {
     Mod(String),
     /// A frame dump: its folder, relative to the source.
     Dump(String),
+    /// Several inis of one mod for one character, loaded together (see `packs`).
+    Pack { inis: Vec<String>, slots: Vec<Slot> },
+}
+
+/// Inis of a pack that draw the same part with nothing in the mod choosing between them: one is shown.
+#[derive(Debug, Clone)]
+pub struct Slot {
+    /// The part ("Hair"), else their folder.
+    pub label: String,
+    /// Places in the pack's inis.
+    pub options: Vec<usize>,
+    /// A name per option.
+    pub names: Vec<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -82,7 +95,7 @@ pub struct Prepared {
     pub root: String,
     pub name: String,
     pub models: Vec<Entry>,
-    source: Source,
+    pub source: Source,
 }
 
 fn last(rel: &str) -> &str {
@@ -91,6 +104,131 @@ fn last(rel: &str) -> &str {
 
 fn stem(file: &str) -> &str {
     file.rsplit_once('.').map_or(file, |(s, _)| s)
+}
+
+/// What `packs` needs of an ini.
+struct Facts {
+    rel: String,
+    /// Lower case.
+    text: String,
+    agent: Option<String>,
+    /// The hashes it draws its own mesh on.
+    claims: Vec<String>,
+    /// Its namespace, lower case.
+    ns: Option<String>,
+}
+
+/// The models of a mod's inis. The game loads every ini in a mod folder at once, so the inis for one character
+/// make one model (a pack): a hair ini, a weapon ini and the body ini show together, and a merged toggle mod's
+/// master ini switches between the looks in the others. Inis that draw the same part with nothing to choose
+/// between them (two versions of an outfit side by side) become a choice (a slot) in the Look row.
+fn packs(source: &Source, inis: Vec<String>, helpers: Vec<String>, fallback: &str) -> Vec<Entry> {
+    let facts = |rel: &String| {
+        let text = source.read(rel).map(|b| String::from_utf8_lossy(&b).to_lowercase()).unwrap_or_default();
+        let ini = ini::Ini::parse(&text);
+        let claims = ini
+            .sections
+            .iter()
+            .filter(|s| s.name.starts_with("textureoverride"))
+            .filter(|s| s.lines.iter().any(|l| matches!(l, ini::Line::Set(k, v) if k == "drawindexed" || k == "draw" || (k == "ib" && v != "null"))))
+            .filter_map(|s| ini.get(&s.name, "hash").map(|h| h.trim().to_string()))
+            .collect();
+        Facts { rel: rel.clone(), agent: mesh::ini_agent(&text), claims, ns: mesh::ini_namespace(&text).map(|n| n.to_lowercase()), text }
+    };
+    let draw: Vec<Facts> = inis.iter().map(facts).collect();
+    let help: Vec<Facts> = helpers.iter().map(facts).collect();
+    let mut agents: Vec<String> = Vec::new();
+    for f in draw.iter().chain(&help) {
+        if let Some(a) = &f.agent
+            && !agents.contains(a)
+        {
+            agents.push(a.clone());
+        }
+    }
+    // by character; an ini Huss cannot place goes with the only character there is, else alone
+    let mut groups: Vec<Vec<Facts>> = (0..agents.len()).map(|_| Vec::new()).collect();
+    let mut alone: Vec<Facts> = Vec::new();
+    let only = (agents.len() == 1).then(|| agents[0].clone());
+    for (f, draws) in draw.into_iter().map(|f| (f, true)).chain(help.into_iter().map(|f| (f, false))) {
+        match f.agent.clone().or(only.clone()).and_then(|a| agents.iter().position(|x| *x == a)) {
+            Some(i) => groups[i].push(f),
+            None if draws => alone.push(f),
+            None => {}
+        }
+    }
+    let single = |f: &Facts| {
+        let dir = source::parent(&f.rel);
+        let siblings = source.files().iter().filter(|g| source::parent(g) == dir && g.to_lowercase().ends_with(".ini")).count();
+        let folder = if dir.is_empty() { fallback } else { last(dir) };
+        let label = if siblings > 1 { format!("{folder} · {}", stem(last(&f.rel))) } else { folder.to_string() };
+        Entry { label, kind: Kind::Mod(f.rel.clone()) }
+    };
+    let mut out = Vec::new();
+    for (gi, mut g) in groups.into_iter().enumerate() {
+        if g.is_empty() {
+            continue;
+        }
+        if g.len() == 1 {
+            out.push(single(&g[0]));
+            continue;
+        }
+        // in the order of the files
+        g.sort_by_key(|f| source.files().iter().position(|x| *x == f.rel));
+        let spaces: Vec<String> = g.iter().filter_map(|f| f.ns.clone()).collect();
+        // switched by a master ini of the mod (its condition names another ini's namespace)
+        let gated = |f: &Facts| spaces.iter().any(|ns| f.ns.as_ref() != Some(ns) && f.text.contains(&format!("$\\{ns}\\")));
+        let mut parent: Vec<usize> = (0..g.len()).collect();
+        fn root(p: &mut [usize], i: usize) -> usize {
+            let mut i = i;
+            while p[i] != i {
+                p[i] = p[p[i]];
+                i = p[i];
+            }
+            i
+        }
+        for i in 0..g.len() {
+            for j in i + 1..g.len() {
+                if g[i].claims.iter().any(|h| g[j].claims.contains(h)) && !(gated(&g[i]) && gated(&g[j])) {
+                    let (a, b) = (root(&mut parent, i), root(&mut parent, j));
+                    parent[b] = a;
+                }
+            }
+        }
+        let agent = &agents[gi];
+        let mut slots: Vec<Slot> = Vec::new();
+        let mut seen: Vec<usize> = Vec::new();
+        for i in 0..g.len() {
+            let r = root(&mut parent, i);
+            if seen.contains(&r) {
+                continue;
+            }
+            seen.push(r);
+            let options: Vec<usize> = (0..g.len()).filter(|&j| root(&mut parent, j) == r).collect();
+            if options.len() < 2 {
+                continue;
+            }
+            // named after the part they share (the library's name for it), else their folder
+            let shared: Vec<&String> = g[options[0]].claims.iter().filter(|h| options[1..].iter().any(|&o| g[o].claims.contains(h))).collect();
+            let part = library::index().agents.get(agent).and_then(|a| a.components.iter().find(|c| shared.iter().any(|h| c.ib.eq_ignore_ascii_case(h))).map(|c| c.component_name.clone()));
+            let dirs: Vec<&str> = options.iter().map(|&o| source::parent(&g[o].rel)).collect();
+            let label = part.unwrap_or_else(|| if dirs.iter().all(|d| *d == dirs[0]) && !dirs[0].is_empty() { last(dirs[0]).to_string() } else { format!("Version {}", slots.len() + 1) });
+            let stems: Vec<&str> = options.iter().map(|&o| stem(last(&g[o].rel))).collect();
+            let unique = stems.iter().enumerate().all(|(i, s)| !stems[..i].iter().any(|t| t.eq_ignore_ascii_case(s)));
+            let names = options.iter().zip(&stems).map(|(&o, s)| if unique { s.to_string() } else { last(source::parent(&g[o].rel)).to_string() }).collect();
+            slots.push(Slot { label, options, names });
+        }
+        // the mod's name: the folder that holds them all
+        let mut common: Vec<&str> = source::parent(&g[0].rel).split('/').collect();
+        for f in &g[1..] {
+            let d: Vec<&str> = source::parent(&f.rel).split('/').collect();
+            let n = common.iter().zip(&d).take_while(|(a, b)| a == b).count();
+            common.truncate(n);
+        }
+        let label = common.iter().rev().find(|c| !c.is_empty()).map_or(fallback.to_string(), |c| c.to_string());
+        out.push(Entry { label, kind: Kind::Pack { inis: g.iter().map(|f| f.rel.clone()).collect(), slots } });
+    }
+    out.extend(alone.iter().map(single));
+    out
 }
 
 /// Opens a mod folder, zip or ini (or a dump folder) and lists its models.
@@ -105,6 +243,9 @@ pub fn prepare(path: &Path) -> Result<Prepared, String> {
     let mut models = Vec::new();
     // mods: every ini that draws something; a DISABLED one only when nothing else is there
     let mut inis: Vec<(&String, bool)> = Vec::new();
+    // inis that draw nothing and whose character Huss cannot tell, but hold keys (a merged mod's master ini):
+    // they join the pack of the mod's character
+    let mut helpers: Vec<(&String, bool)> = Vec::new();
     let mut texture_only = false;
     for f in source.files() {
         let file = last(f);
@@ -125,6 +266,9 @@ pub fn prepare(path: &Path) -> Result<Prepared, String> {
             let hashes: Vec<String> = text.lines().filter_map(|l| l.trim().strip_prefix("hash")).filter_map(|r| r.trim_start().strip_prefix('=')).map(|h| h.trim().to_string()).collect();
             if library::match_agent(&hashes).is_none() {
                 texture_only = true;
+                if text.contains("[key") || mesh::ini_namespace(&text).is_some() {
+                    helpers.push((f, f.split('/').any(|c| c.to_lowercase().starts_with("disabled"))));
+                }
                 continue;
             }
         }
@@ -132,16 +276,8 @@ pub fn prepare(path: &Path) -> Result<Prepared, String> {
         inis.push((f, disabled));
     }
     let any_enabled = inis.iter().any(|(_, d)| !d);
-    for (f, disabled) in inis {
-        if disabled && any_enabled {
-            continue;
-        }
-        let dir = source::parent(f);
-        let siblings = source.files().iter().filter(|g| source::parent(g) == dir && g.to_lowercase().ends_with(".ini")).count();
-        let folder = if dir.is_empty() { fallback.as_str() } else { last(dir) };
-        let label = if siblings > 1 { format!("{folder} · {}", stem(last(f))) } else { folder.to_string() };
-        models.push(Entry { label, kind: Kind::Mod(f.clone()) });
-    }
+    let enabled = |v: Vec<(&String, bool)>| -> Vec<String> { v.into_iter().filter(|(_, d)| !(*d && any_enabled)).map(|(f, _)| f.clone()).collect() };
+    models.extend(packs(&source, enabled(inis), enabled(helpers), &fallback));
     // dumps: one per folder holding <Part>-vb0=<hash>.txt files
     if only_ini.is_none() {
         let mut dirs: Vec<&str> = source.files().iter().filter(|f| f.to_lowercase().contains("-vb0=") && f.to_lowercase().ends_with(".txt")).map(|f| source::parent(f)).collect();
@@ -175,10 +311,48 @@ impl Prepared {
 
     /// Model `id` with its notes and animations (the game's own when the agent's rig was extracted).
     pub fn load_full(&self, id: usize, step: Option<Box<dyn Fn(&str) + Send>>) -> Result<mesh::Loaded, String> {
+        self.load_look(id, step, &std::collections::HashMap::new())
+    }
+
+    /// The looks model `id` can switch between: its ini's toggles (none for a dump).
+    pub fn looks(&self, id: usize) -> Vec<ini::Toggle> {
+        match self.models.get(id).map(|e| &e.kind) {
+            Some(Kind::Mod(rel)) => {
+                let Ok(text) = self.source.read(rel) else { return Vec::new() };
+                ini::Ini::parse(&String::from_utf8_lossy(&text)).toggles()
+            }
+            // the pack's choices, then the toggles of all its inis
+            Some(Kind::Pack { inis, slots }) => {
+                let mut out: Vec<ini::Toggle> = slots
+                    .iter()
+                    .enumerate()
+                    .map(|(n, s)| ini::Toggle { var: format!("__slot{n}"), label: s.label.clone(), start: 0.0, values: (0..s.options.len()).map(|v| v as f64).collect(), names: s.names.clone() })
+                    .collect();
+                if let Ok(text) = mesh::pack_texts(&self.source, inis, &|_| true) {
+                    out.extend(ini::Ini::parse(&text).toggles());
+                }
+                out
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    /// The same, with some of the mod's toggles switched (`var` -> value, see `looks`).
+    pub fn load_look(&self, id: usize, step: Option<Box<dyn Fn(&str) + Send>>, look: &std::collections::HashMap<String, f64>) -> Result<mesh::Loaded, String> {
         let e = self.models.get(id).ok_or("That model is not in the skin.")?;
         match &e.kind {
-            Kind::Mod(ini) => mesh::load_mod(&self.source, ini, &e.label, step),
+            Kind::Mod(ini) => mesh::load_mod(&self.source, ini, &e.label, step, look),
             Kind::Dump(dir) => mesh::load_dump(&self.source, dir, &e.label),
+            Kind::Pack { inis, slots } => {
+                // each slot shows the option picked (the first to start with)
+                let keep = |i: usize| {
+                    slots.iter().enumerate().all(|(n, s)| match s.options.iter().position(|&o| o == i) {
+                        None => true,
+                        Some(p) => p == look.get(&format!("__slot{n}")).map_or(0, |v| (*v as usize).min(s.options.len() - 1)),
+                    })
+                };
+                mesh::load_pack(&self.source, inis, &keep, &e.label, step, look)
+            }
         }
     }
 }

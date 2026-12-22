@@ -1,4 +1,5 @@
-//! Where a mod's files come from: a folder on disk or a .zip, read the same way (nothing is unpacked).
+//! Where a mod's files come from: a folder on disk or a .zip, read the same way (nothing is unpacked). A .rar or
+//! .7z (a quarter of the mods out there) is unpacked once into the cache by Windows' own tar, then read as a folder.
 //! Paths inside are relative, with `/`, and are matched without regard to case (the game's loader is on Windows).
 
 use crate::zip;
@@ -25,8 +26,15 @@ pub struct Source {
 }
 
 impl Source {
-    /// A folder, or a .zip file.
+    /// A folder, or a .zip, .rar or .7z file.
     pub fn open(path: &Path) -> io::Result<Source> {
+        let unpacked;
+        let path = if is_packed(path) {
+            unpacked = unpack(path)?;
+            unpacked.as_path()
+        } else {
+            path
+        };
         let (kind, files) = if path.is_dir() {
             let mut files = Vec::new();
             walk(path, path, 0, &mut files);
@@ -121,4 +129,47 @@ mod tests {
         assert_eq!(parent("c.ini"), "");
         assert_eq!(join("", "x"), "x");
     }
+}
+
+/// A .rar or .7z.
+pub fn is_packed(path: &Path) -> bool {
+    let name = path.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
+    path.is_file() && (name.ends_with(".rar") || name.ends_with(".7z"))
+}
+
+/// Unpacks a .rar or .7z into the cache (once: the folder is named after its path, size and date).
+fn unpack(path: &Path) -> io::Result<PathBuf> {
+    let meta = std::fs::metadata(path)?;
+    let stamp = meta.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs());
+    let key = format!("{}|{}|{stamp}", path.to_string_lossy().to_lowercase(), meta.len());
+    let mut h: u64 = 0xcbf29ce484222325;
+    for c in key.bytes() {
+        h = (h ^ c as u64).wrapping_mul(0x100000001b3);
+    }
+    let dir = crate::library::cache_dir().join("unpacked").join(format!("{h:016x}"));
+    if dir.join(".done").is_file() {
+        return Ok(dir);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir)?;
+    // Windows 10 and 11 ship tar (libarchive), which reads both
+    let tar = std::env::var_os("SystemRoot").map(|r| PathBuf::from(r).join("System32").join("tar.exe")).filter(|t| t.is_file()).unwrap_or_else(|| PathBuf::from("tar"));
+    let mut cmd = std::process::Command::new(tar);
+    cmd.arg("-xf").arg(path).arg("-C").arg(&dir);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000); // no console window
+    }
+    let out = cmd.output()?;
+    // tar skips an entry whose name it cannot read (a name in an old Chinese or Japanese code page) and fails at the
+    // end: what it did unpack is kept
+    let got = std::fs::read_dir(&dir).map(|mut d| d.next().is_some()).unwrap_or(false);
+    if !out.status.success() && !got {
+        let _ = std::fs::remove_dir_all(&dir);
+        let why = String::from_utf8_lossy(&out.stderr).lines().next().unwrap_or("").to_string();
+        return Err(io::Error::other(format!("could not unpack it ({why})")));
+    }
+    std::fs::write(dir.join(".done"), b"")?;
+    Ok(dir)
 }

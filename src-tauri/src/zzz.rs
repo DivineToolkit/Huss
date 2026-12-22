@@ -16,6 +16,8 @@ pub struct ZzzState {
     agent: Mutex<Option<String>>,
     /// Whether the open skin is a ZZZ one (load_model routes by it).
     active: AtomicBool,
+    /// The toggles switched for the next load (the look picked; empty: as the mod starts).
+    look: Mutex<std::collections::HashMap<String, f64>>,
 }
 
 /// True while the open skin is a ZZZ mod.
@@ -36,6 +38,7 @@ pub async fn open(app: &tauri::AppHandle, path: String) -> Result<(String, Strin
     let out = (prep.root.clone(), prep.name.clone(), prep.models.iter().map(|m| m.label.clone()).collect());
     let st = app.state::<ZzzState>();
     *st.skin.lock().unwrap() = Some(prep);
+    st.look.lock().unwrap().clear();
     st.active.store(true, Ordering::SeqCst);
     Ok(out)
 }
@@ -53,7 +56,8 @@ pub async fn load_model_bytes(app: &tauri::AppHandle, id: usize) -> Result<Vec<u
             let _ = app3.emit("zzz://step", s.to_string());
         });
         // the game's own animations when the agent's rig was extracted, else Huss's standing loops
-        let l = prep.load_full(id, Some(step))?;
+        let look = st.look.lock().unwrap().clone();
+        let l = prep.load_look(id, Some(step), &look)?;
         *st.clips.lock().unwrap() = l.clips;
         *st.agent.lock().unwrap() = l.agent;
         Ok::<_, String>((huss_core::pack::pack(&l.model), l.warnings))
@@ -64,6 +68,19 @@ pub async fn load_model_bytes(app: &tauri::AppHandle, id: usize) -> Result<Vec<u
         let _ = app.emit("huss://warn", w);
     }
     Ok(bytes)
+}
+
+/// The looks model `id` of the open mod can switch between (its toggles), as JSON.
+#[tauri::command]
+pub fn zzz_looks(id: usize, app: tauri::AppHandle) -> Vec<huss_zzz::ini::Toggle> {
+    let st = app.state::<ZzzState>();
+    st.skin.lock().unwrap().as_ref().map(|p| p.looks(id)).unwrap_or_default()
+}
+
+/// Sets the toggles the next model load uses (`var` -> value; empty: as the mod starts).
+#[tauri::command]
+pub fn zzz_set_look(look: std::collections::HashMap<String, f64>, app: tauri::AppHandle) {
+    *app.state::<ZzzState>().look.lock().unwrap() = look;
 }
 
 /// The animations of the ZZZ model last loaded, packed (huss_core::pack::pack_clips).

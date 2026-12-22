@@ -175,7 +175,11 @@ pub struct JsonMesh {
 pub fn read_mesh_json(bytes: &[u8]) -> Result<JsonMesh, String> {
     let d: serde_json::Value = serde_json::from_slice(bytes).map_err(|e| format!("mesh JSON: {e}"))?;
     let f = |k: &str| -> Vec<f64> { d[k].as_array().map(|a| a.iter().map(|x| x.as_f64().unwrap_or(0.0)).collect()).unwrap_or_default() };
-    let name = d["m_Name"].as_str().unwrap_or_default().to_string();
+    let full = d["m_Name"].as_str().unwrap_or_default();
+    let name = match full.strip_prefix("SeparateMesh_").and_then(|r| r.split_once("_Model_")) {
+        Some((_, renderer)) => renderer.to_string(),
+        None => full.to_string(),
+    };
     let n = d["m_VertexCount"].as_u64().unwrap_or(0) as usize;
     let (v, nr, uv, col) = (f("m_Vertices"), f("m_Normals"), f("m_UV0"), f("m_Colors"));
     // the face's own shade line where its shadow map does not rule: a threshold per vertex in its fourth UVs
@@ -685,10 +689,15 @@ pub fn rig_dir(agent: &str) -> PathBuf {
     crate::library::cache_dir().join("rigs").join(agent)
 }
 
-/// The agent's game rig, if one has been extracted.
+/// What a rig folder was read with (its `version.txt`): one read by an older Huss is read again.
+/// 2: the meshes the game keeps apart (`SeparateMesh_...`), so most agents have their body to put a mod on.
+pub const RIG_VERSION: &str = "2";
+
+/// The agent's game rig, if one has been extracted by this Huss.
 pub fn find(agent: &str) -> Option<PathBuf> {
     let d = rig_dir(agent);
-    d.join("model.fbx").is_file().then_some(d)
+    let current = std::fs::read_to_string(d.join("version.txt")).is_ok_and(|v| v.trim() == RIG_VERSION);
+    (current && d.join("model.fbx").is_file()).then_some(d)
 }
 
 /// The clips next to a rig (sorted by name).
@@ -810,8 +819,9 @@ fn weapon_in_use(clips: &mut [Clip], rig: &GameRig) {
 
 /// The clips Huss shows: the combat idle (weapon in hand) and the AFK idle (each from the agent's own clip or, for
 /// rigs read with fewer clips, the city one), then the story poses and the agent-screen and signal-search poses. With none found the list stays as it was.
-pub fn main_set(clips: Vec<Clip>) -> Vec<Clip> {
-    const SET: &[(&str, &[&str])] = &[
+/// The poses Huss shows for an agent, in order: a name, and the game's clips (by `clip_label`, lower-case) that
+/// can be it.
+const SET: &[(&str, &[&str])] = &[
         ("Idle", &["idle loop", "idle", "maincity idle", "maincity idle loop", "mc idle loop", "maincity idle01", "maincity stand idle", "maincity stand idle01", "mc stand idle01 loop"]),
         ("Idle (AFK)", &["idle afk"]),
         // the story (dialogue) poses
@@ -827,7 +837,15 @@ pub fn main_set(clips: Vec<Clip>) -> Vec<Clip> {
         ("Main menu", &["ui mainpage 01"]),
         ("Signal search", &["gacha loop"]),
         ("Signal search 2", &["gacha loop 02"]),
-    ];
+];
+
+/// Whether a game clip (its full name) is one of the poses Huss shows: only those are read from the game.
+pub fn wanted_clip(name: &str) -> bool {
+    let l = clip_label(name).to_lowercase();
+    SET.iter().any(|(_, names)| names.contains(&l.as_str()))
+}
+
+pub fn main_set(clips: Vec<Clip>) -> Vec<Clip> {
     let picked: Vec<Clip> = SET
         .iter()
         .filter_map(|(label, names)| {
@@ -1285,6 +1303,21 @@ pub(crate) fn apply(b: &mut crate::mesh::Builder, dir: &Path) -> Result<Vec<Clip
         }
     }
 
+    // HUSS_ZZZ_DIAG=1: how far each part lies from the game's mesh (the sweep example reads these lines)
+    if std::env::var("HUSS_ZZZ_DIAG").is_ok() {
+        let mut groups: HashMap<u32, Vec<usize>> = HashMap::new();
+        for v in 0..n {
+            groups.entry(b.group[v]).or_default().push(v);
+        }
+        let far = 8.0 * CELL;
+        for (g, vs) in &groups {
+            let step = (vs.len() / 300).max(1);
+            let d: Vec<f32> = vs.iter().step_by(step).map(|&v| grid.nearest_at(b.model.positions[v]).map_or(far, |x| x.0.min(far))).collect();
+            let mean = d.iter().sum::<f32>() / d.len().max(1) as f32;
+            let off = d.iter().filter(|&&x| x > CELL).count() as f32 / d.len().max(1) as f32;
+            eprintln!("HUSSDIAG part={g} verts={} mean={mean:.4} off={off:.2} blend={}", vs.len(), vs.iter().filter(|&&v| b.blend[v].is_some()).count());
+        }
+    }
     // vote: each mod vertex's slots get the bones of the nearest game vertex
     let mut votes: HashMap<(u32, u32), HashMap<u16, f32>> = HashMap::new();
     let mut near: Vec<Option<&[(u16, f32)]>> = Vec::with_capacity(n);
