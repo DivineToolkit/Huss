@@ -757,12 +757,9 @@ export function mountVideo(ctx, { motion, shotLeft, shotRight, exportBar }) {
   // playback in real time; plays once and rests on the last frame, or starts over while Loop is on
   ctx.tickVideo = (ms) => {
     if (ctx.state.mode !== 'video' || st.exporting || !st.playing || !ctx.state.loaded) return;
-    let t = st.time + Math.min(0.5, ms / 1000);
-    if (t >= length()) {
-      if (view.loop) t = 0;
-      else { t = length(); st.playing = false; }
-    }
-    setFrame(ctx, t);
+    const r = ctx.tlAdvance(st.time, ms, length(), 0.5); // speed, loop mode and in/out range of the timeline
+    if (r.stop) st.playing = false;
+    setFrame(ctx, r.t);
   };
   mountTransport(ctx);
   // settings, pose and model changes while the studio is on
@@ -809,9 +806,7 @@ function mountTransport(ctx) {
     return b;
   };
   const after = () => { guides.hidden = !view.safe; };
-  const loop = toggle('btn-loop', 'loop', 'Loop', 'Loop\nPlays the move again from the start');
   const safe = toggle('btn-safe', 'safe', 'Safe areas', 'Safe areas\nAction safe and title safe, as TV and players crop the edges');
-  next.after(loop);
   row.append(safe);
   const guides = ui.el('div', { class: 'vsafe', 'aria-hidden': 'true' }, [ui.el('i', { class: 'action' }), ui.el('i', { class: 'title' }), ui.el('i', { class: 'mid' })]);
   frame.append(guides);

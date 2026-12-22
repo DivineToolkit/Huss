@@ -154,8 +154,8 @@ window.addEventListener('keydown', (e) => {
   if (S.mode === 'thumbnail' && ctrl && (e.code === 'KeyS' || e.code === 'KeyF')) { e.preventDefault(); return; }
   if (ctrl && e.code === 'KeyF') { e.preventDefault(); showTool('pose'); $('pose-search')?.focus(); return; }
   if (typing) return;
-  // a control reached with the Tab key keeps its own keys: Space presses it, the arrows move a slider
-  if (t !== document.body && t.matches?.(':focus-visible') && (e.code === 'Space' || (t.type === 'range' && e.code.startsWith('Arrow')))) return;
+  // a slider keeps the keys that move it; everything else (Space on a focused button too) is the app's shortcut
+  if (t.type === 'range' && /^(Arrow|Home$|End$|Page)/.test(e.code)) return;
   const redo = ctrl && (e.code === 'KeyY' || (e.code === 'KeyZ' && e.shiftKey)), undo = ctrl && e.code === 'KeyZ' && !e.shiftKey;
   if (undo || redo) { e.preventDefault(); ctx.undo(redo ? 1 : -1); return; }
   if (ctrl || e.altKey) return;
@@ -164,12 +164,8 @@ window.addEventListener('keydown', (e) => {
     if (tool) showTool(tool.value);
     return;
   }
-  if (e.code === 'Space') { e.preventDefault(); ctx.togglePlay(); }
-  else if (e.code === 'ArrowLeft') { e.preventDefault(); ctx.stepFrame(e.shiftKey ? -10 : -1); }
-  else if (e.code === 'ArrowRight') { e.preventDefault(); ctx.stepFrame(e.shiftKey ? 10 : 1); }
-  else if (e.code === 'Home' || e.code === 'End') { e.preventDefault(); ctx.jumpTo(e.code === 'End'); }
+  if (ctx.timelineKey(e)) { /* Space, frame steps, Home / End, B, I / O / X, S, Shift L: see timeline.js */ }
   else if (e.code === 'Escape') { if (S.pickFocus) ctx.setPickFocus(false); else if (S.poseMode) ctx.setPoseMode(false); }
-  else if (e.code === 'KeyB') ctx.jumpToBest();
   else if (e.code === 'KeyG') ctx.toggleGuides();
   else if (e.code === 'KeyD') ctx.setPickFocus(!S.pickFocus);
   else {

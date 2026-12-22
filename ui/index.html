@@ -8,6 +8,7 @@
   <link rel="stylesheet" href="css/thumb.css">
   <link rel="stylesheet" href="css/dialogs.css">
   <link rel="stylesheet" href="css/video.css">
+  <link rel="stylesheet" href="css/timeline.css">
 </head>
 <body class="empty boot" data-mode="picture">
 
@@ -80,23 +81,35 @@
       </div>
       <div id="timeline" inert>
         <div class="tl-row">
-          <div class="btn-group">
-            <button id="btn-prev" type="button" class="icon" data-icon="skip-back" aria-label="Previous frame" title="Previous frame (Left)"></button>
+          <div class="btn-group" id="tl-transport">
+            <button id="btn-start" type="button" class="icon" data-icon="skip-back" aria-label="Jump to start" title="Jump to start (Home)"></button>
+            <button id="btn-prev" type="button" class="icon" data-icon="chevron-left" aria-label="Previous frame" title="Previous frame (,)&#10;Hold to keep stepping. Shift steps 10 frames."></button>
             <button id="btn-play" type="button" class="icon" data-icon="play" aria-label="Play" title="Play (Space)"></button>
-            <button id="btn-next" type="button" class="icon" data-icon="skip-forward" aria-label="Next frame" title="Next frame (Right)"></button>
+            <button id="btn-next" type="button" class="icon" data-icon="chevron-right" aria-label="Next frame" title="Next frame (.)&#10;Hold to keep stepping. Shift steps 10 frames."></button>
+            <button id="btn-end" type="button" class="icon" data-icon="skip-forward" aria-label="Jump to end" title="Jump to end (End)"></button>
           </div>
+          <button id="clip-pick" type="button" class="tl-pick" aria-haspopup="dialog" aria-expanded="false" title="Choose a pose"><span id="clip-name"></span></button>
           <button id="btn-best" type="button" data-icon="star" title="Best frame (B)&#10;The frame where the pose strains the skin least" disabled>Best</button>
-          <span id="clip-name"></span>
-          <span id="clip-meta" class="dim"></span>
           <span class="grow"></span>
-          <span id="time-label" class="mono"></span>
+          <button id="time-label" type="button" class="tl-read" title="Time and frame"><b></b><span></span></button>
           <span id="clip-rate" class="dim"></span>
+          <div class="btn-group tl-opts">
+            <button id="btn-loopmode" type="button" class="icon" data-icon="repeat" aria-label="Loop mode" aria-haspopup="menu"></button>
+            <button id="btn-speed" type="button" class="tl-speed" aria-label="Speed" aria-haspopup="menu">1×</button>
+          </div>
+          <div class="tl-zoom">
+            <button id="btn-fit" type="button" class="icon" data-icon="fit" aria-label="Zoom to fit" title="Zoom to fit&#10;Ctrl and the wheel zooms the track. Double-click the ruler to fit."></button>
+            <input id="zoom-slider" type="range" min="0" max="100" step="1" value="0" aria-label="Zoom" title="Zoom the track">
+          </div>
         </div>
         <div id="track" class="off">
           <div id="strip"></div>
           <div id="past"></div>
+          <div id="range-dim-l" class="rdim" hidden></div><div id="range-dim-r" class="rdim" hidden></div>
+          <canvas id="ruler"></canvas>
+          <div id="range" hidden><i id="rh-a" class="rh" title="In point (I)&#10;Drag to move"></i><i id="rh-b" class="rh" title="Out point (O)&#10;Drag to move"></i></div>
           <div id="best-mark" hidden title="Best frame"></div>
-          <div id="phl"></div>
+          <div id="phl"><i class="line"></i><span class="flag"></span></div>
           <div id="hover-line" hidden><span id="hover-tag"></span></div>
         </div>
       </div>
