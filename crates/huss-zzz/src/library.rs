@@ -30,6 +30,10 @@ pub struct Component {
     pub object_indexes: Vec<u32>,
     #[serde(default)]
     pub object_classifications: Vec<String>,
+    /// Per object: the game's texture hash of each map it draws with ("Diffuse", "LightMap", "MaterialMap",
+    /// "NormalMap"), from the repo's hash.json (scripts/zzz-texture-index.py).
+    #[serde(default)]
+    pub textures: Vec<HashMap<String, String>>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -69,6 +73,26 @@ impl Agent {
             None => 0,
         };
         Some(PartKey { component: c.component_name.clone(), letter: c.object_classifications.get(i).cloned().unwrap_or_else(|| "A".into()) })
+    }
+
+    /// The game's hash of a part's `kind` map ("Diffuse", "LightMap", ...).
+    pub fn texture_of(&self, part: &PartKey, kind: &str) -> Option<&str> {
+        let c = self.components.iter().find(|c| c.component_name == part.component)?;
+        let i = c.object_classifications.iter().position(|l| *l == part.letter)?;
+        c.textures.get(i)?.iter().find(|(k, _)| k.eq_ignore_ascii_case(kind)).map(|(_, h)| h.as_str()).filter(|h| !h.is_empty())
+    }
+
+    /// The parts whose `kind` map is the game texture `hash`.
+    pub fn parts_with_texture(&self, hash: &str, kind: &str) -> Vec<PartKey> {
+        let mut out = Vec::new();
+        for c in &self.components {
+            for (i, t) in c.textures.iter().enumerate() {
+                if t.iter().any(|(k, h)| k.eq_ignore_ascii_case(kind) && h.eq_ignore_ascii_case(hash)) {
+                    out.push(PartKey { component: c.component_name.clone(), letter: c.object_classifications.get(i).cloned().unwrap_or_else(|| "A".into()) });
+                }
+            }
+        }
+        out
     }
 
     /// Every hash the game draws this agent with.
@@ -112,44 +136,112 @@ fn wanted(file: &str) -> bool {
 
 /// The agent's folder in the cache, fetched first if it is not complete. `step` gets a line to show.
 pub fn ensure_agent(name: &str, step: &dyn Fn(&str)) -> Result<PathBuf, String> {
+    let agent = index().agents.get(name).ok_or_else(|| format!("{name} is not in the character list"))?;
+    let all: Vec<String> = agent.files.iter().filter(|(f, _)| wanted(f)).map(|(f, _)| f.clone()).collect();
+    ensure_files(name, &all, step)
+}
+
+/// The dump stem of a library file name (`BelleBodyA-vb0=5838ad30.txt` -> `BelleBodyA`), for vertex and index
+/// buffer dumps.
+fn dump_stem(file: &str) -> Option<&str> {
+    let l = file.to_lowercase();
+    let at = l.find("-vb0=").or_else(|| l.find("-ib="))?;
+    l.ends_with(".txt").then(|| &file[..at])
+}
+
+/// The files of agent `name` a load needs: for each dump part `keep` keeps, its vertex and index buffer dumps and
+/// those of its colour, light, material and normal maps `texture(stem, slot)` asks for (slot 0 colour, then light,
+/// material, normal: false when the mod brings its own), and the face's colour map with `face`.
+pub fn files_for(name: &str, keep: &dyn Fn(&str) -> bool, texture: &dyn Fn(&str, usize) -> bool, face: bool) -> Vec<String> {
+    let Some(agent) = index().agents.get(name) else { return Vec::new() };
+    let has = |f: &str| agent.files.iter().any(|(g, _)| g.eq_ignore_ascii_case(f));
+    let mut out: Vec<String> = Vec::new();
+    for (f, _) in &agent.files {
+        let Some(stem) = dump_stem(f) else { continue };
+        if !f.to_lowercase().contains("-vb0=") || !keep(stem) {
+            continue;
+        }
+        // a part shows only when its index buffer dump is there too (mesh::dump_files)
+        let prefix = format!("{}-ib=", stem.to_lowercase());
+        let Some((ib, _)) = agent.files.iter().find(|(g, _)| g.to_lowercase().starts_with(&prefix) && g.to_lowercase().ends_with(".txt")) else { continue };
+        out.push(f.clone());
+        out.push(ib.clone());
+        for (k, slot) in ["Diffuse", "LightMap", "MaterialMap", "NormalMap"].iter().enumerate() {
+            let t = format!("{stem}{slot}.dds");
+            if texture(stem, k) && has(&t) {
+                out.push(t);
+            }
+        }
+    }
+    if face && let Some(f) = face_file(name) {
+        out.push(f);
+    }
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// The original's face colour map: the first file (in the order a folder lists them) named like one, as
+/// mesh::load_text picks it from a full download.
+pub fn face_file(name: &str) -> Option<String> {
+    let agent = index().agents.get(name)?;
+    let mut files: Vec<&String> = agent.files.iter().map(|(f, _)| f).filter(|f| wanted(f)).collect();
+    files.sort();
+    files.into_iter().find(|f| {
+        let l = f.to_lowercase();
+        l.ends_with(".dds") && l.contains("face") && l.contains("diffuse")
+    }).cloned()
+}
+
+/// One HTTP agent for every download: its connections (and their TLS sessions) are kept and reused.
+fn http() -> &'static ureq::Agent {
+    static A: OnceLock<ureq::Agent> = OnceLock::new();
+    A.get_or_init(|| ureq::Agent::config_builder().max_idle_connections_per_host(8).build().new_agent())
+}
+
+/// At most one download per agent at a time: a second load of the same agent waits for the first's files.
+fn agent_lock(name: &str) -> std::sync::Arc<std::sync::Mutex<()>> {
+    static L: OnceLock<std::sync::Mutex<HashMap<String, std::sync::Arc<std::sync::Mutex<()>>>>> = OnceLock::new();
+    L.get_or_init(Default::default).lock().unwrap().entry(name.to_string()).or_default().clone()
+}
+
+/// The agent's folder in the cache, with `files` (library file names) fetched first when they are not there.
+/// Files whose bytes are the same (BodyA and BodyB dump one vertex buffer) are fetched once and copied.
+pub fn ensure_files(name: &str, files: &[String], step: &dyn Fn(&str)) -> Result<PathBuf, String> {
     let ix = index();
     let agent = ix.agents.get(name).ok_or_else(|| format!("{name} is not in the character list"))?;
     let dir = cache_dir().join("agents").join(name);
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    let todo: Vec<&(String, u64)> = agent.files.iter().filter(|(f, size)| wanted(f) && std::fs::metadata(dir.join(f)).map(|m| m.len()).ok() != Some(*size)).collect();
+    let lock = agent_lock(name);
+    let _held = lock.lock().unwrap_or_else(|e| e.into_inner());
+    let size_of = |f: &str| agent.files.iter().find(|(g, _)| g == f).map(|(_, s)| *s);
+    let have = |f: &str, size: u64| std::fs::metadata(dir.join(f)).map(|m| m.len()).ok() == Some(size);
+    let missing: Vec<(&str, u64)> = files.iter().filter_map(|f| size_of(f).map(|s| (f.as_str(), s))).filter(|(f, s)| !have(f, *s)).collect();
+    // the same vertex buffer (its hash in the name) at the same size: one download, the rest copied from it
+    let vb_key = |f: &str, s: u64| f.to_lowercase().rsplit_once("-vb0=").map(|(_, h)| (h.to_string(), s));
+    let mut todo: Vec<(&str, u64)> = Vec::new();
+    let mut copies: Vec<(&str, &str)> = Vec::new();
+    for &(f, s) in &missing {
+        let key = vb_key(f, s);
+        let twin = key.as_ref().and_then(|k| {
+            // one already in the cache, else one about to be fetched
+            agent.files.iter().find(|(g, gs)| g != f && vb_key(g, *gs).as_ref() == Some(k) && have(g, *gs)).map(|(g, _)| g.as_str()).or_else(|| todo.iter().find(|(g, gs)| vb_key(g, *gs).as_ref() == Some(k)).map(|(g, _)| *g))
+        });
+        match twin {
+            Some(t) => copies.push((t, f)),
+            None => todo.push((f, s)),
+        }
+    }
     let total: u64 = todo.iter().map(|(_, s)| s).sum();
     // several files at once: one at a time spends most of its time waiting on each request
     let done = std::sync::atomic::AtomicU64::new(0);
     let next = std::sync::atomic::AtomicUsize::new(0);
     let failed: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
-    let running = std::sync::atomic::AtomicUsize::new(todo.len().min(6));
-    let one = |file: &str, size: u64| -> Result<(), String> {
-        let url = format!("https://raw.githubusercontent.com/{}/{}/{}{}/{}", ix.repo, ix.branch, ix.folder, name, file.replace(' ', "%20"));
-        let res = ureq::get(&url).header("User-Agent", "Huss").call().map_err(|e| format!("Could not get {name}'s original model ({e}). Check the internet connection."))?;
-        let mut body = res.into_body().into_reader();
-        let part = dir.join(format!("{file}.part"));
-        let mut out = std::io::BufWriter::new(std::fs::File::create(&part).map_err(|e| e.to_string())?);
-        let mut buf = vec![0u8; 1 << 16];
-        let mut got = 0u64;
-        loop {
-            let n = body.read(&mut buf).map_err(|e| format!("{file}: {e}"))?;
-            if n == 0 {
-                break;
-            }
-            out.write_all(&buf[..n]).map_err(|e| e.to_string())?;
-            got += n as u64;
-            done.fetch_add(n as u64, std::sync::atomic::Ordering::Relaxed);
-        }
-        out.flush().map_err(|e| e.to_string())?;
-        drop(out);
-        if got != size {
-            let _ = std::fs::remove_file(&part);
-            return Err(format!("{file} came in cut short. Try again."));
-        }
-        std::fs::rename(&part, dir.join(file)).map_err(|e| e.to_string())
-    };
+    let workers = todo.len().min(8);
+    let running = std::sync::atomic::AtomicUsize::new(workers);
+    let one = |file: &str, size: u64| fetch(name, &dir, file, size, &|n| { done.fetch_add(n, std::sync::atomic::Ordering::Relaxed); });
     std::thread::scope(|sc| {
-        for _ in 0..todo.len().min(6) {
+        for _ in 0..workers {
             sc.spawn(|| {
                 loop {
                     let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -168,7 +260,8 @@ pub fn ensure_agent(name: &str, step: &dyn Fn(&str)) -> Result<PathBuf, String> 
         // the progress line comes from here: `step` stays on this thread
         while running.load(std::sync::atomic::Ordering::Relaxed) > 0 {
             if total > 0 {
-                step(&format!("Getting {name}'s original model (once) · {}%", (done.load(std::sync::atomic::Ordering::Relaxed) * 100 / total).min(99)));
+                let d = done.load(std::sync::atomic::Ordering::Relaxed);
+                step(&format!("Getting {name}'s original model (once) · {}% · {} of {} MB", (d * 100 / total).min(99), d >> 20, (total >> 20).max(1)));
             }
             std::thread::sleep(std::time::Duration::from_millis(100));
         }
@@ -176,7 +269,57 @@ pub fn ensure_agent(name: &str, step: &dyn Fn(&str)) -> Result<PathBuf, String> 
     if let Some(e) = failed.into_inner().unwrap() {
         return Err(e);
     }
+    for (from, to) in copies {
+        let part = dir.join(format!("{to}.part"));
+        std::fs::copy(dir.join(from), &part).and_then(|_| std::fs::rename(&part, dir.join(to))).map_err(|e| format!("{to}: {e}"))?;
+    }
     Ok(dir)
+}
+
+/// Downloads one of an agent's files from the asset repo into `dir` (`got_bytes` hears of each piece it reads).
+fn fetch(name: &str, dir: &std::path::Path, file: &str, size: u64, got_bytes: &dyn Fn(u64)) -> Result<(), String> {
+    let ix = index();
+    let url = format!("https://raw.githubusercontent.com/{}/{}/{}{}/{}", ix.repo, ix.branch, ix.folder, name, file.replace(' ', "%20"));
+    let res = http().get(&url).header("User-Agent", "Huss").call().map_err(|e| format!("Could not get {name}'s original model ({e}). Check the internet connection."))?;
+    let mut body = res.into_body().into_reader();
+    let part = dir.join(format!("{file}.part"));
+    let mut out = std::io::BufWriter::new(std::fs::File::create(&part).map_err(|e| e.to_string())?);
+    let mut buf = vec![0u8; 1 << 16];
+    let mut got = 0u64;
+    loop {
+        let n = body.read(&mut buf).map_err(|e| format!("{file}: {e}"))?;
+        if n == 0 {
+            break;
+        }
+        out.write_all(&buf[..n]).map_err(|e| e.to_string())?;
+        got += n as u64;
+        got_bytes(n as u64);
+    }
+    out.flush().map_err(|e| e.to_string())?;
+    drop(out);
+    if got != size {
+        let _ = std::fs::remove_file(&part);
+        return Err(format!("{file} came in cut short. Try again."));
+    }
+    std::fs::rename(&part, dir.join(file)).map_err(|e| e.to_string())
+}
+
+/// One of an agent's files (`file` as the repo names it, matched without case), fetched once if it is not in the
+/// cache yet; None when the repo has no such file or it could not be fetched.
+pub fn ensure_file(name: &str, file: &str) -> Option<PathBuf> {
+    let agent = index().agents.get(name)?;
+    let (f, size) = agent.files.iter().find(|(f, _)| f.eq_ignore_ascii_case(file))?;
+    let dir = cache_dir().join("agents").join(name);
+    let path = dir.join(f);
+    if std::fs::metadata(&path).map(|m| m.len()).ok() == Some(*size) {
+        return Some(path);
+    }
+    if std::env::var_os("HUSS_OFFLINE").is_some() {
+        return None;
+    }
+    std::fs::create_dir_all(&dir).ok()?;
+    fetch(name, &dir, f, *size, &|_| {}).ok()?;
+    Some(path)
 }
 
 /// True when the agent's files are already in the cache.
@@ -206,5 +349,22 @@ mod tests {
         assert_eq!(a.part_of("C2B4CE3A", None), Some(PartKey { component: "Body".into(), letter: "A".into() }));
         assert_eq!(a.part_of("c2b4ce3a", Some(7)), None);
         assert!(match_agent(&["deadbeef".into()]).is_none());
+    }
+
+    #[test]
+    fn fetches_only_what_a_load_needs() {
+        assert_eq!(dump_stem("BelleBodyA-vb0=5838ad30.txt"), Some("BelleBodyA"));
+        assert_eq!(dump_stem("BelleBodyADiffuse.dds"), None);
+        // Belle's hair only, the mod bringing its colour map: the hair's dumps and its other maps, and the face
+        let got = files_for("Belle", &|s| s == "BelleHairA", &|_, k| k != 0, true);
+        assert!(got.iter().any(|f| f.starts_with("BelleHairA-vb0=")) && got.iter().any(|f| f.starts_with("BelleHairA-ib=")));
+        assert!(got.contains(&"BelleHairALightMap.dds".to_string()) && !got.contains(&"BelleHairADiffuse.dds".to_string()));
+        assert!(!got.iter().any(|f| f.starts_with("BelleBody")));
+        assert_eq!(face_file("Belle").as_deref(), Some("BelleFaceADiffuse.dds"));
+        assert!(got.contains(&"BelleFaceADiffuse.dds".to_string()));
+        // everything kept: every wanted file but the ones the mod brings
+        let all = files_for("Belle", &|_| true, &|_, _| true, true);
+        let wanted_n = index().agents["Belle"].files.iter().filter(|(f, _)| wanted(f)).count();
+        assert!(all.len() <= wanted_n && all.len() + 4 >= wanted_n, "{} of {wanted_n}", all.len());
     }
 }

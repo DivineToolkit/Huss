@@ -22,6 +22,8 @@ ctx.pickSkin = pickSkin;
 let deadlockStep = '';
 // a ZZZ mod that only changes some parts loads the original character too, fetched once
 ctx.listen('zzz://step', ({ payload }) => { if (payload) ctx.busy(String(payload)); });
+// a dropped .rar or .7z is unpacked once before it opens: its progress, cleared at the end unless a skin is opening
+ctx.listen('zzz://unpack', ({ payload }) => { if (S.exporting) return; if (payload) ctx.busy(String(payload)); else if (!opening) ctx.busy(null); });
 ctx.listen('deadlock://step', ({ payload }) => { deadlockStep = String(payload || ''); if (opening) ctx.busy('Opening skin · ' + deadlockStep); });
 let opening = false;
 
