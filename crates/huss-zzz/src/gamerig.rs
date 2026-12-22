@@ -1619,6 +1619,8 @@ pub(crate) fn apply(b: &mut crate::mesh::Builder, dir: &Path) -> Result<Vec<Clip
         b.model.weights.push(w);
     }
 
+    // a part the mod draws as the game has it but with no colour map of its own takes the game's
+    dress_bare_parts(b, dir);
     // the game's own meshes for what the mod leaves to the game (a texture-only mod, or one that replaces a piece),
     // when there is no original from the asset repo
     if std::env::var("HUSS_ZZZ_DIAG").is_ok() {
@@ -2027,6 +2029,53 @@ fn textures_for<'m>(mesh: &str, slot: u32, mats: Option<&'m crate::material::Set
     (mat, d)
 }
 
+/// The game's own textures of `agent` (read from the game once into the rig folder, see
+/// extract::extract_textures): their folder and names (no `.png`).
+fn game_textures(b: &mut crate::mesh::Builder, dir: &Path, agent: &str) -> (PathBuf, Vec<String>) {
+    let tex_dir = dir.join(crate::extract::TEXTURES);
+    if !tex_dir.join(crate::extract::TEXTURES_DONE).is_file() && !dir.join("textures-error.txt").exists() && std::env::var_os("HUSS_NO_GAME_RIG").is_none() && crate::extract::can_extract(agent) {
+        let say = |s: &str| b.say(s);
+        if let Err(e) = crate::extract::extract_textures(agent, dir, &say) {
+            let _ = std::fs::write(dir.join("textures-error.txt"), &e);
+            b.warnings.push(e);
+        }
+    }
+    let have: Vec<String> = std::fs::read_dir(&tex_dir)
+        .map(|r| r.flatten().filter_map(|e| e.file_name().to_str().and_then(|n| n.strip_suffix(".png").map(str::to_string))).collect())
+        .unwrap_or_default();
+    (tex_dir, have)
+}
+
+/// The game mesh and submesh a mod's part is, by its size: the one submesh in `sizes` (the game's meshes as the game
+/// has them now) with as many indices as the part, and as many vertices as the part's buffer. A part exported from the
+/// game unchanged has both (a weapon the mod moves but does not repaint); a part the modder made does not.
+fn game_mesh_of(sizes: &HashMap<String, crate::extract::MeshSize>, index_count: u32, vertex_count: u32) -> Option<(&str, u32)> {
+    let mut found = sizes.iter().flat_map(|(name, m)| m.subs.iter().enumerate().filter(move |(_, s)| s[1] == index_count && (s[2] == vertex_count || m.verts == vertex_count)).map(move |(i, _)| (name.as_str(), i as u32)));
+    let first = found.next()?;
+    found.next().is_none().then_some(first)
+}
+
+/// Gives a part the mod draws with no colour map anywhere (not in the mod, not in the asset repo: a weapon or shield
+/// the mod moves but leaves the game's texture on) the game's own colour map of the game mesh it is, found by its size.
+fn dress_bare_parts(b: &mut crate::mesh::Builder, dir: &Path) {
+    let agent = b.agent.clone().unwrap_or_default();
+    let Some(e) = crate::extract::entry(&agent) else { return };
+    let bare: Vec<(usize, &str, u32)> = b.model.parts.iter().enumerate().filter(|(_, p)| p.texture.is_none() && p.index_count >= 3).filter_map(|(i, p)| game_mesh_of(&e.mesh_sizes, p.index_count, p.vertex_count).map(|(m, slot)| (i, m, slot))).collect();
+    if bare.is_empty() {
+        return;
+    }
+    let (tex_dir, have) = game_textures(b, dir, &agent);
+    let mats = crate::material::Set::load(dir);
+    for (i, mesh, slot) in bare {
+        let (_, d) = textures_for(mesh, slot, mats.as_ref(), &have);
+        let Some(d) = d else { continue };
+        if let Ok(img) = crate::material::read_png(&tex_dir.join(format!("{d}.png")), true) {
+            let t = b.push_image(img);
+            b.model.parts[i].texture = Some(t);
+        }
+    }
+}
+
 /// Adds the rig's body meshes the game still draws under the mod (see `left_to_game`), with the game's own textures
 /// (read from the game once, see extract::extract_textures), or the mod's where it swaps them.
 fn add_body(b: &mut crate::mesh::Builder, rig: &GameRig, dir: &Path, touched: &[crate::mesh::Touched], root: u16) {
@@ -2040,17 +2089,7 @@ fn add_body(b: &mut crate::mesh::Builder, rig: &GameRig, dir: &Path, touched: &[
         return;
     }
     // the game's textures for them (and the face, when the mod has no colour map for it), read once
-    let tex_dir = dir.join(crate::extract::TEXTURES);
-    if !tex_dir.join(crate::extract::TEXTURES_DONE).is_file() && !dir.join("textures-error.txt").exists() && std::env::var_os("HUSS_NO_GAME_RIG").is_none() && crate::extract::can_extract(&agent) {
-        let say = |s: &str| b.say(s);
-        if let Err(e) = crate::extract::extract_textures(&agent, dir, &say) {
-            let _ = std::fs::write(dir.join("textures-error.txt"), &e);
-            b.warnings.push(e);
-        }
-    }
-    let have: Vec<String> = std::fs::read_dir(&tex_dir)
-        .map(|r| r.flatten().filter_map(|e| e.file_name().to_str().and_then(|n| n.strip_suffix(".png").map(str::to_string))).collect())
-        .unwrap_or_default();
+    let (tex_dir, have) = game_textures(b, dir, &agent);
     if b.face_tex.is_none()
         && let Some(face) = have.iter().find(|h| h.to_lowercase().ends_with("_face_d"))
         && let Ok(img) = crate::material::read_png(&tex_dir.join(format!("{face}.png")), true)
@@ -2132,6 +2171,28 @@ fn add_body(b: &mut crate::mesh::Builder, rig: &GameRig, dir: &Path, touched: &[
 #[cfg(test)]
 mod body_tests {
     use super::*;
+
+    #[test]
+    fn a_part_is_the_game_mesh_of_its_size() {
+        let make = || -> HashMap<String, crate::extract::MeshSize> { [
+            ("X_Weapon_01", crate::extract::MeshSize { verts: 704, subs: vec![[0, 2211, 704]] }),
+            ("X_Weapon_02", crate::extract::MeshSize { verts: 5411, subs: vec![[0, 10968, 5411]] }),
+            ("X_Body_1", crate::extract::MeshSize { verts: 9000, subs: vec![[0, 30000, 7000], [30000, 2211, 2000]] }),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v))
+        .collect() };
+        let sizes = make();
+        assert_eq!(game_mesh_of(&sizes, 10968, 5411), Some(("X_Weapon_02", 0)));
+        // the whole buffer's vertices count too
+        assert_eq!(game_mesh_of(&sizes, 2211, 9000), Some(("X_Body_1", 1)));
+        // a remade part matches nothing; two that fit say nothing
+        assert_eq!(game_mesh_of(&sizes, 10968, 5000), None);
+        assert_eq!(game_mesh_of(&sizes, 2211, 704), Some(("X_Weapon_01", 0)));
+        let mut two = make();
+        two.insert("X_Weapon_03".into(), crate::extract::MeshSize { verts: 704, subs: vec![[0, 2211, 704]] });
+        assert_eq!(game_mesh_of(&two, 2211, 704), None);
+    }
 
     #[test]
     fn game_textures_by_material_then_by_name() {

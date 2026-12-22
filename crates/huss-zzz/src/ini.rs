@@ -109,11 +109,14 @@ impl Ini {
                 }
             }
         }
-        // only those an `if` tests, each value once, in order
+        // only those an `if` tests where the model is drawn, each value once, in order: a test in [Present] or in a
+        // command list only a key runs (a help menu) changes nothing on the character
+        let drawn = self.model_sections();
         let conds: Vec<(usize, usize, &str)> = self
             .sections
             .iter()
             .enumerate()
+            .filter(|(si, _)| drawn[*si])
             .flat_map(|(si, s)| s.lines.iter().enumerate().filter_map(move |(li, l)| match l {
                 Line::If(c) | Line::ElseIf(c) => Some((si, li, c.as_str())),
                 _ => None,
@@ -146,6 +149,24 @@ impl Ini {
                 })
                 .collect();
         }
+        // what the modder wrote above the variable: ";Jacket [0 = Default] [1 = Off] [2 = Pulchra]"
+        let notes = self.var_notes();
+        for t in &mut out {
+            if let Some((label, names)) = notes.get(&t.var) {
+                if let Some(l) = label {
+                    t.label = l.clone();
+                } else if generic_key(&t.label) {
+                    t.label = pretty(&t.var);
+                }
+                for (v, n) in names {
+                    if let Some(i) = t.values.iter().position(|x| (x - v).abs() < 1e-9) {
+                        t.names[i] = n.clone();
+                    }
+                }
+            } else if generic_key(&t.label) {
+                t.label = pretty(&t.var);
+            }
+        }
         // an on/off key that names only what it turns on
         for t in &mut out {
             if t.values == [0.0, 1.0] && t.names[0] == "Option 1" && t.names[1] != "Option 2" {
@@ -153,6 +174,67 @@ impl Ini {
             }
         }
         out.retain(|t| t.values.len() > 1);
+        out
+    }
+
+    /// Which sections can change the model: all but [Present], [Key*] and the command lists only those run (a
+    /// help menu). A list a [TextureOverride*] / [ShaderOverride*] runs counts even when a key runs it too.
+    fn model_sections(&self) -> Vec<bool> {
+        let is = |s: &Section, w: &str| s.name.to_lowercase().contains(w);
+        let model = self.reach(self.sections.iter().map(|s| is(s, "textureoverride") || is(s, "shaderoverride")).collect());
+        let ui = self.reach(self.sections.iter().map(|s| is(s, "present") || s.name.to_lowercase().trim_start_matches("__").split_once('_').map_or(s.name.to_lowercase().starts_with("key"), |(_, n)| n.starts_with("key")) || s.name.to_lowercase().starts_with("key")).collect());
+        model.iter().zip(&ui).map(|(m, u)| *m || !*u).collect()
+    }
+
+    /// `start` grown by every command list a marked section runs, followed through.
+    fn reach(&self, mut on: Vec<bool>) -> Vec<bool> {
+        loop {
+            let mut grew = false;
+            for i in 0..self.sections.len() {
+                if !on[i] {
+                    continue;
+                }
+                for l in &self.sections[i].lines {
+                    let Line::Set(k, v) = l else { continue };
+                    let k = k.to_lowercase();
+                    if !(k == "run" || k.ends_with(" run")) {
+                        continue;
+                    }
+                    if let Some(&j) = self.by_name.get(&v.trim().to_lowercase())
+                        && !on[j]
+                    {
+                        on[j] = true;
+                        grew = true;
+                    }
+                }
+            }
+            if !grew {
+                return on;
+            }
+        }
+    }
+
+    /// The note above each `$var` declaration in [Constants]: a label and the values' names, from
+    /// ";Jacket [0 = Default] [1 = Off]" or ";Jacket: 0 = Default, 1 = Off". By lower-case name without the `$`.
+    fn var_notes(&self) -> HashMap<String, (Option<String>, Vec<(f64, String)>)> {
+        let mut out = HashMap::new();
+        for s in self.sections.iter().filter(|s| s.name.eq_ignore_ascii_case("Constants")) {
+            let mut note: Option<&str> = None;
+            for l in &s.lines {
+                match l {
+                    Line::Comment(c) => note = Some(c),
+                    Line::Set(k, _) => {
+                        if let (Some(c), Some(name)) = (note.take(), k.split_whitespace().last().and_then(|n| n.strip_prefix('$'))) {
+                            let parsed = var_note(c);
+                            if parsed.0.is_some() || !parsed.1.is_empty() {
+                                out.insert(name.to_lowercase(), parsed);
+                            }
+                        }
+                    }
+                    _ => note = None,
+                }
+            }
+        }
         out
     }
 
@@ -400,6 +482,49 @@ pub fn object_name(c: &str) -> Option<String> {
     Some(c.trim().to_string()).filter(|c| !c.is_empty())
 }
 
+/// ";Jacket [0 = Default] [1 = Off] [2 = Pulchra]" -> (Some("Jacket"), [(0, "Default"), (1, "Off"), (2, "Pulchra")]).
+/// Also "Jacket: 0 = Default, 1 = Off" and "0 - Default | 1 - Off". A label alone only when values are named too.
+fn var_note(c: &str) -> (Option<String>, Vec<(f64, String)>) {
+    let c = c.trim();
+    let mut names = Vec::new();
+    let (head, rest) = match c.find('[') {
+        Some(i) => (&c[..i], &c[i..]),
+        None => match c.find(|ch: char| ch.is_ascii_digit() || ch == '-') {
+            Some(i) => (&c[..i], &c[i..]),
+            None => (c, ""),
+        },
+    };
+    for part in rest.split(|ch| matches!(ch, '[' | ']' | ',' | '|' | ';')) {
+        let part = part.trim();
+        let Some((n, name)) = part.split_once('=').or_else(|| part.split_once(" - ")).or_else(|| part.split_once(':')) else { continue };
+        let (Ok(v), name) = (n.trim().parse::<f64>(), name.trim()) else { continue };
+        if !name.is_empty() && name.chars().count() <= 40 && !names.iter().any(|(x, _): &(f64, String)| *x == v) {
+            names.push((v, name.to_string()));
+        }
+    }
+    if names.is_empty() {
+        return (None, names);
+    }
+    let label = head.trim().trim_end_matches([':', '-', '(']).trim();
+    let label = (!label.is_empty() && label.chars().count() <= 32 && label.split_whitespace().count() <= 5).then(|| label.to_string());
+    (label, names)
+}
+
+/// A key section named only by its key: "Swap1", "Swap UP", "Swap=", "Toggle 3".
+fn generic_key(label: &str) -> bool {
+    let rest: String = label
+        .to_lowercase()
+        .replace("swap", "")
+        .replace("toggle", "")
+        .replace("cycle", "")
+        .replace("key", "")
+        .chars()
+        .filter(|c| c.is_alphanumeric())
+        .collect();
+    rest.chars().all(|c| c.is_ascii_digit()) || matches!(rest.as_str(), "up" | "down" | "left" | "right" | "a1" | "a2" | "a3" | "b1" | "b2")
+        || (rest.len() <= 2 && rest.chars().any(|c| c.is_ascii_digit()))
+}
+
 fn fmt(v: f64) -> String {
     if v.fract() == 0.0 { format!("{}", v as i64) } else { format!("{v}") }
 }
@@ -426,6 +551,22 @@ fn pretty(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn toggles_take_the_modders_notes() {
+        let ini = Ini::parse(
+            "[Constants]\n;Jacket [0 = Default] [1 = Off] [2 = Pulchra]\nglobal persist $jacket = 0\nglobal $helpVisible = 0\n\
+             [Present]\nif $helpVisible == 1\nendif\n[KeySwapMenu]\nkey = H\n$helpVisible = 0,1\nrun = CommandListHelp\n\
+             [CommandListHelp]\nif $helpVisible == 0\n; Turn off help\nendif\n[KeySwap1]\nkey = CTRL 1\n$jacket = 0,1,2\n\
+             [TextureOverrideBody]\nhash = 1\nrun = CommandListBody\n[CommandListBody]\nif $jacket == 0\nendif\n",
+        );
+        let t = ini.toggles();
+        assert_eq!(t.len(), 1, "{t:?}");
+        assert_eq!(t[0].label, "Jacket");
+        assert_eq!(t[0].names, ["Default", "Off", "Pulchra"]);
+        assert_eq!(var_note("Legs: 0 = Default, 1 = Stockings").1, [(0.0, "Default".into()), (1.0, "Stockings".into())]);
+        assert!(generic_key("Swap UP") && generic_key("Swap=") && generic_key("Swap A1") && !generic_key("Swap Jacket"));
+    }
 
     #[test]
     fn parses_sections_and_conditions() {
