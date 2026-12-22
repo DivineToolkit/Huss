@@ -69,9 +69,9 @@ pub(crate) struct Builder {
     pub(crate) pieces: Option<u32>,
     /// The vertex and index buffer files the mod names that are not in it (an incomplete upload).
     missing: Vec<String>,
-    /// Part index -> the game submesh its section matches (`match_first_index`, `match_index_count`): where the mod
-    /// leaves the game's textures on, the game's own of that submesh are the part's.
-    pub(crate) submesh: HashMap<usize, (u32, Option<u32>)>,
+    /// Part index -> the `match_first_index` of the TextureOverride that drew it (which submesh of the game's mesh it
+    /// stands for).
+    pub(crate) part_first: HashMap<usize, u32>,
     /// Each set of vertex buffers read (see `Loaded::links`).
     links: Vec<(String, Option<String>, Option<String>)>,
     /// A vertex buffer read was an object of the world's (see `WorldLayout`).
@@ -86,7 +86,7 @@ impl Builder {
     pub(crate) fn new(name: &str) -> Self {
         // cel shaded with outlines, as the game draws its characters
         let model = Model { name: name.to_string(), game: "zzz".into(), lit: false, toon: true, ..Default::default() };
-        Builder { model, blend: Vec::new(), group: Vec::new(), groups: 0, step: None, images: HashMap::new(), warnings: Vec::new(), agent: None, face_tex: None, game_body: None, swaps: Vec::new(), pieces: None, missing: Vec::new(), submesh: HashMap::new(), links: Vec::new(), world: false, still: false, pre: HashMap::new() }
+        Builder { model, blend: Vec::new(), group: Vec::new(), groups: 0, step: None, images: HashMap::new(), warnings: Vec::new(), agent: None, face_tex: None, game_body: None, swaps: Vec::new(), pieces: None, missing: Vec::new(), pre: HashMap::new(), part_first: HashMap::new(), links: Vec::new(), world: false, still: false }
     }
 
     /// One bone at the origin holding every vertex: a model that does not move.
@@ -2086,7 +2086,7 @@ fn load_text(src: &Source, dir: &str, text: &str, name: &str, hint: &str, step: 
         let shared = d.maps.clone();
         if b.part(name, &idx, first, count, texture, maps) {
             if let Some(f) = infos[d.group].first_index {
-                b.submesh.insert(b.model.parts.len() - 1, (f, infos[d.group].index_count));
+                b.part_first.insert(b.model.parts.len() - 1, f);
             }
             drawn_maps.push((b.model.parts.len() - 1, shared));
             group_parts[d.group].push(b.model.parts.len() - 1);
