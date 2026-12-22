@@ -74,6 +74,10 @@ pub(crate) struct Builder {
     pub(crate) submesh: HashMap<usize, (u32, Option<u32>)>,
     /// Each set of vertex buffers read (see `Loaded::links`).
     links: Vec<(String, Option<String>, Option<String>)>,
+    /// A vertex buffer read was an object of the world's (see `WorldLayout`).
+    world: bool,
+    /// The model stands still: an object of the world, with no skeleton to move it (one bone holds it).
+    still: bool,
     /// Textures decoded ahead, side by side (`prefetch`), by file identity: held for this load.
     pre: HashMap<String, std::sync::Arc<Image>>,
 }
@@ -82,7 +86,15 @@ impl Builder {
     pub(crate) fn new(name: &str) -> Self {
         // cel shaded with outlines, as the game draws its characters
         let model = Model { name: name.to_string(), game: "zzz".into(), lit: false, toon: true, ..Default::default() };
-        Builder { model, blend: Vec::new(), group: Vec::new(), groups: 0, step: None, images: HashMap::new(), warnings: Vec::new(), agent: None, face_tex: None, game_body: None, swaps: Vec::new(), pieces: None, missing: Vec::new(), submesh: HashMap::new(), links: Vec::new(), pre: HashMap::new() }
+        Builder { model, blend: Vec::new(), group: Vec::new(), groups: 0, step: None, images: HashMap::new(), warnings: Vec::new(), agent: None, face_tex: None, game_body: None, swaps: Vec::new(), pieces: None, missing: Vec::new(), submesh: HashMap::new(), links: Vec::new(), world: false, still: false, pre: HashMap::new() }
+    }
+
+    /// One bone at the origin holding every vertex: a model that does not move.
+    fn hold_still(&mut self) {
+        let n = self.model.positions.len();
+        self.model.bones = vec![huss_core::model::Bone { name: "root".into(), hash: huss_core::hash::elf("root"), parent: -1, t: [0.0; 3], r: [0.0, 0.0, 0.0, 1.0], s: [1.0; 3] }];
+        self.model.joints = vec![[0; 4]; n];
+        self.model.weights = vec![[1.0, 0.0, 0.0, 0.0]; n];
     }
 
     pub(crate) fn say(&self, s: &str) {
@@ -320,8 +332,13 @@ impl Builder {
                 if let Some(Err(e)) = other {
                     self.warnings.push(e);
                 }
-                crate::autorig::rig(&mut self);
-                crate::clips::clips(&self.model)
+                if self.still {
+                    self.hold_still();
+                    Vec::new()
+                } else {
+                    crate::autorig::rig(&mut self);
+                    crate::clips::clips(&self.model)
+                }
             }
         };
         if !self.model.parts.iter().any(|p| p.role == huss_core::model::Role::Normal && !p.name.to_lowercase().contains("face")) && !drawn_by_mod {
@@ -1091,15 +1108,41 @@ impl Buffers<'_> {
         let n = pos.len() / stride;
         let mut p = Vec::with_capacity(n);
         let mut nr = Vec::with_capacity(n);
+        // an object of the world's buffer: everything in one, the position as four halves
+        let world = WorldLayout::of(&pos, stride, n);
         for i in 0..n {
             let o = i * stride;
-            p.push([f32_at(&pos, o), f32_at(&pos, o + 4), f32_at(&pos, o + 8)]);
-            nr.push(if stride >= 24 { [f32_at(&pos, o + 12), f32_at(&pos, o + 16), f32_at(&pos, o + 20)] } else { [0.0, 1.0, 0.0] });
+            match &world {
+                Some(w) => {
+                    let h = |k: usize| f16(u16::from_le_bytes([pos[o + k], pos[o + k + 1]]));
+                    // (the world's space is the game engine's, +Y up, where a character's buffers stand on +Z)
+                    p.push([h(0), -h(4), h(2)]);
+                    let n = match w.normal {
+                        Some(k) => [0, 1, 2].map(|j| (pos[o + k + j] as i8) as f32 / 127.0),
+                        None => [0.0, 1.0, 0.0],
+                    };
+                    nr.push([n[0], -n[2], n[1]]);
+                }
+                None => {
+                    p.push([f32_at(&pos, o), f32_at(&pos, o + 4), f32_at(&pos, o + 8)]);
+                    nr.push(if stride >= 24 { [f32_at(&pos, o + 12), f32_at(&pos, o + 16), f32_at(&pos, o + 20)] } else { [0.0, 1.0, 0.0] });
+                }
+            }
+        }
+        if world.is_some() {
+            b.world = true;
         }
         // the texture coordinates: COLOR (4 bytes), then TEXCOORD0 as two halves
         let mut uv = vec![[0.0f32; 2]; n];
         let mut col: Vec<[u8; 4]> = Vec::new();
-        match set.tex.as_deref() {
+        let tex = set.tex.as_deref().filter(|t| world.as_ref().is_none_or(|w| w.uv.is_none()) || self.fits(t, n as u32, 8, b));
+        if let Some(k) = world.as_ref().and_then(|w| w.uv).filter(|_| tex.is_none()) {
+            for (i, u) in uv.iter_mut().enumerate() {
+                let o = i * stride + k;
+                *u = [f16(u16::from_le_bytes([pos[o], pos[o + 1]])), f16(u16::from_le_bytes([pos[o + 2], pos[o + 3]]))];
+            }
+        } else {
+        match tex {
             Some(tsec) if n > 0 => {
                 let given = self.stride(tsec);
                 let t = self.read(tsec, b).unwrap_or_default();
@@ -1121,6 +1164,7 @@ impl Buffers<'_> {
             }
             _ => b.warnings.push(format!("{cname}: no texture coordinates")),
         }
+        }
         // the skinning: four weights (floats), then four bone slots (u32)
         let blend: Option<Vec<Blend>> = set.blend.as_deref().and_then(|bsec| {
             let given = self.stride(bsec);
@@ -1136,6 +1180,47 @@ impl Buffers<'_> {
         self.added.insert(set.clone(), got);
         b.links.push((set.pos.clone(), set.tex.clone(), set.blend.clone()));
         Some(got)
+    }
+}
+
+/// Where a vertex buffer of an object of the world (a statue, a prop: drawn unskinned, from one buffer) keeps what:
+/// the position as four halves first (its w 1), then a normal as four signed bytes, and texture coordinates as two
+/// halves, when they are there.
+#[derive(Debug, PartialEq)]
+struct WorldLayout {
+    /// Byte offset of the normal.
+    normal: Option<usize>,
+    /// Byte offset of the first texture coordinates.
+    uv: Option<usize>,
+}
+
+impl WorldLayout {
+    /// The layout of `n` vertices of `stride` bytes, when it is one (every vertex's fourth half 1.0, which a buffer of
+    /// floats never holds).
+    fn of(buf: &[u8], stride: usize, n: usize) -> Option<WorldLayout> {
+        if stride < 8 || n == 0 || buf.len() < stride * n {
+            return None;
+        }
+        let u16_at = |o: usize| u16::from_le_bytes([buf[o], buf[o + 1]]);
+        let step = (n / 2000).max(1);
+        let rows: Vec<usize> = (0..n).step_by(step).collect();
+        if !rows.iter().all(|&i| u16_at(i * stride + 6) == 0x3c00) {
+            return None;
+        }
+        // a normal: three signed bytes of about unit length
+        let normal = (8..stride.saturating_sub(3)).step_by(4).find(|&k| {
+            rows.iter().all(|&i| {
+                let o = i * stride + k;
+                let v = [0, 1, 2].map(|j| (buf[o + j] as i8) as f32 / 127.0);
+                ((v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt() - 1.0).abs() < 0.1
+            })
+        });
+        // texture coordinates: two halves, within the sheet, that are not all the same
+        let uv = (8..stride.saturating_sub(3)).step_by(4).filter(|&k| Some(k) != normal).find(|&k| {
+            let vals: Vec<[f32; 2]> = rows.iter().map(|&i| [f16(u16_at(i * stride + k)), f16(u16_at(i * stride + k + 2))]).collect();
+            vals.iter().all(|v| v.iter().all(|x| (-0.05..=1.05).contains(x))) && vals.iter().any(|v| v != &vals[0])
+        });
+        Some(WorldLayout { normal, uv })
     }
 }
 
@@ -2158,6 +2243,12 @@ fn load_text(src: &Source, dir: &str, text: &str, name: &str, hint: &str, step: 
                 }
             }
         }
+        // an object of the world (a statue: its buffers in the world's layout, with no skinning anywhere): no
+        // character's, whatever its folder is called; shown standing as it is
+        None if b.world && b.blend.iter().all(Option::is_none) && !b.model.parts.is_empty() => {
+            b.still = true;
+            b.warnings.push("This mod changes an object of the world, not a character: it is shown as it stands, without a skeleton or animations.".into());
+        }
         None if let Some(agent) = game_agent(&ini, hint).map(str::to_string).or_else(|| named_agent.filter(|a| !crate::identify::contradicts(&ini, hint, a)).map(str::to_string)) => {
             // a character the library does not have yet, found in the user's game by the mod's index ranges (or
             // named by the mod): the game's skeleton, face, animations and the meshes the mod leaves to the game
@@ -2945,6 +3036,44 @@ run = CommandListTone\ndrawindexed = 3, 6, 0\n\
         assert_eq!(p.vertex_count, 4);
         // left unskinned: not the game mesh's skinning
         assert_eq!(l.links, vec![("resourceours".to_string(), Some("resourcetex".to_string()), None)]);
+    }
+
+    /// `n` vertices of an object of the world (stride 24): position as halves (w 1), a normal and a tangent as signed
+    /// bytes, texture coordinates (from 0.5, 0.25) and lightmap coordinates as halves.
+    fn world_vertices(n: usize) -> Vec<u8> {
+        let mut out = Vec::new();
+        for i in 0..n {
+            for h in [0x3c00u16 * (i as u16 % 2), 0x4000 * (i as u16 / 2), 0, 0x3c00] {
+                out.extend(h.to_le_bytes());
+            }
+            out.extend([0u8, 127, 0, 0, 127, 0, 0, 127]);
+            out.extend((0x3800u16 + i as u16).to_le_bytes());
+            out.extend(0x3400u16.to_le_bytes());
+            out.extend((0x3000u16 + i as u16).to_le_bytes());
+            out.extend(0x3c00u16.to_le_bytes());
+        }
+        out
+    }
+
+    #[test]
+    fn an_object_of_the_world_stands_still_in_its_own_layout() {
+        let buf = world_vertices(4);
+        assert_eq!(WorldLayout::of(&buf, 24, 4), Some(WorldLayout { normal: Some(8), uv: Some(16) }));
+        // a character's buffer of floats is not one
+        assert_eq!(WorldLayout::of(&positions(4, 1.0), 40, 4), None);
+        // XXMI Tools' export of a statue: one buffer, no skinning, in a folder named for the agents it shows
+        let ini = "[TextureOverrideStatue]\nhash = ee000001\nvb0 = ResourceStatue\n[TextureOverrideStatueA]\nhash = ee000002\nmatch_first_index = 0\nhandling = skip\nib = ResourceStatueAIB\ndrawindexed = 6, 0, 0\n\
+            [ResourceStatue]\ntype = Buffer\nstride = 24\nfilename = s.buf\n[ResourceStatueAIB]\nformat = DXGI_FORMAT_R32_UINT\nfilename = a.ib\n";
+        let d = mod_dir("world", &[("s.buf", buf), ("a.ib", indices(&[0, 1, 2, 2, 1, 3]))]);
+        let src = Source::open(&d).unwrap();
+        let l = load_text(&src, "", ini, "test", "Nicole and Wise statue/statue.ini", None, &HashMap::new(), Some("Nicole")).unwrap();
+        let _ = std::fs::remove_dir_all(&d);
+        assert_eq!(l.agent, None);
+        assert!(l.clips.is_empty());
+        assert_eq!(l.model.bones.len(), 1);
+        assert_eq!(l.model.uvs[0], [0.5, 0.25]);
+        // upright: the world's +Y is Huss's up
+        assert!(l.model.positions.iter().map(|p| p[1]).fold(f32::MIN, f32::max) > 100.0);
     }
 
     #[test]
