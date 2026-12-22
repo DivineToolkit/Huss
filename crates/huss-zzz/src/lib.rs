@@ -369,10 +369,14 @@ pub fn prepare(path: &Path) -> Result<Prepared, String> {
         }
     }
     let hint = name_hint(&path.to_string_lossy(), &source);
+    let rig_for = |a: &str| gamerig::find(a).is_some() || extract::can_extract(a);
+    // a bundle for several characters names none as a whole: each ini whose own names point at one
+    if hint.is_none() && models.is_empty() {
+        tex_inis.retain(|f| name_hint_in(f, &source, &[f]).is_some_and(|a| rig_for(&a)));
+    }
     if models.is_empty()
         && !tex_inis.is_empty()
-        && let Some(a) = hint.as_deref()
-        && (gamerig::find(a).is_some() || extract::can_extract(a))
+        && (hint.as_deref().is_none_or(rig_for))
     {
         let disabled = |f: &String| f.split('/').any(|c| c.to_lowercase().starts_with("disabled"));
         if tex_inis.iter().any(|f| !disabled(f)) {
@@ -542,6 +546,17 @@ mod tests {
         assert_eq!(Zzz.claim(&dir), Claim::Yes);
         let err = prepare(&dir).err().unwrap();
         assert!(err.contains("not a skin") && err.contains("SlotFix"), "{err}");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_model_without_its_buffers_says_so() {
+        // it hides Robin's body to draw its own, whose vertex buffer is not there: an error, not Robin with holes
+        let ini = b"[TextureOverrideRobinBodyA]\nhash = 0badf00d\nmatch_first_index = 0\nhandling = skip\nib = ResourceRobinBodyAIB\ndrawindexed = 3, 0, 0\n[ResourceRobinBodyAIB]\ntype = Buffer\nformat = DXGI_FORMAT_R32_UINT\nfilename = RobinBodyA.ib\n";
+        let dir = scratch("nobuf", &[("Robin.ini", ini), ("RobinBodyA.ib", &[0, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0])]);
+        let prep = prepare(&dir).unwrap();
+        let err = prep.load_look(0, None, &Default::default()).err().unwrap();
+        assert!(err.contains("no vertex buffer") && err.contains("robinbodya"), "{err}");
         std::fs::remove_dir_all(&dir).ok();
     }
 
