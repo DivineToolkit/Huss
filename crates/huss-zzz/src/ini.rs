@@ -171,6 +171,39 @@ impl Ini {
         }
         vars
     }
+
+    /// The flags a mod raises while its character is on screen: a `$var` that [Present] puts back to 0 every
+    /// frame and that the mod's other sections (the TextureOverrides that see the character drawn, behind checks
+    /// only the game can answer: `if DRAW_TYPE == 1 && vs-t0 !== null`) set to one same value. In game that value
+    /// holds whenever the character is drawn, so it is what the parts it gates are seen with ("$seen = 1",
+    /// "$palette_ready = 1"). Lower-case names without the `$`.
+    pub fn frame_flags(&self) -> HashMap<String, f64> {
+        let var = |k: &str| k.split_whitespace().last().and_then(|n| n.strip_prefix('$')).filter(|n| !n.contains('\\')).map(str::to_lowercase);
+        let mut reset = std::collections::HashSet::new();
+        let mut set: HashMap<String, Vec<f64>> = HashMap::new();
+        for s in &self.sections {
+            let name = s.name.to_lowercase();
+            if name == "constants" || name.starts_with("key") {
+                continue;
+            }
+            for l in &s.lines {
+                let Line::Set(k, v) = l else { continue };
+                let (Some(n), Ok(x)) = (var(k), v.trim().parse::<f64>()) else { continue };
+                if name == "present" {
+                    if x == 0.0 {
+                        reset.insert(n);
+                    }
+                } else if x != 0.0 {
+                    let e = set.entry(n).or_default();
+                    if !e.contains(&x) {
+                        e.push(x);
+                    }
+                }
+            }
+        }
+        let start = self.constants();
+        set.into_iter().filter(|(n, v)| v.len() == 1 && reset.contains(n) && start.get(n).is_none_or(|&s| s == 0.0)).map(|(n, v)| (n, v[0])).collect()
+    }
 }
 
 /// Works out an `if` condition. Numbers, `$vars`, `== != < > <= >=`, `&& ||`, `!`, `+ - * /` and brackets.
@@ -438,6 +471,19 @@ mod tests {
         let t = ini.toggles();
         assert_eq!(t[0].label, "sleeves");
         assert_eq!(t[0].names, vec!["Off", "sleeves"]);
+    }
+
+    #[test]
+    fn frame_flags_hold_while_drawn() {
+        let ini = Ini::parse("[Constants]\nglobal $seen = 0\nglobal $stage = 0\nglobal persist $body = 1\nglobal $once = 0\n[Present]\npost $seen = 0\npost $stage = 0\n[KeyBody]\n$body = 0,1\n[TextureOverrideBlend]\nhash = 1\nif DRAW_TYPE == 1 && vs-t0 !== null\n$seen = 1\n$once = 1\nendif\n[CommandListA]\nif ps-t3 == 5\n$stage = 7\nelse\n$stage = 9\nendif\n");
+        let f = ini.frame_flags();
+        // reset every frame and set to one value while drawn
+        assert_eq!(f.get("seen"), Some(&1.0));
+        // two values: which one holds is the game's to say
+        assert_eq!(f.get("stage"), None);
+        // never put back: not a per-frame flag
+        assert_eq!(f.get("once"), None);
+        assert_eq!(f.get("body"), None);
     }
 
     #[test]

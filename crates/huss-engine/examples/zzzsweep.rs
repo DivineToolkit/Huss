@@ -81,6 +81,14 @@ fn main() {
                     continue;
                 }
             };
+            let mut l = l;
+            // (SWEEP_ONLY=a,b: only the parts whose names hold one of those, to look at them alone)
+            if let Ok(only) = std::env::var("SWEEP_ONLY") {
+                let want: Vec<String> = only.split(',').map(|w| w.to_lowercase()).collect();
+                for p in l.model.parts.iter_mut() {
+                    p.visible = want.iter().any(|w| p.name.to_lowercase().contains(w.as_str()));
+                }
+            }
             let model = &l.model;
             let untextured = model.parts.iter().filter(|p| p.texture.is_none() && p.visible).count();
             let (lo, hi) = model.body_bounds();
@@ -92,7 +100,7 @@ fn main() {
             let named: Vec<(&str, &huss_core::anim::Clip)> = l.clips.iter().map(|c| (c.name.as_str(), c)).collect();
             let mut posed = "rest".to_string();
             let mut rig = huss_engine::pose::Rig::new(model);
-            if let Some(ci) = huss_engine::pose::find_idle(&named) {
+            if let Some(ci) = huss_engine::pose::find_idle(&named).filter(|_| std::env::var("SWEEP_REST").is_err()) {
                 let clip = std::sync::Arc::new(l.clips[ci].clone());
                 let best = huss_engine::pose::best_time(&mut rig, &clip, true);
                 rig.pose_from(Some(&clip), best.time, None);

@@ -1941,8 +1941,18 @@ fn left_to_game(rig: &GameRig, b: &crate::mesh::Builder, touched: &[crate::mesh:
         !(g.firsts.iter().all(|&f| f == 0) && g.counts.is_empty())
             && all.iter().any(|subs| g.firsts.iter().all(|f| subs.iter().any(|s| s[0] == *f)) && g.counts.iter().all(|c| subs.iter().any(|s| s[1] == *c)))
     };
+    // a hash whose index ranges are those of one of the rig's meshes only (the face's three, the hair's two) is that
+    // mesh's, whatever the mod draws on it (a face reaching up under the hair is not the hair)
+    let known = |name: &str| layouts.is_some_and(|l| l.contains_key(name)) || sizes.is_some_and(|m| m.contains_key(name));
     let mut accounted: Vec<usize> = Vec::new();
     for t in touched {
+        let exact: Vec<usize> = (0..rig.meshes.len()).filter(|&i| !t.layout.firsts.is_empty() && known(&rig.meshes[i].name) && fits(&t.layout, &rig.meshes[i].name)).collect();
+        if let [i] = exact[..] {
+            if body.contains(&i) && !accounted.contains(&i) {
+                accounted.push(i);
+            }
+            continue;
+        }
         if !t.parts.is_empty() {
             let mine = part_cells(&mut t.parts.iter().copied());
             // the body mesh it covers most

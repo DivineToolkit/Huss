@@ -514,6 +514,9 @@ struct State {
     label: Option<String>,
     /// `handling = skip` ran: the game's own draw of this hash is left out.
     skip: bool,
+    /// The game's own draw is made again by the mod (`draw = from_caller`, or a `drawindexed` with no index buffer
+    /// of the mod's bound: the game's is): its part shows as the game has it, skipped or not.
+    native: bool,
     /// What each resource or texture slot assigned so far holds (lower case: `resource\\zzmi\\diffuse`, `ps-t3`,
     /// `resourcex`) -> the resource section it now names (None: null). 3DMigoto resources are global, so this
     /// carries from one group to the next.
@@ -644,6 +647,22 @@ fn bind(st: &mut State, key: &str, v: &str, strong: bool) -> bool {
     false
 }
 
+/// A command's key as `run` reads it, lower case: 3DMigoto's `pre` (before the game's draw, as a plain command
+/// is) and `post` (after it: `post run = CommandListDrawOurs` draws the mod's parts once the game's draw, skipped
+/// with `pre handling = skip`, is done) prefixes taken off. None for `post $var = ...`: what a section puts back
+/// once its draw is done is not how the parts are seen.
+fn command_key(k: &str) -> Option<String> {
+    let key = k.trim().to_lowercase();
+    if let Some(rest) = key.strip_prefix("pre ") {
+        return Some(rest.trim_start().to_string());
+    }
+    match key.strip_prefix("post ") {
+        Some(rest) if rest.trim_start().starts_with('$') => None,
+        Some(rest) => Some(rest.trim_start().to_string()),
+        None => Some(key),
+    }
+}
+
 fn run(ini: &Ini, lines: &[Line], vars: &mut HashMap<String, f64>, st: &mut State, draws: &mut Vec<Draw>, depth: u32) {
     // A branch on something only the game knows (`if vb2->stride == 32`, another mod's variable) is taken, so what
     // it draws shows, but what it sets is not kept: such checks look for other mods (`$toota = 1` when an add-on
@@ -683,8 +702,10 @@ fn run(ini: &Ini, lines: &[Line], vars: &mut HashMap<String, f64>, st: &mut Stat
                 stack.pop();
             }
             Line::Set(k, v) if !on(&stack) => {
-                if loose(&stack) {
-                    bind(st, &k.to_lowercase(), v, false);
+                if loose(&stack)
+                    && let Some(key) = command_key(k)
+                {
+                    bind(st, &key, v, false);
                 }
             }
             _ if !on(&stack) => {}
@@ -697,12 +718,17 @@ fn run(ini: &Ini, lines: &[Line], vars: &mut HashMap<String, f64>, st: &mut Stat
                 }
             }
             Line::Set(k, v) => {
-                let key = k.to_lowercase();
+                let Some(key) = command_key(k) else { continue };
                 if key == "handling" && v.trim().eq_ignore_ascii_case("skip") {
                     st.skip = true;
                 } else if key == "ib" {
                     st.ib = (!v.eq_ignore_ascii_case("null")).then(|| resource_name(v));
+                } else if key == "draw" && v.trim().eq_ignore_ascii_case("from_caller") {
+                    st.native = true;
                 } else if key == "drawindexed" {
+                    if st.ib.is_none() {
+                        st.native = true;
+                    }
                     if let Some(ib) = &st.ib {
                         let nums: Vec<i64> = v.split(',').filter_map(|n| n.trim().parse().ok()).collect();
                         let auto = v.trim().eq_ignore_ascii_case("auto");
@@ -994,6 +1020,17 @@ impl Buffers<'_> {
         let n = n as usize;
         let s = given.unwrap_or(if n > 0 { len / n } else { 0 });
         n > 0 && s >= min && len >= s * n
+    }
+
+    /// Whether `res` holds exactly `n` vertices (by its stride, else some whole number of bytes each).
+    fn exact(&mut self, res: &str, n: u32, b: &mut Builder) -> bool {
+        let given = self.stride(res);
+        let Some(len) = self.len(res, b) else { return false };
+        let n = n as usize;
+        n > 0 && match given {
+            Some(s) => len == s * n,
+            None => len % n == 0,
+        }
     }
 
     /// Adds a set of buffers' vertices to the model (once); returns the first one and how many.
@@ -1421,6 +1458,8 @@ fn load_text(src: &Source, dir: &str, text: &str, name: &str, hint: &str, step: 
     // what it draws: every TextureOverride, those that share a hash and first index run together
     // the toggles as the mod starts them, but for those the user switched (its looks)
     let mut vars = ini.constants();
+    // (the flags it raises while the character is drawn, as they stand then)
+    vars.extend(ini.frame_flags());
     vars.extend(look.iter().map(|(k, v)| (k.to_lowercase(), *v)));
     let mut draws = Vec::new();
     let mut groups: Vec<(String, Vec<&ini::Section>)> = Vec::new();
@@ -1453,8 +1492,11 @@ fn load_text(src: &Source, dir: &str, text: &str, name: &str, hint: &str, step: 
         // the older layout (GIMI, early ZZMI): a part's section only swaps in its index buffer (`ib = ResourceBodyAIB`
         // under `match_first_index`) and the game's own draw call, kept by `drawindexed = auto` in the [..IB]
         // section, draws it
+        // (an index buffer with a file of the mod's: not one saved from the game's and put back, `ib = ref
+        // ResourceSavedIB`)
         if draws.len() == before
             && let Some(ib) = st.ib.clone()
+            && file_of(&ib).is_some()
         {
             draws.push(Draw { ib, count: None, start: 0, base: 0, diffuse: st.diffuse.clone(), maps: st.maps.clone(), label: st.label.take(), group: 0, vb: st.vb.clone() });
         }
@@ -1469,6 +1511,10 @@ fn load_text(src: &Source, dir: &str, text: &str, name: &str, hint: &str, step: 
         }
         alias = std::mem::take(&mut st.alias);
         let first = sections[0];
+        // (HUSS_LINK: what each group did)
+        if std::env::var_os("HUSS_LINK").is_some() {
+            println!("group {} drew={} skip={} native={} vb={:?} draws={:?}", first.name, draws.len() > before, st.skip, st.native, st.vb, draws[before..].iter().map(|d| (&d.ib, d.count, d.start)).collect::<Vec<_>>());
+        }
         infos.push(GroupInfo {
             name: untag(&first.name).to_lowercase(),
             hash: ini.get(&first.name, "hash").map(|h| h.trim().to_lowercase()),
@@ -1477,7 +1523,7 @@ fn load_text(src: &Source, dir: &str, text: &str, name: &str, hint: &str, step: 
             drew: draws.len() > before,
             // (no first index, no index buffer bound or drawn, and not named as an index buffer's)
             vertex: ini.get(&first.name, "match_first_index").is_none() && draws.len() == before && st.ib.is_none() && !first.name.to_lowercase().ends_with("ib"),
-            skip: st.skip,
+            skip: st.skip && !st.native,
             diffuse: st.diffuse.clone(),
             maps: st.maps.clone(),
             vb: st.vb.clone(),
@@ -1764,10 +1810,13 @@ fn load_text(src: &Source, dir: &str, text: &str, name: &str, hint: &str, step: 
                 cands.extend(order(&s[k]));
             }
             cands.extend(sibling(&pos, role));
+            let near = cands.len();
             for s in &sources {
                 cands.extend(order(&s[k]));
             }
-            cands.iter().filter_map(|c| res(c)).find(|r| bufs.fits(r, n, min, b))
+            // one bound with the positions or named for them may be longer; one bound for other vertices (another
+            // part's skinning, the game mesh's own a splice mod also draws) holds exactly as many
+            cands.iter().enumerate().filter_map(|(i, c)| Some((i, res(c)?))).find(|(i, r)| bufs.fits(r, n, min, b) && (*i < near || bufs.exact(r, n, b))).map(|x| x.1)
         };
         let tex = pick(1, "texcoord", 8, &mut b);
         let blend = pick(2, "blend", 32, &mut b);
