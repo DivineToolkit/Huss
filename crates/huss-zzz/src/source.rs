@@ -26,7 +26,8 @@ pub struct Source {
 }
 
 impl Source {
-    /// A folder, or a .zip, .rar or .7z file.
+    /// A folder, or a .zip, .rar or .7z file. One that holds no ini but an archive (a mod zipped once more, with a
+    /// readme beside it) is the archive inside.
     pub fn open(path: &Path) -> io::Result<Source> {
         Self::open_in(path, 0)
     }
@@ -167,6 +168,19 @@ mod tests {
         assert_eq!(parent("a/b/c.ini"), "a/b");
         assert_eq!(parent("c.ini"), "");
         assert_eq!(join("", "x"), "x");
+    }
+
+    #[test]
+    fn opens_a_mod_zipped_inside_a_folder() {
+        let dir = std::env::temp_dir().join(format!("huss-nested-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("readme.txt"), b"thanks").unwrap();
+        let inner = zip::tests::make_zip(&[("Mod.ini", b"[TextureOverrideX]\nhash = 1\n", true), ("ModPosition.buf", &[0u8; 40], false)]);
+        std::fs::write(dir.join("mod.zip"), inner).unwrap();
+        let src = Source::open(&dir).unwrap();
+        assert!(src.files().iter().any(|f| f == "Mod.ini"), "{:?}", src.files());
+        assert_eq!(src.read("modposition.buf").unwrap().len(), 40);
+        std::fs::remove_dir_all(&dir).ok();
     }
 }
 

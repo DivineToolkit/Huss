@@ -32,6 +32,17 @@ fn half(h: u16) -> u8 {
 /// Decodes a .dds. `alpha`: keep the alpha channel (else it reads 255: a ZZZ colour map's alpha is a mask for
 /// the game's shader, not see-through).
 pub fn decode(bytes: &[u8], alpha: bool) -> Result<Image, String> {
+    // 3DMigoto loads PNGs too (mods that build their textures from layers ship them so)
+    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        let mut img = crate::material::decode_png(bytes, false)?;
+        if !alpha {
+            for p in img.rgba.chunks_exact_mut(4) {
+                p[3] = 255;
+            }
+        }
+        img.has_alpha = alpha;
+        return Ok(img);
+    }
     if bytes.len() < 128 || &bytes[..4] != b"DDS " {
         return Err("not a DDS texture".into());
     }

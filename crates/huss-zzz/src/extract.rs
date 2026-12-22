@@ -51,6 +51,10 @@ pub struct Entry {
     /// (made by scripts/zzz-agent-names.py).
     #[serde(default)]
     pub names: Vec<String>,
+    /// Every Blocks file holding one of the agent's materials (`materials` keeps the fewest): its textures sit in one
+    /// of them (made by scripts/zzz-material-files.py).
+    #[serde(default)]
+    pub material_files: Vec<String>,
     /// The agent's weapon rig, when it has one: its Animator (`<avatar>_Weapon_Model`, a copy of the agent's
     /// skeleton plus the weapon's bones under the hands) and the Blocks files holding it
     /// (made by scripts/zzz-weapon-index.py).
@@ -90,13 +94,18 @@ fn index() -> &'static Index {
     I.get_or_init(|| serde_json::from_str(INDEX).expect("zzz_rigs.json"))
 }
 
+/// Every agent the game index knows.
+pub fn agents() -> impl Iterator<Item = &'static str> {
+    index().agents.keys().map(|k| k.as_str())
+}
+
 /// What the game holds for a library agent, when Huss knows.
 pub fn entry(agent: &str) -> Option<&'static Entry> {
     index().agents.get(agent)
 }
 
 /// Every agent the game index knows, by Huss's name for it.
-pub fn agents() -> impl Iterator<Item = (&'static str, &'static Entry)> {
+pub fn entries() -> impl Iterator<Item = (&'static str, &'static Entry)> {
     index().agents.iter().map(|(k, e)| (k.as_str(), e))
 }
 
@@ -144,8 +153,15 @@ pub fn game_blocks() -> Option<PathBuf> {
     games.into_iter().map(|g| blocks(&g)).find(|b| b.is_dir())
 }
 
+/// What a mod says of one game mesh it draws over (one hash): the first indices and index counts it matches.
+#[derive(Debug, Default, Clone)]
+pub struct ModLayout {
+    pub firsts: Vec<u32>,
+    pub counts: Vec<u32>,
+}
+
 /// The game's codename part of an avatar (`Avatar_Female_Size02_Pheony_Illness` -> "Pheony").
-pub(crate) fn code_of(avatar: &str) -> &str {
+pub fn code_of(avatar: &str) -> &str {
     let rest = avatar.splitn(4, '_').nth(3).unwrap_or(avatar);
     rest.split('_').next().unwrap_or(rest)
 }
@@ -519,6 +535,52 @@ pub fn extract_materials(agent: &str, dir: &Path, step: &dyn Fn(&str)) -> Result
     set.mats.sort_by(|a, b| a.name.cmp(&b.name));
     let _ = std::fs::remove_dir_all(&work);
     std::fs::write(dir.join(material::FILE), serde_json::to_vec(&set).map_err(|e| e.to_string())?).map_err(|e| format!("{}: {e}", dir.display()))
+}
+
+/// Where `extract_textures` keeps the game's textures in a rig folder.
+pub const TEXTURES: &str = "textures";
+/// Written in `TEXTURES` once they were read from every file `extract_textures` reads now (an older Huss read fewer,
+/// and missed the face's colour map of some agents).
+pub const TEXTURES_DONE: &str = ".read-2";
+
+/// Reads `agent`'s own colour, light and normal maps (`<Code>_Body_Map1_D`, `_M`, `_N`) from the game into
+/// `dir`\textures, for drawing the game's meshes where a mod has none of its own. They sit in the Blocks files
+/// that hold the agent's model, meshes, materials and light maps, so only those are read.
+pub fn extract_textures(agent: &str, dir: &Path, step: &dyn Fn(&str)) -> Result<(), String> {
+    let e = entry(agent).ok_or_else(|| format!("Huss does not know where {agent} is in the game files yet."))?;
+    let blocks = game_blocks().ok_or("Zenless Zone Zero is not installed where Huss can find it.")?;
+    let exe = tool(step)?;
+    step(&format!("Reading {agent}'s textures from the game (once)"));
+    let mut files: BTreeSet<&str> = e.model.iter().map(|s| s.as_str()).collect();
+    files.extend(e.meshes.values().map(|v| v.split_once('|').map_or(v.as_str(), |(f, _)| f)));
+    files.extend(e.materials.keys().map(|s| s.as_str()));
+    files.extend(e.textures.values().filter(|(n, _)| !n.contains("Face_Lightmap")).map(|(_, b)| b.as_str()));
+    let mut codes: Vec<&str> = vec![code_of(&e.avatar)];
+    if let Some(b) = &e.base {
+        codes.push(code_of(b));
+    }
+    let work = library::cache_dir().join("work").join(format!("{agent}-textures"));
+    let (inp, out) = (work.join("in"), work.join("out"));
+    // the other files holding its materials, those this install has (the face's colour map may be in one)
+    let more: Vec<&str> = e.material_files.iter().map(|s| s.as_str()).filter(|f| !files.contains(f)).collect();
+    let r = stage(&blocks, &files, &inp)
+        .map(|_| {
+            for n in &more {
+                let _ = std::fs::copy(blocks.join(format!("{n}.blk")), inp.join(format!("{n}.blk")));
+            }
+        })
+        .and_then(|_| run(&exe, &inp, &out, "Texture2D", &format!("^({})_.*_(D|M|N)$", codes.iter().map(|c| exact(c)).collect::<Vec<_>>().join("|")), false)).and_then(|_| {
+        let to = dir.join(TEXTURES);
+        std::fs::create_dir_all(&to).map_err(|e| format!("{}: {e}", to.display()))?;
+        for f in files_with(&out, "png") {
+            if let Some(name) = f.file_name() {
+                std::fs::copy(&f, to.join(name)).map_err(|e| format!("{}: {e}", f.display()))?;
+            }
+        }
+        std::fs::write(to.join(TEXTURES_DONE), b"").map_err(|e| format!("{}: {e}", to.display()))
+    });
+    let _ = std::fs::remove_dir_all(&work);
+    r
 }
 
 fn write_png(path: &Path, img: &huss_core::model::Image) -> Result<(), String> {

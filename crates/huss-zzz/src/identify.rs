@@ -59,7 +59,7 @@ fn norm(s: &str) -> String {
 fn table() -> &'static Table {
     static T: OnceLock<Table> = OnceLock::new();
     T.get_or_init(|| {
-        let mut agents: Vec<(&'static str, &'static Entry)> = extract::agents().collect();
+        let mut agents: Vec<(&'static str, &'static Entry)> = extract::entries().collect();
         agents.sort_by_key(|a| a.0);
         let mut codes: Vec<String> = Vec::new();
         let mut group = Vec::new();
@@ -320,6 +320,25 @@ pub fn identify(ini: &Ini, hint: &str) -> Option<&'static str> {
             (!named(x.0), e.is_some_and(|e| e.base.is_some()), x.0.len(), x.0)
         })
         .map(|x| x.0)
+}
+
+/// The character a mod's names alone point at, for a mod whose numbers say nothing (texture-only, a module for
+/// another mod): `paths` are its inis' places in the mod, `sections` their section names. The same name rules and
+/// bar as `identify`, so only a clear answer.
+pub fn by_names(paths: &[&str], sections: &[&str]) -> Option<&'static str> {
+    let text: String = sections.iter().filter(|s| !s.contains([']', '\n'])).map(|s| format!("[{s}]\n")).collect();
+    let hint: Vec<&str> = paths.iter().map(|p| p.rsplit_once('.').filter(|(_, e)| e.eq_ignore_ascii_case("ini")).map_or(*p, |x| x.0)).collect();
+    identify(&Ini::parse(&text), &hint.join("/"))
+}
+
+/// Whether the mod's own numbers point at another character than `agent` (named some other way), clearly enough
+/// that taking `agent` would be a guess against the data.
+pub fn contradicts(ini: &Ini, hint: &str, agent: &str) -> bool {
+    let t = table();
+    let group_of = |k: &str| t.agents.iter().position(|a| a.0 == k).map(|a| t.group[a]);
+    let mut s = scores(ini, hint);
+    s.sort_by(|a, b| b.2.total_cmp(&a.2));
+    s.first().is_some_and(|x| x.2 >= 2.0 && group_of(x.0) != group_of(agent))
 }
 
 /// The best few scores, for diagnostics: "agent total (numbers + names)".

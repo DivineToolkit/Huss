@@ -140,6 +140,8 @@ pub struct RigMesh {
     /// How its renderer is turned against most of the rig's (column-major 3x3), when it is: a mod's buffer for it is
     /// in that renderer's own space (Alice's swimwear body is stored upright where the rest lie on their backs).
     pub turn: Option<[f32; 9]>,
+    /// Its submeshes, one per material slot: (slot, first index, index count) into `indices`.
+    pub subs: Vec<(u32, u32, u32)>,
 }
 
 pub struct GameRig {
@@ -472,7 +474,11 @@ fn mesh(g: &Geometry, name: &str, at: &M, by_id: &HashMap<i64, usize>, index_of:
     let mut seen: HashMap<(usize, [u32; 2], [u32; 3]), u32> = HashMap::new();
     let mut corner = 0usize;
     let mut point_of: Vec<usize> = Vec::new();
-    for poly in &g.polys {
+    for (pi, poly) in g.polys.iter().enumerate() {
+        let slot = g.materials.get(pi).copied().unwrap_or(0).max(0) as u32;
+        if out.subs.last().is_none_or(|s| s.0 != slot) {
+            out.subs.push((slot, out.indices.len() as u32, 0));
+        }
         let mut ids = Vec::with_capacity(poly.len());
         for &p in poly {
             let nrm = g.normals[corner];
@@ -497,6 +503,9 @@ fn mesh(g: &Geometry, name: &str, at: &M, by_id: &HashMap<i64, usize>, index_of:
         }
         for k in 1..ids.len().saturating_sub(1) {
             out.indices.extend([ids[0], ids[k], ids[k + 1]]);
+        }
+        if let Some(s) = out.subs.last_mut() {
+            s.2 = out.indices.len() as u32 - s.1;
         }
     }
     // a shape moves control points; every vertex made from a point moves with it
@@ -1317,6 +1326,51 @@ pub(crate) fn apply(b: &mut crate::mesh::Builder, dir: &Path) -> Result<Vec<Clip
         }
     }
 
+    // a part far bigger than the character and nowhere on it is one the game draws for a skill, away from the
+    // character (Dialyn's giant portal boots): it starts hidden, to switch on in the Parts list
+    {
+        let (mut lo, mut hi) = ([f32::MAX; 3], [f32::MIN; 3]);
+        for m in rig.meshes.iter().filter(|m| body_mesh(&m.name)) {
+            for p in &m.positions {
+                for k in 0..3 {
+                    lo[k] = lo[k].min(p[k]);
+                    hi[k] = hi[k].max(p[k]);
+                }
+            }
+        }
+        let tall = hi[1] - lo[1];
+        let mut groups: HashMap<u32, Vec<usize>> = HashMap::new();
+        for v in 0..n {
+            groups.entry(b.group[v]).or_default().push(v);
+        }
+        let mut away: Vec<u32> = Vec::new();
+        for (g, vs) in &groups {
+            let (mut glo, mut ghi) = ([f32::MAX; 3], [f32::MIN; 3]);
+            for &v in vs {
+                let p = b.model.positions[v];
+                for k in 0..3 {
+                    glo[k] = glo[k].min(p[k]);
+                    ghi[k] = ghi[k].max(p[k]);
+                }
+            }
+            let size = (0..3).map(|k| ghi[k] - glo[k]).fold(0.0, f32::max);
+            if tall <= 0.0 || size < tall * 2.0 {
+                continue;
+            }
+            let step = (vs.len() / 300).max(1);
+            let d: Vec<f32> = vs.iter().step_by(step).map(|&v| grid.nearest_at(b.model.positions[v]).map_or(f32::MAX, |x| x.0)).collect();
+            if d.iter().filter(|&&x| x > 4.0 * CELL).count() * 10 >= d.len() * 9 {
+                away.push(*g);
+            }
+        }
+        for p in b.model.parts.iter_mut() {
+            if b.group.get(p.start_vertex as usize).is_some_and(|g| away.contains(g)) && p.visible {
+                p.visible = false;
+                b.warnings.push(format!("{}: drawn far from the character and much bigger (a skill's effect in game), so it starts hidden; switch it on in Parts.", crate::mesh::untag(&p.name)));
+            }
+        }
+    }
+
     // HUSS_ZZZ_DIAG=1: how far each part lies from the game's mesh (the sweep example reads these lines)
     if std::env::var("HUSS_ZZZ_DIAG").is_ok() {
         let mut groups: HashMap<u32, Vec<usize>> = HashMap::new();
@@ -1384,6 +1438,12 @@ pub(crate) fn apply(b: &mut crate::mesh::Builder, dir: &Path) -> Result<Vec<Clip
         let (j, w) = pack(&mut l);
         b.model.joints.push(j);
         b.model.weights.push(w);
+    }
+
+    // the game's own meshes for what the mod leaves to the game (a texture-only mod, or one that replaces a piece),
+    // when there is no original from the asset repo
+    if let Some(touched) = b.game_body.clone() {
+        add_body(b, &rig, dir, &touched, root);
     }
 
     // the game's face material and its shadow map (when the agent's materials were read)
@@ -1461,4 +1521,274 @@ pub(crate) fn apply(b: &mut crate::mesh::Builder, dir: &Path) -> Result<Vec<Clip
     let (clips, warn) = load_clips(dir, &rig);
     b.warnings.extend(warn);
     Ok(main_set(clips))
+}
+
+/// Whether a game mesh is drawn as the body by `add_body` (not the face, its shadow helper, the brows or a weapon).
+fn body_mesh(name: &str) -> bool {
+    let l = name.to_lowercase();
+    !(is_face(&l) || l.contains("eyebrow") || l.contains("weapon"))
+}
+
+/// The share of a mesh's vertices that lie on the mod's own drawn geometry (`near` tells).
+fn covered(m: &RigMesh, near: &dyn Fn([f32; 3]) -> bool) -> f32 {
+    let step = (m.positions.len() / 400).max(1);
+    let picked: Vec<&[f32; 3]> = m.positions.iter().step_by(step).collect();
+    picked.iter().filter(|p| near(***p)).count() as f32 / picked.len().max(1) as f32
+}
+
+/// Which of the rig's body meshes the game still draws under the mod: those its own geometry does not lie on, as
+/// long as every hash the mod draws or hides (`touched`, one game mesh each) is accounted for: by the body mesh its
+/// parts cover, by its parts lying off the body (a weapon or an accessory), or by its index ranges fitting one mesh
+/// only. When that cannot be told, none (the mod may hide what would show).
+fn left_to_game(rig: &GameRig, b: &crate::mesh::Builder, touched: &[crate::mesh::Touched], layouts: Option<&HashMap<String, Vec<[u32; 2]>>>) -> Vec<usize> {
+    type Cells = HashMap<(i32, i32, i32), Vec<[f32; 3]>>;
+    let near_in = |cells: &Cells, p: [f32; 3]| {
+        let (cx, cy, cz) = cell(p);
+        (-1..=1).any(|dx| (-1..=1).any(|dy| (-1..=1).any(|dz| cells.get(&(cx + dx, cy + dy, cz + dz)).is_some_and(|v| v.iter().any(|q| (q[0] - p[0]).powi(2) + (q[1] - p[1]).powi(2) + (q[2] - p[2]).powi(2) <= CELL * CELL)))))
+    };
+    // the vertices of some of the mod's parts, by cell
+    let part_cells = |parts: &mut dyn Iterator<Item = usize>| {
+        let mut cells: Cells = HashMap::new();
+        for pi in parts {
+            let p = &b.model.parts[pi];
+            for &i in &b.model.indices[p.start_index as usize..(p.start_index + p.index_count) as usize] {
+                let v = b.model.positions[i as usize];
+                let e = cells.entry(cell(v)).or_default();
+                if e.len() < 64 {
+                    e.push(v);
+                }
+            }
+        }
+        cells
+    };
+    let all = part_cells(&mut (0..b.model.parts.len()));
+    let body: Vec<usize> = (0..rig.meshes.len()).filter(|&i| body_mesh(&rig.meshes[i].name) && !rig.meshes[i].indices.is_empty()).collect();
+    let cover: Vec<(usize, f32)> = body.iter().map(|&i| (i, covered(&rig.meshes[i], &|p| near_in(&all, p)))).collect();
+    if std::env::var("HUSS_ZZZ_DIAG").is_ok() {
+        eprintln!("HUSSBODY cover {:?}", cover.iter().map(|&(i, c)| (rig.meshes[i].name.as_str(), c)).collect::<Vec<_>>());
+    }
+    let taken: Vec<usize> = cover.iter().filter(|x| x.1 > 0.25).map(|x| x.0).collect();
+    // what the game still draws in the end: a mesh no hash of the mod touches shows in game whatever lies near it (hair
+    // under a hat), unless the mod's geometry lies on most of it (an older game drew it as part of a mesh the mod
+    // redraws)
+    let redrawn: Vec<usize> = cover.iter().filter(|x| x.1 > 0.6).map(|x| x.0).collect();
+    // the body's vertices, by cell, to tell a part on the body from one off it
+    let mut body_cells: Cells = HashMap::new();
+    for &i in &body {
+        for &v in &rig.meshes[i].positions {
+            let e = body_cells.entry(cell(v)).or_default();
+            if e.len() < 64 {
+                e.push(v);
+            }
+        }
+    }
+    // the mesh's submeshes as an older game had them (`layouts`) or as this one has them (`mesh_sizes`): a hash fits a
+    // mesh when its first indices and index counts are that mesh's, in either
+    let sizes = crate::extract::entry(&b.agent.clone().unwrap_or_default()).map(|e| &e.mesh_sizes);
+    let fits = |g: &crate::extract::ModLayout, name: &str| {
+        let now: Option<Vec<[u32; 2]>> = sizes.and_then(|m| m.get(name)).map(|m| m.subs.iter().map(|s| [s[0], s[1]]).collect());
+        let all: Vec<&[[u32; 2]]> = layouts.and_then(|l| l.get(name)).map(|v| v.as_slice()).into_iter().chain(now.as_deref()).collect();
+        if all.is_empty() {
+            return true;
+        }
+        !(g.firsts.iter().all(|&f| f == 0) && g.counts.is_empty())
+            && all.iter().any(|subs| g.firsts.iter().all(|f| subs.iter().any(|s| s[0] == *f)) && g.counts.iter().all(|c| subs.iter().any(|s| s[1] == *c)))
+    };
+    let mut accounted: Vec<usize> = Vec::new();
+    for t in touched {
+        if !t.parts.is_empty() {
+            let mine = part_cells(&mut t.parts.iter().copied());
+            // the body mesh it covers most
+            if let Some((i, c)) = body.iter().map(|&i| (i, covered(&rig.meshes[i], &|p| near_in(&mine, p)))).max_by(|a, c| a.1.total_cmp(&c.1))
+                && c > 0.25
+            {
+                if !accounted.contains(&i) {
+                    accounted.push(i);
+                }
+                continue;
+            }
+            // off the body: a weapon or an accessory, not one of the body's meshes
+            let pts: Vec<[f32; 3]> = mine.values().flatten().copied().collect();
+            let on = pts.iter().filter(|&&p| near_in(&body_cells, p)).count();
+            if pts.is_empty() || on * 2 < pts.len() {
+                continue;
+            }
+        }
+        let mut cand: Vec<usize> = body.iter().copied().filter(|&i| !taken.contains(&i) && !accounted.contains(&i) && fits(&t.layout, &rig.meshes[i].name)).collect();
+        // (a hash that hides a mesh the mod's geometry lies on: that mesh, when its index ranges are that one's only)
+        if cand.is_empty() {
+            cand = body.iter().copied().filter(|&i| !accounted.contains(&i) && fits(&t.layout, &rig.meshes[i].name)).collect();
+        }
+        if cand.len() == 1 {
+            accounted.push(cand[0]);
+            continue;
+        }
+        // a hash that may hide any of the body's meshes: none can be drawn safely
+        if std::env::var("HUSS_ZZZ_DIAG").is_ok() {
+            eprintln!("HUSSBODY unresolved hash {:?} parts {:?} candidates {}", t.layout, t.parts, cand.len());
+        }
+        return Vec::new();
+    }
+    body.into_iter().filter(|i| !accounted.contains(i) && !redrawn.contains(i)).collect()
+}
+
+/// The game textures for a mesh's submesh: its material (`MAT_<mesh>`, a second submesh's `MAT_<mesh>_T`) and the
+/// colour, light and normal maps named after the material's light map; with no such material, the agent's colour
+/// map sharing the most words with the mesh's name.
+fn textures_for<'m>(mesh: &str, slot: u32, mats: Option<&'m crate::material::Set>, have: &[String]) -> (Option<&'m crate::material::Mat>, Option<String>) {
+    let l = mesh.to_lowercase();
+    let std: Vec<&crate::material::Mat> = mats.map(|s| s.mats.iter().filter(|m| m.shader == "standard").collect()).unwrap_or_default();
+    let want = if slot == 0 { vec![format!("mat_{l}")] } else { vec![format!("mat_{l}_t"), format!("mat_{l}")] };
+    let mat = want.iter().find_map(|w| std.iter().copied().find(|m| m.name.to_lowercase() == *w));
+    let has = |n: &str| have.iter().find(|h| h.eq_ignore_ascii_case(n)).cloned();
+    if let Some(m) = mat
+        && let Some(lm) = &m.light_map
+        && let Some(stem) = lm.strip_suffix("_M").or_else(|| lm.strip_suffix("_m"))
+        && let Some(d) = has(&format!("{stem}_D"))
+    {
+        return (Some(m), Some(d));
+    }
+    // by words: Robin_Hair -> Robin_Hair_D, else a body map (not the weapon's, an outfit's or the face's)
+    let words: Vec<String> = l.split('_').filter(|w| !w.is_empty()).map(|w| w.trim_end_matches(|c: char| c.is_ascii_digit()).to_string()).filter(|w| !w.is_empty()).collect();
+    let mut best: Option<(i32, &String)> = None;
+    for h in have.iter().filter(|h| h.to_lowercase().ends_with("_d")) {
+        let hl = h.to_lowercase();
+        let hw: Vec<String> = hl.trim_end_matches("_d").split('_').map(|w| w.trim_end_matches(|c: char| c.is_ascii_digit()).trim_start_matches("map").to_string()).filter(|w| !w.is_empty()).collect();
+        if hw.iter().any(|w| (w == "weapon" || w == "face") && !words.contains(w)) {
+            continue;
+        }
+        let shared = hw.iter().filter(|w| words.contains(w)).count() as i32;
+        let extra = hw.iter().filter(|w| !words.contains(w)).count() as i32;
+        let score = shared * 4 - extra;
+        if best.is_none_or(|(s, n)| score > s || (score == s && h < n)) {
+            best = Some((score, h));
+        }
+    }
+    let d = best.map(|(_, h)| h.clone());
+    // the material that goes with that map
+    let mat = mat.or_else(|| d.as_ref().and_then(|d| std.iter().copied().find(|m| m.light_map.as_ref().is_some_and(|lm| lm.trim_end_matches("_M").eq_ignore_ascii_case(d.trim_end_matches("_D"))))));
+    (mat, d)
+}
+
+/// Adds the rig's body meshes the game still draws under the mod (see `left_to_game`), with the game's own textures
+/// (read from the game once, see extract::extract_textures), or the mod's where it swaps them.
+fn add_body(b: &mut crate::mesh::Builder, rig: &GameRig, dir: &Path, touched: &[crate::mesh::Touched], root: u16) {
+    let agent = b.agent.clone().unwrap_or_default();
+    let layouts = crate::extract::entry(&agent).map(|e| &e.layouts);
+    let keep = left_to_game(rig, b, touched, layouts);
+    if std::env::var("HUSS_ZZZ_DIAG").is_ok() {
+        eprintln!("HUSSBODY {} touched, keeps {:?}", touched.len(), keep.iter().map(|&i| rig.meshes[i].name.as_str()).collect::<Vec<_>>());
+    }
+    if keep.is_empty() && b.face_tex.is_some() {
+        return;
+    }
+    // the game's textures for them (and the face, when the mod has no colour map for it), read once
+    let tex_dir = dir.join(crate::extract::TEXTURES);
+    if !tex_dir.join(crate::extract::TEXTURES_DONE).is_file() && !dir.join("textures-error.txt").exists() && std::env::var_os("HUSS_NO_GAME_RIG").is_none() && crate::extract::can_extract(&agent) {
+        let say = |s: &str| b.say(s);
+        if let Err(e) = crate::extract::extract_textures(&agent, dir, &say) {
+            let _ = std::fs::write(dir.join("textures-error.txt"), &e);
+            b.warnings.push(e);
+        }
+    }
+    let have: Vec<String> = std::fs::read_dir(&tex_dir)
+        .map(|r| r.flatten().filter_map(|e| e.file_name().to_str().and_then(|n| n.strip_suffix(".png").map(str::to_string))).collect())
+        .unwrap_or_default();
+    if b.face_tex.is_none()
+        && let Some(face) = have.iter().find(|h| h.to_lowercase().ends_with("_face_d"))
+        && let Ok(img) = crate::material::read_png(&tex_dir.join(format!("{face}.png")), true)
+    {
+        b.face_tex = Some(b.push_image(img));
+    }
+    let mats = crate::material::Set::load(dir);
+    let mut images: HashMap<String, Option<u32>> = HashMap::new();
+    let mut image = |b: &mut crate::mesh::Builder, name: &str, linear: bool| -> Option<u32> {
+        if let Some(&i) = images.get(name) {
+            return i;
+        }
+        // a texture the mod swaps for the game's own looks like it: the mod's then
+        let got = crate::material::read_png(&tex_dir.join(format!("{name}.png")), true).ok().map(|mut img| {
+            img.linear = linear;
+            match (!linear).then(|| b.swap_for(&img)).flatten() {
+                Some(i) => i,
+                None => b.push_image(img),
+            }
+        });
+        images.insert(name.to_string(), got);
+        got
+    };
+    b.say("Adding the game's own model");
+    for mi in keep {
+        let m = &rig.meshes[mi];
+        let first = b.model.positions.len() as u32;
+        b.model.positions.extend_from_slice(&m.positions);
+        b.model.normals.extend_from_slice(&m.normals);
+        b.model.uvs.extend_from_slice(&m.uvs);
+        b.model.colors.extend_from_slice(&m.colors);
+        for s in &m.skin {
+            let mut l: Vec<(u16, f32)> = if s.is_empty() { vec![(root, 1.0)] } else { s.clone() };
+            l.sort_by(|a, c| c.1.total_cmp(&a.1));
+            l.truncate(4);
+            let t: f32 = l.iter().map(|x| x.1).sum::<f32>().max(1e-6);
+            let (mut j, mut w) = ([0u16; 4], [0f32; 4]);
+            for (k, &(bone, wi)) in l.iter().enumerate() {
+                j[k] = bone;
+                w[k] = wi / t;
+            }
+            b.model.joints.push(j);
+            b.model.weights.push(w);
+        }
+        b.blend.extend(std::iter::repeat_n(None, m.positions.len()));
+        b.group.extend(std::iter::repeat_n(u32::MAX - 1, m.positions.len()));
+        let subs = if m.subs.is_empty() { vec![(0, 0, m.indices.len() as u32)] } else { m.subs.clone() };
+        for (slot, start, count) in subs {
+            if count < 3 {
+                continue;
+            }
+            let (mat, d) = textures_for(&m.name, slot, mats.as_ref(), &have);
+            let texture = d.as_deref().and_then(|d| image(b, d, false));
+            let stem = d.as_deref().map(|d| d.trim_end_matches("_D").to_string());
+            let light = stem.as_deref().and_then(|s| have.iter().find(|h| h.eq_ignore_ascii_case(&format!("{s}_M"))).cloned()).and_then(|n| image(b, &n, true));
+            let at = b.model.indices.len() as u32;
+            b.model.indices.extend(m.indices[start as usize..(start + count) as usize].iter().map(|i| i + first));
+            // "Lindverne_Body_1" -> "Body 1"; a second submesh gets a number
+            let code = crate::extract::entry(&agent).map(|e| crate::extract::code_of(&e.avatar).to_string()).unwrap_or_default();
+            let bare = m.name.strip_prefix(&format!("{code}_")).unwrap_or(&m.name).replace('_', " ");
+            let name = if slot > 0 { format!("{bare} {}", slot + 1) } else { bare };
+            b.model.parts.push(huss_core::model::Part {
+                name,
+                start_index: at,
+                index_count: count - count % 3,
+                start_vertex: first,
+                vertex_count: m.positions.len() as u32,
+                texture,
+                visible: true,
+                alpha: huss_core::model::Alpha::Opaque,
+                cutoff: 0.5,
+                game_material: mat.map(|mt| Box::new(mt.game_material(light, None))),
+                ..Default::default()
+            });
+        }
+    }
+}
+
+#[cfg(test)]
+mod body_tests {
+    use super::*;
+
+    #[test]
+    fn game_textures_by_material_then_by_name() {
+        let mat = |n: &str, lm: &str| crate::material::Mat { name: n.into(), shader: "standard".into(), light_map: Some(lm.into()), ..Default::default() };
+        let set = crate::material::Set { mats: vec![mat("MAT_X_Body_1", "X_Body_Map1_M"), mat("MAT_X_Body_2", "X_Body_Map2_M"), mat("MAT_X_Hair_T", "X_Hair_M")] };
+        let have: Vec<String> = ["X_Body_Map1_D", "X_Body_Map1_M", "X_Body_Map2_D", "X_Hair_D", "X_Hair_M", "X_Weapon_D", "X_Face_D", "X_Cosmic_Body_Map1_D"].iter().map(|s| s.to_string()).collect();
+        let t = |m: &str, slot: u32| textures_for(m, slot, Some(&set), &have);
+        assert_eq!(t("X_Body_2", 0).1.as_deref(), Some("X_Body_Map2_D"));
+        assert_eq!(t("X_Body_2", 0).0.map(|m| m.name.as_str()), Some("MAT_X_Body_2"));
+        // no MAT_X_Hair: the hair map by its name; its second submesh is MAT_X_Hair_T
+        assert_eq!(t("X_Hair", 0).1.as_deref(), Some("X_Hair_D"));
+        assert_eq!(t("X_Hair", 1).0.map(|m| m.name.as_str()), Some("MAT_X_Hair_T"));
+        // a body part with no material of its own: a body map, never the weapon's, the face's or an outfit's
+        assert_eq!(t("X_Body_5", 0).1.as_deref(), Some("X_Body_Map1_D"));
+        assert!(!body_mesh("X_Face") && !body_mesh("X_HairShadow") && !body_mesh("X_Weapon01") && !body_mesh("X_Eyebrow") && body_mesh("X_Body_T"));
+    }
 }
