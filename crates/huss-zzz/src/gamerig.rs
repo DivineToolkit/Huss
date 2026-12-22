@@ -706,7 +706,10 @@ pub const RIG_VERSION: &str = "2";
 pub fn find(agent: &str) -> Option<PathBuf> {
     let d = rig_dir(agent);
     let current = std::fs::read_to_string(d.join("version.txt")).is_ok_and(|v| v.trim() == RIG_VERSION);
-    (current && d.join("model.fbx").is_file()).then_some(d)
+    // a rig pulled from a cutscene's copy of the Animator (no meshes came with it) is pulled again
+    let empty = || std::fs::read_dir(d.join("meshes")).map_or(true, |mut r| r.next().is_none());
+    let wrong = || crate::extract::entry(agent).is_some_and(|e| !e.meshes.is_empty()) && empty() && crate::extract::renderers_in(&d.join("model.fbx"), agent) == 0;
+    (current && d.join("model.fbx").is_file() && !wrong()).then_some(d)
 }
 
 /// The clips next to a rig (sorted by name).

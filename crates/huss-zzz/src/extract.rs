@@ -43,6 +43,14 @@ pub struct Entry {
     /// match_index_count point at (made by scripts/zzz-mesh-layouts.py).
     #[serde(default)]
     pub layouts: HashMap<String, Vec<[u32; 2]>>,
+    /// Renderer -> the game mesh it draws as the game has it now: its vertex count and submeshes as (first index,
+    /// index count, vertex count) (made by scripts/zzz-mesh-export.py). `layouts` keeps an older game version's.
+    #[serde(default)]
+    pub mesh_sizes: HashMap<String, MeshSize>,
+    /// The agent's English names as the game shows them ("Phoenix", "Eldreda Sunbringer"), from the game's text
+    /// (made by scripts/zzz-agent-names.py).
+    #[serde(default)]
+    pub names: Vec<String>,
     /// The agent's weapon rig, when it has one: its Animator (`<avatar>_Weapon_Model`, a copy of the agent's
     /// skeleton plus the weapon's bones under the hands) and the Blocks files holding it
     /// (made by scripts/zzz-weapon-index.py).
@@ -52,6 +60,12 @@ pub struct Entry {
     /// (made by scripts/zzz-icon-index.py).
     #[serde(default)]
     pub icon: Option<Icon>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct MeshSize {
+    pub verts: u32,
+    pub subs: Vec<[u32; 3]>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -79,6 +93,11 @@ fn index() -> &'static Index {
 /// What the game holds for a library agent, when Huss knows.
 pub fn entry(agent: &str) -> Option<&'static Entry> {
     index().agents.get(agent)
+}
+
+/// Every agent the game index knows, by Huss's name for it.
+pub fn agents() -> impl Iterator<Item = (&'static str, &'static Entry)> {
+    index().agents.iter().map(|(k, e)| (k.as_str(), e))
 }
 
 /// The game's Blocks folder: `HUSS_ZZZ_GAME` (the game folder), else the usual Steam and HoYoPlay places.
@@ -125,50 +144,10 @@ pub fn game_blocks() -> Option<PathBuf> {
     games.into_iter().map(|g| blocks(&g)).find(|b| b.is_dir())
 }
 
-/// What a mod says of one game mesh it draws over (one hash): the first indices and index counts it matches.
-#[derive(Debug, Default, Clone)]
-pub struct ModLayout {
-    pub firsts: Vec<u32>,
-    pub counts: Vec<u32>,
-}
-
 /// The game's codename part of an avatar (`Avatar_Female_Size02_Pheony_Illness` -> "Pheony").
-fn code_of(avatar: &str) -> &str {
+pub(crate) fn code_of(avatar: &str) -> &str {
     let rest = avatar.splitn(4, '_').nth(3).unwrap_or(avatar);
     rest.split('_').next().unwrap_or(rest)
-}
-
-/// The agent whose game meshes a mod's index ranges fit, for a mod whose hashes Huss does not know (an agent newer
-/// than the asset repo, or a game update that changed the hashes). A mod keeps the game's submesh starts and counts
-/// (match_first_index, match_index_count) to say what it draws over, so the agent whose meshes have the same
-/// numbers is the one. None unless the answer is clear: a few numbers that fit, more than any other character.
-pub fn match_layout(groups: &[ModLayout]) -> Option<&'static str> {
-    let mut scores: Vec<(usize, &str)> = Vec::new();
-    for (name, e) in &index().agents {
-        let total: usize = groups
-            .iter()
-            .map(|g| {
-                e.layouts
-                    .values()
-                    .map(|subs| {
-                        let f = g.firsts.iter().filter(|&&x| x > 0 && subs.iter().any(|s| s[0] == x)).count();
-                        let c = g.counts.iter().filter(|&&x| x > 0 && subs.iter().any(|s| s[1] == x)).count();
-                        f + c
-                    })
-                    .max()
-                    .unwrap_or(0)
-            })
-            .sum();
-        if total > 0 {
-            scores.push((total, name.as_str()));
-        }
-    }
-    // ties (a character and its outfits share meshes): the shorter name, the base character
-    scores.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.len().cmp(&b.1.len())).then(a.1.cmp(b.1)));
-    let &(best, name) = scores.first()?;
-    let code = code_of(&index().agents[name].avatar);
-    let rival = scores.iter().skip(1).find(|s| code_of(&index().agents[s.1].avatar) != code).map_or(0, |s| s.0);
-    (best >= 3 && best > rival).then_some(name)
 }
 
 /// Whether Huss can pull this agent's rig from the game here.
@@ -288,7 +267,28 @@ pub fn extract(agent: &str, step: &dyn Fn(&str)) -> Result<PathBuf, String> {
     let (inp, out) = (work.join("in"), work.join("out"));
     stage(&blocks, &e.model.iter().map(|s| s.as_str()).collect(), &inp)?;
     run(&exe, &inp, &out, "Animator", &format!("^{}_Model$", e.avatar), false)?;
-    let fbx = files_with(&out, "fbx").into_iter().next().ok_or("The game file reader found no skeleton for this agent.")?;
+    let mut fbx = files_with(&out, "fbx").into_iter().next().ok_or("The game file reader found no skeleton for this agent.")?;
+    // the game keeps some agents' Animator in several files, one of them a cutscene's copy with no renderers under
+    // the agent (CampusLead): read the files one at a time then, and keep the one that draws the agent's meshes
+    if e.model.len() > 1 && renderers_of(&fbx, e) < e.meshes.len().min(1) {
+        let mut best = (0, None);
+        for (k, blk) in e.model.iter().enumerate() {
+            let (i2, o2) = (work.join(format!("m{k}")).join("in"), work.join(format!("m{k}")).join("out"));
+            stage(&blocks, &[blk.as_str()].into_iter().collect(), &i2)?;
+            if run(&exe, &i2, &o2, "Animator", &format!("^{}_Model$", e.avatar), false).is_err() {
+                continue;
+            }
+            if let Some(f) = files_with(&o2, "fbx").into_iter().next() {
+                let n = renderers_of(&f, e);
+                if n > best.0 {
+                    best = (n, Some(f));
+                }
+            }
+        }
+        if let (_, Some(f)) = best {
+            fbx = f;
+        }
+    }
     std::fs::copy(&fbx, part.join("model.fbx")).map_err(|e| format!("{}: {e}", fbx.display()))?;
     let scene = crate::fbx::scene(&crate::fbx::parse(&std::fs::read(part.join("model.fbx")).map_err(|e| e.to_string())?)?)?;
     let root = scene.models.iter().find(|m| m.parent.is_none() && m.kind != "Mesh").map(|m| m.id);
@@ -378,6 +378,17 @@ pub fn extract(agent: &str, step: &dyn Fn(&str)) -> Result<PathBuf, String> {
     let _ = std::fs::remove_dir_all(&rig);
     std::fs::rename(&part, &rig).map_err(|e| format!("{}: {e}", rig.display()))?;
     Ok(rig)
+}
+
+/// How many of the agent's renderers (`meshes`) are under the root of an exported Animator.
+pub(crate) fn renderers_in(fbx: &Path, agent: &str) -> usize {
+    entry(agent).map_or(0, |e| renderers_of(fbx, e))
+}
+
+fn renderers_of(fbx: &Path, e: &Entry) -> usize {
+    let Ok(scene) = std::fs::read(fbx).map_err(|e| e.to_string()).and_then(|b| crate::fbx::parse(&b)).and_then(|t| crate::fbx::scene(&t)) else { return 0 };
+    let root = scene.models.iter().find(|m| m.parent.is_none() && m.kind != "Mesh").map(|m| m.id);
+    scene.models.iter().filter(|m| root.is_some() && m.parent == root && e.meshes.contains_key(m.name.as_str())).count()
 }
 
 /// Exports `e`'s weapon Animator into `dir` as weapon.fbx and the meshes its renderers draw into dir\meshes.

@@ -479,10 +479,10 @@ fn run(ini: &Ini, lines: &[Line], vars: &mut HashMap<String, f64>, st: &mut Stat
 /// The ini, plus sections that draw the parts exported next to it but not drawn by it, when Huss does not know the
 /// character: a mod that keeps the game's own face (a texture swap in a second ini) still ships the face it was made
 /// with as <Name>FacePosition.buf and <Name>FaceA.ib. With no original to take the face from, those are drawn.
-fn with_leftovers(src: &Source, dir: &str, text: &str) -> String {
+fn with_leftovers(src: &Source, dir: &str, text: &str, hint: &str) -> String {
     let lower = text.to_lowercase();
     let hashes: Vec<String> = lower.lines().filter_map(|l| l.trim().strip_prefix("hash")).filter_map(|r| r.trim_start().strip_prefix('=')).map(|h| h.trim().to_string()).collect();
-    if library::match_agent(&hashes).is_some() || game_agent(&Ini::parse(text)).is_some() {
+    if library::match_agent(&hashes).is_some() || game_agent(&Ini::parse(text), hint).is_some() {
         return text.to_string();
     }
     let rel = |f: &str| f.strip_prefix(dir).map(|r| r.trim_start_matches('/').to_string());
@@ -533,29 +533,18 @@ fn with_leftovers(src: &Source, dir: &str, text: &str) -> String {
     out
 }
 
-/// The mod's index ranges per hash (match_first_index, match_index_count), as the game meshes have them.
-fn layout_groups(ini: &Ini) -> Vec<crate::extract::ModLayout> {
-    let mut by: HashMap<String, crate::extract::ModLayout> = HashMap::new();
-    for s in ini.sections.iter().filter(|s| s.name.to_lowercase().starts_with("textureoverride")) {
-        let Some(h) = ini.get(&s.name, "hash") else { continue };
-        let g = by.entry(h.trim().to_lowercase()).or_default();
-        let num = |k: &str| ini.get(&s.name, k).and_then(|v| v.trim().parse::<u32>().ok());
-        g.firsts.extend(num("match_first_index"));
-        g.counts.extend(num("match_index_count"));
-    }
-    by.into_values().filter(|g| !g.firsts.is_empty() || !g.counts.is_empty()).collect()
-}
-
-/// The character an ini is for: the library's match for its hashes, else one from the user's game by its layout.
-pub fn ini_agent(text: &str) -> Option<String> {
+/// The character an ini is for: the library's match for its hashes, else one from the user's game by its numbers and
+/// names (`rel`: where the ini is in the mod).
+pub fn ini_agent(text: &str, rel: &str) -> Option<String> {
     let ini = Ini::parse(text);
     let hashes: Vec<String> = text.lines().filter_map(|l| l.trim().strip_prefix("hash")).filter_map(|r| r.trim_start().strip_prefix('=')).map(|h| h.trim().to_lowercase()).collect();
-    library::match_agent(&hashes).map(|(n, _)| n.to_string()).or_else(|| game_agent(&ini).map(str::to_string))
+    library::match_agent(&hashes).map(|(n, _)| n.to_string()).or_else(|| game_agent(&ini, rel).map(str::to_string))
 }
 
-/// A character from the user's game, for a mod whose hashes the library does not know, when Huss can pull its rig.
-fn game_agent(ini: &Ini) -> Option<&'static str> {
-    crate::extract::match_layout(&layout_groups(ini)).filter(|a| crate::extract::can_extract(a) || crate::gamerig::find(a).is_some())
+/// A character from the user's game, for a mod whose hashes the library does not know, when Huss can pull its rig
+/// (`hint`: the ini's folders and file name).
+fn game_agent(ini: &Ini, hint: &str) -> Option<&'static str> {
+    crate::identify::identify(ini, hint).filter(|a| crate::extract::can_extract(a) || crate::gamerig::find(a).is_some())
 }
 
 /// What one TextureOverride group (sections sharing a hash and first index) did.
@@ -577,14 +566,14 @@ struct GroupInfo {
 pub fn load_mod(src: &Source, ini_rel: &str, name: &str, step: Option<Box<dyn Fn(&str) + Send>>, look: &HashMap<String, f64>) -> Result<Loaded, String> {
     let text = src.read(ini_rel).map_err(|e| e.to_string())?;
     let dir = source::parent(ini_rel).to_string();
-    let text = with_leftovers(src, &dir, &String::from_utf8_lossy(&text));
-    load_text(src, &dir, &text, name, step, look)
+    let text = with_leftovers(src, &dir, &String::from_utf8_lossy(&text), ini_rel);
+    load_text(src, &dir, &text, name, ini_rel, step, look)
 }
 
 /// Reads several inis of one mod as one, the way the game loads every ini in a mod folder together (see `pack_text`).
 pub fn load_pack(src: &Source, inis: &[String], keep: &dyn Fn(usize) -> bool, name: &str, step: Option<Box<dyn Fn(&str) + Send>>, look: &HashMap<String, f64>) -> Result<Loaded, String> {
     let text = pack_texts(src, inis, keep)?;
-    load_text(src, "", &text, name, step, look)
+    load_text(src, "", &text, name, name, step, look)
 }
 
 /// The inis of a pack that `keep` keeps as one text, each rewritten by `pack_text` (its tag is its place in
@@ -594,7 +583,7 @@ pub fn pack_texts(src: &Source, inis: &[String], keep: &dyn Fn(usize) -> bool) -
     let mut spaces: HashMap<String, usize> = HashMap::new();
     for (tag, rel) in inis.iter().enumerate() {
         let raw = src.read(rel).map_err(|e| format!("{rel}: {e}"))?;
-        let text = with_leftovers(src, source::parent(rel), &String::from_utf8_lossy(&raw));
+        let text = with_leftovers(src, source::parent(rel), &String::from_utf8_lossy(&raw), rel);
         if let Some(ns) = ini_namespace(&text) {
             spaces.entry(ns.to_lowercase()).or_insert(tag);
         }
@@ -762,7 +751,8 @@ pub(crate) fn untag(s: &str) -> &str {
     s.strip_prefix("__").and_then(|r| r.split_once('_')).filter(|(n, _)| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())).map_or(s, |(_, r)| r)
 }
 
-fn load_text(src: &Source, dir: &str, text: &str, name: &str, step: Option<Box<dyn Fn(&str) + Send>>, look: &HashMap<String, f64>) -> Result<Loaded, String> {
+/// `hint`: where the text is from (the ini's place in the mod, or the pack's name), which can name the character.
+fn load_text(src: &Source, dir: &str, text: &str, name: &str, hint: &str, step: Option<Box<dyn Fn(&str) + Send>>, look: &HashMap<String, f64>) -> Result<Loaded, String> {
     let dir = dir.to_string();
     let ini = Ini::parse(text);
     let file_of = |section: &str| -> Option<String> {
@@ -1007,7 +997,7 @@ fn load_text(src: &Source, dir: &str, text: &str, name: &str, step: Option<Box<d
                 }
             }
         }
-        None if let Some(agent) = game_agent(&ini) => {
+        None if let Some(agent) = game_agent(&ini, hint) => {
             // a character the library does not have yet, found in the user's game by the mod's index ranges: the
             // game's skeleton, face and animations come with the rig (finish); the face keeps the mod's colour map
             b.agent = Some(agent.to_string());
@@ -1021,6 +1011,8 @@ fn load_text(src: &Source, dir: &str, text: &str, name: &str, step: Option<Box<d
             return Err("This mod only changes textures, and Huss does not know which character it is for, so there is no model to show.".into());
         }
         None => {
+            // said plainly: without the character, the parts the mod does not carry are not there
+            b.warnings.push("Huss could not tell which character this mod is for (it may be an NPC, or an agent newer than this Huss), so the face, eyes and hair it does not carry itself are missing.".into());
             // a face with no maps of its own (one drawn from the leftover files, see with_leftovers): lit flat, as the
             // game keeps a face, not with the body's light
             for p in b.model.parts.iter_mut().filter(|p| p.name.to_lowercase().contains("face") && p.normal_tex.is_none()) {

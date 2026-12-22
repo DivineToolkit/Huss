@@ -15,6 +15,7 @@ pub mod dds;
 pub mod extract;
 pub mod fbx;
 pub mod gamerig;
+pub mod identify;
 pub mod ini;
 pub mod library;
 pub mod material;
@@ -133,7 +134,7 @@ fn packs(source: &Source, inis: Vec<String>, helpers: Vec<String>, fallback: &st
             .filter(|s| s.lines.iter().any(|l| matches!(l, ini::Line::Set(k, v) if k == "drawindexed" || k == "draw" || (k == "ib" && v != "null"))))
             .filter_map(|s| ini.get(&s.name, "hash").map(|h| h.trim().to_string()))
             .collect();
-        Facts { rel: rel.clone(), agent: mesh::ini_agent(&text), claims, ns: mesh::ini_namespace(&text).map(|n| n.to_lowercase()), text }
+        Facts { rel: rel.clone(), agent: mesh::ini_agent(&text, rel), claims, ns: mesh::ini_namespace(&text).map(|n| n.to_lowercase()), text }
     };
     let draw: Vec<Facts> = inis.iter().map(facts).collect();
     let help: Vec<Facts> = helpers.iter().map(facts).collect();
