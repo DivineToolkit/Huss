@@ -1408,10 +1408,13 @@ fn stray_groups(rig: &GameRig, grid: &Grid, positions: &[[f32; 3]], group: &[u32
         let picked: Vec<usize> = vs.iter().copied().step_by(step).collect();
         let on = picked.iter().filter(|&&v| grid.nearest_at(positions[v]).is_some_and(|x| x.0 <= 4.0 * CELL)).count() as f32 / picked.len().max(1) as f32;
         let huge = diag(&glo, &ghi) > 3.0 * size && on < 0.1;
+        // nowhere on the body and reaching well under the floor: a prop the game hangs on bones of its own (a
+        // hoverboard kept under the ground in its bind pose), not something the character wears
+        let sunk = on < 0.05 && glo[1] < lo[1] - margin;
         if std::env::var("HUSS_ZZZ_DIAG").is_ok() {
-            eprintln!("HUSSSTRAY part={g} size={:.0} of {size:.0} on={on:.2} apart={apart} huge={huge}", diag(&glo, &ghi));
+            eprintln!("HUSSSTRAY part={g} size={:.0} of {size:.0} on={on:.2} apart={apart} huge={huge} sunk={sunk}", diag(&glo, &ghi));
         }
-        if apart || huge {
+        if apart || huge || sunk {
             out.push(g);
         }
     }
@@ -2363,10 +2366,12 @@ mod tests {
         // 0: on the body, 1: a wing reaching far out of it, 2: well under the floor, 3: a giant around it
         let mut pos = vec![[0.0, 50.0, 0.0], [10.0, 60.0, 0.0], [20.0, 80.0, -10.0], [150.0, 90.0, -40.0], [0.0, -400.0, 0.0], [10.0, -300.0, 0.0]];
         pos.extend([[-300.0, -100.0, 0.0], [300.0, 700.0, 50.0], [0.0, 1000.0, 300.0]]);
-        let group = vec![0, 0, 1, 1, 2, 2, 3, 3, 3];
+        // 4: a board off the body, its top just under the feet, the rest deep under the floor
+        pos.extend([[30.0, -20.0, 0.0], [30.0, -100.0, 0.0]]);
+        let group = vec![0, 0, 1, 1, 2, 2, 3, 3, 3, 4, 4];
         let mut stray = stray_groups(&r, &grid, &pos, &group);
         stray.sort();
-        assert_eq!(stray, vec![2, 3]);
+        assert_eq!(stray, vec![2, 3, 4]);
     }
 
     #[test]
