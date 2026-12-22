@@ -73,12 +73,6 @@ pub fn entries(f: &mut File) -> io::Result<Vec<Entry>> {
         let xend = (x + xlen).min(cd.len());
         while x + 4 <= xend {
             let (id, sz) = (u16_at(&cd, x), u16_at(&cd, x + 2) as usize);
-            // Info-ZIP's Unicode path: the name in UTF-8, for a tool that wrote the other one in its code page
-            if id == 0x7075 && sz > 5 && x + 4 + sz <= xend {
-                if let Ok(n) = std::str::from_utf8(&cd[x + 9..x + 4 + sz]) {
-                    name = n.replace('\\', "/");
-                }
-            }
             if id == 1 {
                 let mut p = x + 4;
                 if usize_ == 0xffff_ffff && p + 8 <= xend {
@@ -91,6 +85,17 @@ pub fn entries(f: &mut File) -> io::Result<Vec<Entry>> {
                 }
                 if local == 0xffff_ffff && p + 8 <= xend {
                     local = u64_at(&cd, p);
+                }
+            }
+            // Info-ZIP unicode path: the name in UTF-8 when the plain one is in the packer's code page (a Chinese
+            // folder in GBK beside entries already in UTF-8), kept only while it still describes that plain name
+            if id == 0x7075 && sz > 5 && x + 4 + sz <= xend && cd[x + 4] == 1 {
+                let mut crc = flate2::Crc::new();
+                crc.update(raw);
+                if crc.sum() == u32_at(&cd, x + 5) {
+                    if let Ok(u) = std::str::from_utf8(&cd[x + 9..x + 4 + sz]) {
+                        name = u.replace('\\', "/");
+                    }
                 }
             }
             x += 4 + sz;
@@ -253,6 +258,59 @@ pub(crate) mod tests {
         let out = dir.join("x");
         extract_all(&p, &out).unwrap();
         assert_eq!(std::fs::read(out.join("a/b.txt")).unwrap(), b"hello");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// A name in a Chinese code page with the UTF-8 one beside it (as 7-Zip and WinRAR write it) reads as UTF-8.
+    #[test]
+    fn reads_the_unicode_name() {
+        let gbk: &[u8] = &[0xb5, 0xc2, b'/', b'a', b'.', b'i', b'n', b'i'];
+        let utf = "德/a.ini";
+        let mut crc = flate2::Crc::new();
+        crc.update(gbk);
+        let mut extra = vec![0x75, 0x70];
+        extra.extend_from_slice(&((5 + utf.len()) as u16).to_le_bytes());
+        extra.push(1);
+        extra.extend_from_slice(&crc.sum().to_le_bytes());
+        extra.extend_from_slice(utf.as_bytes());
+        let mut out = Vec::new();
+        out.extend_from_slice(&0x0403_4b50u32.to_le_bytes());
+        out.extend_from_slice(&[20, 0, 0, 0, 0, 0]);
+        out.extend_from_slice(&[0; 8]);
+        out.extend_from_slice(&2u32.to_le_bytes());
+        out.extend_from_slice(&2u32.to_le_bytes());
+        out.extend_from_slice(&(gbk.len() as u16).to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(gbk);
+        out.extend_from_slice(b"hi");
+        let mut cd = Vec::new();
+        cd.extend_from_slice(&0x0201_4b50u32.to_le_bytes());
+        cd.extend_from_slice(&[20, 0, 20, 0, 0, 0, 0, 0]);
+        cd.extend_from_slice(&[0; 8]);
+        cd.extend_from_slice(&2u32.to_le_bytes());
+        cd.extend_from_slice(&2u32.to_le_bytes());
+        cd.extend_from_slice(&(gbk.len() as u16).to_le_bytes());
+        cd.extend_from_slice(&(extra.len() as u16).to_le_bytes());
+        cd.extend_from_slice(&[0; 10]);
+        cd.extend_from_slice(&0u32.to_le_bytes());
+        cd.extend_from_slice(gbk);
+        cd.extend_from_slice(&extra);
+        let cd_off = out.len() as u32;
+        out.extend_from_slice(&cd);
+        out.extend_from_slice(&0x0605_4b50u32.to_le_bytes());
+        out.extend_from_slice(&[0; 4]);
+        out.extend_from_slice(&1u16.to_le_bytes());
+        out.extend_from_slice(&1u16.to_le_bytes());
+        out.extend_from_slice(&(cd.len() as u32).to_le_bytes());
+        out.extend_from_slice(&cd_off.to_le_bytes());
+        out.extend_from_slice(&[0; 2]);
+        let dir = std::env::temp_dir().join(format!("huss-zip-u-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("u.zip");
+        std::fs::write(&p, out).unwrap();
+        let es = list(&p).unwrap();
+        assert_eq!(es[0].name, utf);
+        assert_eq!(read(&p, &es[0]).unwrap(), b"hi");
         std::fs::remove_dir_all(&dir).ok();
     }
 }
