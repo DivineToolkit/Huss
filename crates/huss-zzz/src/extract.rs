@@ -171,7 +171,7 @@ pub fn can_extract(agent: &str) -> bool {
     entry(agent).is_some() && game_blocks().is_some()
 }
 
-fn no_window(c: &mut Command) -> &mut Command {
+pub(crate) fn no_window(c: &mut Command) -> &mut Command {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -181,7 +181,7 @@ fn no_window(c: &mut Command) -> &mut Command {
 }
 
 /// AnimeStudio's CLI, fetched into the cache the first time.
-fn tool(step: &dyn Fn(&str)) -> Result<PathBuf, String> {
+pub(crate) fn tool(step: &dyn Fn(&str)) -> Result<PathBuf, String> {
     let dir = library::cache_dir().join("tools").join("AnimeStudio");
     let find = |d: &Path| -> Option<PathBuf> {
         let direct = d.join(TOOL_EXE);
@@ -224,8 +224,26 @@ fn run(exe: &Path, input: &Path, output: &Path, types: &str, names: &str, json: 
     Ok(())
 }
 
+/// Runs AnimeStudio on the files in `input` with any further arguments (`--types`, `--export_type Raw`,
+/// `--map_op AssetMap`), writing into a fresh `output`.
+pub(crate) fn run_args(exe: &Path, input: &Path, output: &Path, args: &[&str]) -> Result<(), String> {
+    let _ = std::fs::remove_dir_all(output);
+    let mut c = Command::new(exe);
+    c.arg(input).arg(output).args(["--game", "ZZZ"]).args(args).arg("--silent");
+    let out = no_window(&mut c).output().map_err(|e| format!("Could not start the game file reader: {e}"))?;
+    let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    if text.contains("You must install or update .NET") || text.contains("framework 'Microsoft.NETCore.App'") {
+        return Err(format!("Reading the game files needs Microsoft .NET 10. Install the .NET 10 runtime from {DOTNET_URL}, then open this again."));
+    }
+    if !out.status.success() {
+        let last = text.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("").trim().to_string();
+        return Err(format!("The game file reader stopped: {last}"));
+    }
+    Ok(())
+}
+
 /// Every file under `dir` with extension `ext`.
-fn files_with(dir: &Path, ext: &str) -> Vec<PathBuf> {
+pub(crate) fn files_with(dir: &Path, ext: &str) -> Vec<PathBuf> {
     let mut out = Vec::new();
     let mut stack = vec![dir.to_path_buf()];
     while let Some(d) = stack.pop() {
@@ -243,7 +261,7 @@ fn files_with(dir: &Path, ext: &str) -> Vec<PathBuf> {
 }
 
 /// Copies Blocks files (by number) into a fresh `dir`.
-fn stage(blocks: &Path, numbers: &BTreeSet<&str>, dir: &Path) -> Result<(), String> {
+pub(crate) fn stage(blocks: &Path, numbers: &BTreeSet<&str>, dir: &Path) -> Result<(), String> {
     let _ = std::fs::remove_dir_all(dir);
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     for n in numbers {
@@ -493,7 +511,7 @@ pub fn agent_icon(agent: &str) -> Result<huss_core::model::Image, String> {
 }
 
 /// A regex alternative for an exact name.
-fn exact(name: &str) -> String {
+pub(crate) fn exact(name: &str) -> String {
     name.chars().map(|c| if c.is_ascii_alphanumeric() || c == '_' { c.to_string() } else { format!("\\{c}") }).collect()
 }
 

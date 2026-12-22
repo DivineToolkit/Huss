@@ -20,6 +20,7 @@ pub mod ini;
 mod jobs;
 pub mod library;
 pub mod material;
+pub mod replay;
 pub mod mesh;
 pub mod source;
 mod texcache;
