@@ -29,6 +29,55 @@ fn half(h: u16) -> u8 {
     (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8
 }
 
+/// Block-compressed pixels as RGBA8, in bands of block rows decoded side by side (one 4K BC7 map is 16 million
+/// pixels: one thread takes about half a second on it).
+fn decode_blocks(fmt: Fmt, data: &[u8], width: usize, height: usize, bsize: usize) -> Result<Vec<u8>, String> {
+    let rows = height.div_ceil(4);
+    let row_bytes = width.div_ceil(4) * bsize;
+    let threads = std::thread::available_parallelism().map_or(4, |n| n.get()).min(16);
+    let bands = (rows / 16).clamp(1, threads);
+    let mut out = vec![0u8; width * height * 4];
+    let one = |r0: usize, r1: usize, dst: &mut [u8]| -> Result<(), String> {
+        let h = (r1 * 4).min(height) - r0 * 4;
+        let src = &data[r0 * row_bytes..r1 * row_bytes];
+        let mut px = vec![0u32; width * h];
+        let r = match fmt {
+            Fmt::Bc1 => texture2ddecoder::decode_bc1(src, width, h, &mut px),
+            Fmt::Bc2 => texture2ddecoder::decode_bc2(src, width, h, &mut px),
+            Fmt::Bc3 => texture2ddecoder::decode_bc3(src, width, h, &mut px),
+            Fmt::Bc4 => texture2ddecoder::decode_bc4(src, width, h, &mut px),
+            Fmt::Bc5 => texture2ddecoder::decode_bc5(src, width, h, &mut px),
+            _ => texture2ddecoder::decode_bc7(src, width, h, &mut px),
+        };
+        r.map_err(|e| format!("DDS: {e}"))?;
+        // texture2ddecoder writes BGRA in a little-endian u32
+        for (d, &c) in dst.chunks_exact_mut(4).zip(&px) {
+            let b = c.to_le_bytes();
+            d.copy_from_slice(&[b[2], b[1], b[0], b[3]]);
+        }
+        Ok(())
+    };
+    if bands == 1 {
+        one(0, rows, &mut out)?;
+        return Ok(out);
+    }
+    let mut parts: Vec<(usize, usize, &mut [u8])> = Vec::with_capacity(bands);
+    let mut rest: &mut [u8] = &mut out;
+    for k in 0..bands {
+        let (r0, r1) = (k * rows / bands, (k + 1) * rows / bands);
+        let len = ((r1 * 4).min(height) - r0 * 4) * width * 4;
+        let (a, b) = std::mem::take(&mut rest).split_at_mut(len);
+        parts.push((r0, r1, a));
+        rest = b;
+    }
+    let errs: Vec<Result<(), String>> = std::thread::scope(|sc| {
+        let hs: Vec<_> = parts.into_iter().map(|(r0, r1, d)| sc.spawn(move || one(r0, r1, d))).collect();
+        hs.into_iter().map(|h| h.join().unwrap_or_else(|_| Err("DDS: the decoder failed".into()))).collect()
+    });
+    errs.into_iter().collect::<Result<(), String>>()?;
+    Ok(out)
+}
+
 /// Decodes a .dds. `alpha`: keep the alpha channel (else it reads 255: a ZZZ colour map's alpha is a mask for
 /// the game's shader, not see-through).
 pub fn decode(bytes: &[u8], alpha: bool) -> Result<Image, String> {
@@ -92,24 +141,24 @@ pub fn decode(bytes: &[u8], alpha: bool) -> Result<Image, String> {
         Fmt::Rgba8 => data.to_vec(),
         // half floats (huss_core's decoder: the crate's panics on some blocks), read as 0..1: light and material maps
         // keep their values in that range
-        Fmt::Bc6u | Fmt::Bc6s => huss_core::bc6h::decode(data, width, height)?.iter().flat_map(|p| [half(p[0]), half(p[1]), half(p[2]), 255]).collect(),
-        Fmt::Bgra8 | Fmt::Bgrx8 => data.chunks_exact(4).flat_map(|c| [c[2], c[1], c[0], if fmt == Fmt::Bgrx8 { 255 } else { c[3] }]).collect(),
+        Fmt::Bc6u | Fmt::Bc6s => {
+            let px = huss_core::bc6h::decode(data, width, height)?;
+            let mut out = Vec::with_capacity(px.len() * 4);
+            for p in &px {
+                out.extend_from_slice(&[half(p[0]), half(p[1]), half(p[2]), 255]);
+            }
+            out
+        }
+        Fmt::Bgra8 | Fmt::Bgrx8 => {
+            let mut out = Vec::with_capacity(data.len());
+            for c in data.chunks_exact(4) {
+                out.extend_from_slice(&[c[2], c[1], c[0], if fmt == Fmt::Bgrx8 { 255 } else { c[3] }]);
+            }
+            out
+        }
         _ => {
-            let mut px = vec![0u32; width * height];
-            let r = match fmt {
-                Fmt::Bc1 => texture2ddecoder::decode_bc1(data, width, height, &mut px),
-                Fmt::Bc2 => texture2ddecoder::decode_bc2(data, width, height, &mut px),
-                Fmt::Bc3 => texture2ddecoder::decode_bc3(data, width, height, &mut px),
-                Fmt::Bc4 => texture2ddecoder::decode_bc4(data, width, height, &mut px),
-                Fmt::Bc5 => texture2ddecoder::decode_bc5(data, width, height, &mut px),
-                _ => texture2ddecoder::decode_bc7(data, width, height, &mut px),
-            };
-            r.map_err(|e| format!("DDS: {e}"))?;
-            // texture2ddecoder writes BGRA in a little-endian u32
-            px.iter().flat_map(|&c| {
-                let b = c.to_le_bytes();
-                [b[2], b[1], b[0], b[3]]
-            }).collect()
+            let bsize = if matches!(fmt, Fmt::Bc1 | Fmt::Bc4) { 8 } else { 16 };
+            decode_blocks(fmt, data, width, height, bsize)?
         }
     };
     if !alpha {
@@ -142,6 +191,21 @@ mod tests {
         let img = decode(&b, false).unwrap();
         assert_eq!((img.width, img.height), (4, 4));
         assert_eq!(&img.rgba[..4], &[255, 0, 0, 255]);
+    }
+
+    #[test]
+    fn bands_match_one_pass() {
+        // 64 x 198 of noise as BC1 (and BC7): decoded in bands, the same pixels as in one go
+        let (w, h) = (64usize, 198usize);
+        for (fmt, bs) in [(Fmt::Bc1, 8usize), (Fmt::Bc7, 16)] {
+            let n = w.div_ceil(4) * h.div_ceil(4) * bs;
+            let mut x: u32 = 12345;
+            let data: Vec<u8> = (0..n).map(|_| { x = x.wrapping_mul(1103515245).wrapping_add(12345); (x >> 16) as u8 }).collect();
+            let mut px = vec![0u32; w * h];
+            if fmt == Fmt::Bc1 { texture2ddecoder::decode_bc1(&data, w, h, &mut px).unwrap() } else { texture2ddecoder::decode_bc7(&data, w, h, &mut px).unwrap() }
+            let want: Vec<u8> = px.iter().flat_map(|&c| { let b = c.to_le_bytes(); [b[2], b[1], b[0], b[3]] }).collect();
+            assert_eq!(decode_blocks(fmt, &data, w, h, bs).unwrap(), want);
+        }
     }
 
     #[test]

@@ -20,6 +20,14 @@ pub struct ZzzState {
     look: Mutex<std::collections::HashMap<String, f64>>,
 }
 
+/// huss-zzz's lines from outside a load (unpacking a dropped .rar or .7z) go to the page as `zzz://unpack`.
+pub fn init(app: &tauri::AppHandle) {
+    let app = app.clone();
+    huss_zzz::set_progress(move |s| {
+        let _ = app.emit("zzz://unpack", s.to_string());
+    });
+}
+
 /// True while the open skin is a ZZZ mod.
 pub fn active(app: &tauri::AppHandle) -> bool {
     app.state::<ZzzState>().active.load(Ordering::SeqCst)

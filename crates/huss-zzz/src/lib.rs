@@ -16,13 +16,30 @@ pub mod extract;
 pub mod fbx;
 pub mod gamerig;
 pub mod ini;
+mod jobs;
 pub mod library;
 pub mod material;
 pub mod mesh;
 pub mod source;
+mod texcache;
 pub mod zip;
 
 use huss_core::adapter::{Claim, GameAdapter};
+
+type ProgressFn = Box<dyn Fn(&str) + Send + Sync>;
+static PROGRESS: std::sync::OnceLock<ProgressFn> = std::sync::OnceLock::new();
+
+/// Where huss-zzz says what it is doing when no load asks (unpacking a .rar or .7z as it is dropped or opened):
+/// the app shows it as its status line. An empty line: done.
+pub fn set_progress(f: impl Fn(&str) + Send + Sync + 'static) {
+    let _ = PROGRESS.set(Box::new(f));
+}
+
+pub(crate) fn progress(s: &str) {
+    if let Some(f) = PROGRESS.get() {
+        f(s);
+    }
+}
 use huss_core::model::Model;
 use source::Source;
 use std::path::Path;

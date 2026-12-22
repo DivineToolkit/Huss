@@ -8,7 +8,6 @@
 //! There is no skeleton: a mod only carries per-vertex bone indices into the game's own skeleton, which is not
 //! in it. The model stays in the pose it was exported in (the game's bind pose, arms out).
 
-use crate::dds;
 use crate::library;
 use crate::ini::{self, Ini, Line};
 use crate::source::{self, Source};
@@ -59,13 +58,15 @@ pub(crate) struct Builder {
     pub(crate) agent: Option<String>,
     /// The face's colour map (mods never draw the face, but carry its texture).
     pub(crate) face_tex: Option<u32>,
+    /// Textures decoded ahead, side by side (`prefetch`), by file identity: held for this load.
+    pre: HashMap<String, std::sync::Arc<Image>>,
 }
 
 impl Builder {
     pub(crate) fn new(name: &str) -> Self {
         // cel shaded with outlines, as the game draws its characters
         let model = Model { name: name.to_string(), game: "zzz".into(), lit: false, toon: true, ..Default::default() };
-        Builder { model, blend: Vec::new(), group: Vec::new(), groups: 0, step: None, images: HashMap::new(), warnings: Vec::new(), agent: None, face_tex: None }
+        Builder { model, blend: Vec::new(), group: Vec::new(), groups: 0, step: None, images: HashMap::new(), warnings: Vec::new(), agent: None, face_tex: None, pre: HashMap::new() }
     }
 
     pub(crate) fn say(&self, s: &str) {
@@ -102,7 +103,7 @@ impl Builder {
         if let Some(&i) = self.images.get(&key) {
             return i;
         }
-        let read = src.read(rel).map_err(|e| e.to_string()).and_then(|b| dds::decode(&b, alpha));
+        let read = self.decoded(src, rel).map(|raw| crate::texcache::colour(&raw, alpha));
         let idx = match read {
             Ok(img) => Some(self.push_image(img)),
             Err(e) => {
@@ -120,7 +121,7 @@ impl Builder {
         if let Some(&i) = self.images.get(&key) {
             return i;
         }
-        let read = src.read(rel).map_err(|e| e.to_string()).and_then(|b| dds::decode(&b, true));
+        let read = self.decoded(src, rel).map(|raw| crate::texcache::colour(&raw, true));
         let idx = match read {
             Ok(mut img) => {
                 img.linear = true;
@@ -139,6 +140,29 @@ impl Builder {
         };
         self.images.insert(key, idx);
         idx
+    }
+
+    /// Texture `rel` of `src` decoded with its alpha: decoded ahead (`prefetch`; let go once taken, the model has
+    /// its copy), else from the cache of decoded textures, else read now.
+    fn decoded(&mut self, src: &Source, rel: &str) -> Result<std::sync::Arc<Image>, String> {
+        if let Some(i) = src.identity(rel).and_then(|id| self.pre.remove(&id)) {
+            return Ok(i);
+        }
+        crate::texcache::decoded(src, rel)
+    }
+
+    /// Decodes the textures `rels` of `src` side by side before the parts ask for them one by one (`image` and
+    /// `map` then find them decoded), saying how far along it is.
+    pub(crate) fn prefetch(&mut self, src: &Source, rels: &[String]) {
+        let step = self.step.as_deref();
+        let got = crate::texcache::prefetch(src, rels, &|done, total| {
+            if let Some(f) = step
+                && total > 1
+            {
+                f(&format!("Reading the textures · {}/{total}", done.min(total)));
+            }
+        });
+        self.pre.extend(got);
     }
 
     /// The same pixels twice (Belle's hair, legs and jacket share one sheet) are kept once.
@@ -183,6 +207,8 @@ impl Builder {
     }
 
     fn finish(mut self) -> Result<Loaded, String> {
+        // the textures decoded ahead are in the model by now (the cache of decoded textures keeps some for next time)
+        self.pre = HashMap::new();
         if self.model.parts.is_empty() {
             return Err("Nothing in this mod draws a model (it may only change textures).".into());
         }
@@ -196,7 +222,7 @@ impl Builder {
             && crate::extract::can_extract(&agent)
         {
             let say = |s: &str| self.say(s);
-            match crate::extract::extract(&agent, &say) {
+            match crate::jobs::rig(&agent, &say) {
                 Ok(d) => rig = Some(d),
                 Err(e) => self.warnings.push(e),
             }
@@ -762,6 +788,24 @@ pub(crate) fn untag(s: &str) -> &str {
     s.strip_prefix("__").and_then(|r| r.split_once('_')).filter(|(n, _)| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())).map_or(s, |(_, r)| r)
 }
 
+/// The texture files `load_text`'s parts will read (their colour and data maps, and the face's colour map), to
+/// decode them ahead side by side. Only a speed-up: a texture missed here is read when its part asks for it.
+fn draw_textures(draws: &[Draw], resource_file: &dyn Fn(&str) -> Option<String>, src: &Source) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for d in draws {
+        let (ib_name, itag) = split_tag(&d.ib);
+        let short = ib_name.strip_prefix("resource").unwrap_or(ib_name);
+        let short = short.strip_suffix("ib").unwrap_or(short);
+        let mut sections = vec![d.diffuse.clone().unwrap_or_else(|| format!("resource{short}diffuse{itag}"))];
+        for (k, m) in MAP_SLOTS.iter().enumerate() {
+            sections.push(d.maps[k].clone().unwrap_or_else(|| format!("resource{short}{m}{itag}")));
+        }
+        out.extend(sections.iter().filter_map(|s| resource_file(s)).filter(|f| src.find(f).is_some()));
+    }
+    out.extend(src.files().iter().find(|f| { let l = f.to_lowercase(); l.ends_with(".dds") && l.contains("face") && l.contains("diffuse") }).cloned());
+    out
+}
+
 fn load_text(src: &Source, dir: &str, text: &str, name: &str, step: Option<Box<dyn Fn(&str) + Send>>, look: &HashMap<String, f64>) -> Result<Loaded, String> {
     let dir = dir.to_string();
     let ini = Ini::parse(text);
@@ -894,6 +938,13 @@ fn load_text(src: &Source, dir: &str, text: &str, name: &str, step: Option<Box<d
         });
     }
 
+    // the agent's rig, when it has to come out of the game, starts on its own now; finish waits for it
+    if let Some(a) = library::match_agent(&infos.iter().filter_map(|g| g.hash.clone()).collect::<Vec<_>>()).map(|(n, _)| n).or_else(|| game_agent(&ini)) {
+        crate::jobs::warm_rig(a);
+    }
+    // every texture the parts below ask for, decoded side by side first
+    b.prefetch(src, &draw_textures(&draws, &resource_file, src));
+
     let mut ibs: HashMap<String, Vec<u32>> = HashMap::new();
     let mut named: HashMap<String, u32> = HashMap::new();
     for d in &draws {
@@ -963,12 +1014,8 @@ fn load_text(src: &Source, dir: &str, text: &str, name: &str, step: Option<Box<d
     match library::match_agent(&hashes) {
         Some((agent_name, agent)) => {
             b.agent = Some(agent_name.to_string());
-            // the face's colour map: the mod's own, else the original's when it was fetched
             let face = |s: &Source| s.files().iter().find(|f| { let l = f.to_lowercase(); l.ends_with(".dds") && l.contains("face") && l.contains("diffuse") }).cloned();
-            b.face_tex = match face(src) {
-                Some(f) => b.image_with(src, "mod", &f, true),
-                None => library::is_cached(agent_name).then(|| Source::open(&library::agent_dir(agent_name)).ok()).flatten().and_then(|o| face(&o).and_then(|f| b.image_with(&o, "orig", &f, true))),
-            };
+            let mod_face = face(src);
             let mut replaced = std::collections::HashSet::new();
             let mut tex: HashMap<library::PartKey, String> = HashMap::new();
             let mut mod_maps: HashMap<library::PartKey, [Option<String>; 3]> = HashMap::new();
@@ -986,22 +1033,41 @@ fn load_text(src: &Source, dir: &str, text: &str, name: &str, step: Option<Box<d
             }
             let drawable = |c: &&library::Component| c.position_vb.as_deref().is_some_and(|v| !v.is_empty());
             let missing = agent.components.iter().filter(drawable).flat_map(|c| c.object_classifications.iter().map(|l| library::PartKey { component: c.component_name.clone(), letter: l.clone() })).any(|k| !replaced.contains(&k));
+            let key = |stem: &str| {
+                let l = stem.to_lowercase();
+                agent.components.iter().find_map(|c| {
+                    c.object_classifications.iter().find(|x| l.ends_with(&format!("{}{}", c.component_name, x).to_lowercase())).map(|x| library::PartKey { component: c.component_name.clone(), letter: x.clone() })
+                })
+            };
+            let keep = |stem: &str| key(stem).is_none_or(|k| !replaced.contains(&k));
+            let texture_of = |stem: &str| key(stem).and_then(|k| tex.get(&k).cloned());
+            let maps_of = |stem: &str| key(stem).and_then(|k| mod_maps.get(&k).cloned()).unwrap_or_default();
+            // only the original's files this needs, fetched once: the parts the mod does not replace (with the maps
+            // it does not bring), and with them the face's colour map when the mod has none (the game rig's face
+            // wears it; as the whole original was fetched before, a mod that replaces every part uses it only when
+            // it is already here)
+            let want_face = missing && mod_face.is_none() && (crate::gamerig::find(agent_name).is_some() || crate::extract::can_extract(agent_name));
+            let needed = if missing {
+                let brings = |stem: &str, k: usize| if k == 0 { texture_of(stem) } else { maps_of(stem)[k - 1].clone() }.filter(|f| src.find(f).is_some()).is_some();
+                library::files_for(agent_name, &keep, &|stem, k| !brings(stem, k), want_face)
+            } else {
+                Vec::new()
+            };
+            let got = if needed.is_empty() {
+                Ok(library::agent_dir(agent_name))
+            } else {
+                let say = |s: &str| b.say(s);
+                library::ensure_files(agent_name, &needed, &say)
+            };
+            let base = got.and_then(|d| Source::open(&d).map_err(|e| e.to_string()));
+            // the face's colour map: the mod's own, else the original's
+            b.face_tex = match &mod_face {
+                Some(f) => b.image_with(src, "mod", f, true),
+                None => base.as_ref().ok().and_then(|o| face(o).and_then(|f| b.image_with(o, "orig", &f, true))),
+            };
             if missing {
-                let got = {
-                    let say = |s: &str| b.say(s);
-                    library::ensure_agent(agent_name, &say)
-                };
-                match got.and_then(|d| Source::open(&d).map_err(|e| e.to_string())) {
-                    Ok(base) => {
-                        let key = |stem: &str| {
-                            let l = stem.to_lowercase();
-                            agent.components.iter().find_map(|c| {
-                                c.object_classifications.iter().find(|x| l.ends_with(&format!("{}{}", c.component_name, x).to_lowercase())).map(|x| library::PartKey { component: c.component_name.clone(), letter: x.clone() })
-                            })
-                        };
-                        let maps_of = |stem: &str| key(stem).and_then(|k| mod_maps.get(&k).cloned()).unwrap_or_default();
-                        add_dump(&mut b, &base, "", &|stem| key(stem).is_none_or(|k| !replaced.contains(&k)), &|stem| key(stem).and_then(|k| tex.get(&k).cloned()), &maps_of, src);
-                    }
+                match base {
+                    Ok(base) => add_dump(&mut b, &base, "", &keep, &texture_of, &maps_of, src),
                     Err(e) if b.model.parts.is_empty() => return Err(e),
                     Err(e) => b.warnings.push(e),
                 }
@@ -1116,9 +1182,25 @@ pub fn dump_files(src: &Source, dir: &str) -> Vec<(String, String, String)> {
 /// to use instead of the dump's own.
 /// `maps` may name light, material and normal maps in `mod_src` the same way.
 fn add_dump(b: &mut Builder, src: &Source, dir: &str, keep: &dyn Fn(&str) -> bool, texture: &dyn Fn(&str) -> Option<String>, maps: &dyn Fn(&str) -> [Option<String>; 3], mod_src: &Source) {
+    // the textures the parts below ask for, decoded side by side first (the mod's, then the dump's own)
+    let files = dump_files(src, dir);
+    let (mut from_mod, mut own) = (Vec::new(), Vec::new());
+    for (stem, _, _) in files.iter().filter(|f| keep(&f.0)) {
+        let given = maps(stem);
+        for (k, slot) in ["Diffuse", "LightMap", "MaterialMap", "NormalMap"].iter().enumerate() {
+            let named = if k == 0 { texture(stem) } else { given[k - 1].clone() };
+            match named.filter(|f| mod_src.find(f).is_some()) {
+                Some(f) => from_mod.push(f),
+                None => own.push(source::join(dir, &format!("{stem}{slot}.dds"))),
+            }
+        }
+    }
+    own.retain(|f| src.find(f).is_some());
+    b.prefetch(mod_src, &from_mod);
+    b.prefetch(src, &own);
     // the same vertex buffer twice (BodyA and BodyB draw from one) is added once
     let mut by_vb: HashMap<String, (u32, u32)> = HashMap::new();
-    for (stem, vb, ib) in dump_files(src, dir) {
+    for (stem, vb, ib) in files {
         if !keep(&stem) {
             continue;
         }
