@@ -258,9 +258,7 @@ impl Mod {
             table::ensure_textures(&agent, &table_dir, &lacking, step)?;
             Table::load(&table_dir).ok_or("draw table unreadable")?
         };
-        lap("prepare: picks", &mut tl);
         let (scene, scene_draws, scene_textures) = write_scene(&table, &table_dir, &picked)?;
-        lap("prepare: scene", &mut tl);
         let inis: Vec<keys::ModIni> = texts.iter().map(|(rel, text)| keys::ModIni::new(rel, text)).collect();
         let toggles = keys::toggles(&inis);
         let names = capture::object_names(&inis);
@@ -275,7 +273,7 @@ impl Mod {
             parts.push(ex.as_bytes());
             format!("{:016x}", hash64(&parts))
         };
-        lap("prepare: toggles", &mut tl);
+        lap("prepare: scene and toggles", &mut tl);
         let dir = mod_dir(root, source, &texts)?;
         lap("prepare: mod dir", &mut tl);
         Ok(Mod { name: name.to_string(), key, dir, exclude, hide, inis, toggles, agent, table_dir, table, scene, scene_draws, scene_textures, names })
