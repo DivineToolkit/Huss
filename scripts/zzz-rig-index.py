@@ -5,6 +5,7 @@ Inputs (made with AnimeStudio from the game's Blocks folder, see the ZZZ notes):
   assets.tsv      type<TAB>name<TAB>blk number, for every Animator, Mesh and AnimationClip in the asset map
   face_match.json library agent -> [game face texture, difference, ...]: the game's codename for each agent,
                   found by matching the library's face texture to the game's <Codename>_Face_D
+  scripts/zzz-outfit-join.json  library agent -> its game avatar's codename (outfits), from zzz-outfit-join.py
 
 python scripts/zzz-rig-index.py <assets.tsv> <face_match.json> <out.json>
 """
@@ -19,13 +20,10 @@ for line in open(assets, encoding='utf-8'):
     {'Animator': anims, 'Mesh': meshes, 'AnimationClip': clips}[t][n].add(b)
 avatars = sorted(n[:-6] for n in anims if re.match(r'^Avatar_(Female|Male)_Size\d+_.*_Model$', n))
 short = {re.sub(r'^Avatar_(Female|Male)_Size\d+_', '', a): a for a in avatars}
-# outfits the game keeps as their own avatar (by name); the others use the base agent's
-outfit = {'AliceSummer': 'Alice_Swimwear', 'BelleSummer': 'Belle_Swimwear', 'EllenCampus': 'EllenOnCampus',
-          'ManatoWhite': 'Norano_WhiteHeart', 'MiyabiBlossom': 'Unagi_Blossom', 'NicoleCutie': 'Nostradamus_CunningCutie',
-          'VelinaLeisure': 'Velina_Leisure', 'WiseSkies': 'Wise_Skies', 'WiseSummer': 'Wise_Swimwear',
-          'YeShunguangDawnlight': 'Zhenzhen_Dawnlight', 'YixuanTrailsOfInk': 'YiXuan_TrailsofInk',
-          'YuzuhaSummer': 'Yuzuha_Swimwear', 'Soldier0': 'SilverAnby', 'BillyStarlight': 'SPBilly',
-          'AstraChandelier': 'Astra_Chandelier'}
+# which game avatar each library agent is (outfits such as JaneSummer -> JaneDoe_Nocturne): decided by hash
+# coverage in scripts/zzz-outfit-join.py, which writes scripts/zzz-outfit-join.json (library key -> codename). A
+# hand-written name map used to stand here; it fell back to the base agent for 17 outfits.
+outfit = json.load(open('scripts/zzz-outfit-join.json'))
 # agents whose face texture has no exact match in the game (or none in the library)
 by_name = {'Astra': 'Astra', 'AstraChandelier': 'Astra', 'Lucy': 'Lucy', 'LucySummer': 'Lucy', 'Banyue': 'BanYue',
            'Pyrois': 'Pyrois', 'Remielle': 'Remielle_Origin', 'RemielleMoonlight': 'Remielle_Origin',
