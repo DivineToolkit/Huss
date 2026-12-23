@@ -1729,7 +1729,9 @@ fn place_by_renderer(b: &mut crate::mesh::Builder, rig: &GameRig, grid: &Grid) -
 /// own meshes), and stands where most of its bones put it. No vertices: what it drew is placed and skinned by its own
 /// bones (`place_by_renderer`, `drawn_by`) instead of the body bones nearest to it.
 pub(crate) fn add_table_renderers(rig: &mut GameRig, renderers: &HashMap<String, Vec<(u32, [f32; 12])>>) {
-    if renderers.iter().all(|(n, _)| rig.meshes.iter().any(|m| m.name == *n)) {
+    // (a rig mesh read without its bone list, as the umbrella some rigs carry, takes the table's)
+    let known = |rig: &GameRig, n: &str| rig.meshes.iter().any(|m| m.name == n && !m.palette.is_empty());
+    if renderers.keys().all(|n| known(rig, n)) {
         return;
     }
     // each bone's bind world in metres (parents come first)
@@ -1748,7 +1750,7 @@ pub(crate) fn add_table_renderers(rig: &mut GameRig, renderers: &HashMap<String,
     let mut names: Vec<&String> = renderers.keys().collect();
     names.sort();
     for name in names {
-        if rig.meshes.iter().any(|m| m.name == *name) {
+        if known(rig, name) {
             continue;
         }
         let (mut palette, mut slots) = (Vec::new(), Vec::new());
@@ -1786,6 +1788,12 @@ pub(crate) fn add_table_renderers(rig: &mut GameRig, renderers: &HashMap<String,
                 }
             }
             scale = sc as f32;
+        }
+        if let Some(m) = rig.meshes.iter_mut().find(|m| m.name == *name) {
+            // its own mesh and place stay; its bones come from the table
+            m.palette = palette;
+            m.slots = slots;
+            continue;
         }
         rig.meshes.push(RigMesh { name: name.clone(), palette, slots, at, scale, from_table: true, ..Default::default() });
     }
@@ -2693,6 +2701,21 @@ mod tests {
         let drawn: HashMap<u32, String> = [(0, "Weapon".to_string())].into();
         let got = drawn_by(&r, &drawn, &[0, 0], &[Some(([0, 0, 0, 0], [1.0, 0.0, 0.0, 0.0])), Some(([1, 0, 0, 0], [1.0, 0.0, 0.0, 0.0]))], &[(0, 0)].into(), &[]);
         assert_eq!(got, vec![(0, 1, vec![(0, 4), (1, 5)])]);
+
+        // a rig mesh of the renderer read without its bone list (an older rig's umbrella) takes the table's, its own
+        // vertices and place kept: else what it drew had only the votes of the body bones near it overhead
+        let mut r2 = rig(vec![
+            RigMesh { name: "Body".into(), positions: vec![[0.0; 3]], palette: vec![0], ..Default::default() },
+            RigMesh { name: "Weapon".into(), positions: vec![[0.0, 9.0, 0.0]], at: ident(), ..Default::default() },
+        ]);
+        r2.paths = r.paths.clone();
+        r2.bones = r.bones.clone();
+        add_table_renderers(&mut r2, &table);
+        assert_eq!(r2.meshes.len(), 2);
+        let w = &r2.meshes[1];
+        assert_eq!((w.palette.clone(), w.positions.len(), w.from_table), (vec![4, 5, u16::MAX], 1, false));
+        assert!(w.slots[0].is_some_and(|q| (q[13] - 1.0).abs() < 1e-6) && w.at == ident());
+        assert_eq!(drawn_by(&r2, &drawn, &[0, 0], &[Some(([0, 0, 0, 0], [1.0, 0.0, 0.0, 0.0])), Some(([1, 0, 0, 0], [1.0, 0.0, 0.0, 0.0]))], &HashMap::new(), &[0]), vec![(0, 1, vec![(0, 4), (1, 5)])]);
     }
 
     #[test]

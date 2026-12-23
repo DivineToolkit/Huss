@@ -226,6 +226,7 @@ pub fn build(dir: &Path, inp: &Inputs, name: &str, step: Option<Box<dyn Fn(&str)
     let mut face_from_mod = false;
     // the renderers the rig has no mesh of that drew something kept here, with the comp they drew it as
     let mut table_only: HashMap<String, String> = HashMap::new();
+    let has_bones = |c: &Comp| Table::bin(inp.table_dir, &c.name, "bones").metadata().is_ok_and(|m| m.len() >= 52);
     let total = cap.draws.len();
     for (n, d) in cap.draws.iter().enumerate() {
         if n % 8 == 0 {
@@ -261,10 +262,12 @@ pub fn build(dir: &Path, inp: &Inputs, name: &str, step: Option<Box<dyn Fn(&str)
             }
             continue;
         }
-        // the game's own mesh of a renderer the rig has no mesh of (the weapon, from its SeparateMesh copy): the rig
-        // cannot skin it (its bones hang off the hands, far from the body in the bind pose), so it is left out as the
-        // ini reader leaves it; a mod's mesh drawn there is kept
-        if game(d) && !mod_tex(d) && comp.is_some_and(|c| !c.copies.is_empty() && !rig_renderers.contains(c.group.as_str())) {
+        // the game's own mesh of a renderer the rig has no mesh of (the weapon of an agent whose weapon has its own
+        // Animator): kept when the agent's screen shows it (not an optional renderer: another outfit's piece) and
+        // the draw table holds its bone list, which poses it with its own bones as the game does
+        // (`gamerig::add_table_renderers`), as for a mod's mesh drawn there. With no bone list the rig cannot skin it
+        // (its bones hang off the hands, far from the body in the bind pose): left out, as the ini reader leaves it
+        if game(d) && !mod_tex(d) && comp.is_some_and(|c| !c.copies.is_empty() && !rig_renderers.contains(c.group.as_str()) && (c.optional || !has_bones(c))) {
             continue;
         }
         let key = (vb0, off0, vb1.map(|v| v.0), vb2.map(|v| v.0));
