@@ -81,7 +81,7 @@ export function slider(host, label, obj, key, o = {}) {
   // invisible input's 24px thumb gives the pointer). A slider that runs both ways fills out from its zero.
   // Ticks sit on whole pixels and leave the text alone; the handle hides while it would cross text.
   const PAD = 12;
-  const paint = () => {
+  const draw = () => {
     const lo = Number(input.min), hi = Number(input.max);
     const f = hi > lo ? Math.min(1, Math.max(0, (Number(input.value) - lo) / (hi - lo))) : 0;
     const w = row.clientWidth;
@@ -113,7 +113,18 @@ export function slider(host, label, obj, key, o = {}) {
     lblEl.style.transform = dl ? `translateX(${dl}px)` : '';
     val.style.transform = dv ? `translateX(${dv}px)` : '';
   };
-  new ResizeObserver(() => paint()).observe(row);
+  // refreshAll() runs often and every paint measures text (a layout each): a slider is only painted again when its
+  // value, its width or the fonts changed since it was last painted (a hidden one waits until it shows).
+  let seenW = -1, painted = null;
+  const paint = () => { painted = null; draw(); };
+  const repaint = () => {
+    if (seenW === 0) return;
+    const now = `${input.value}|${input.min}|${input.max}|${val.textContent}|${seenW}|${fontGen}`;
+    if (now === painted) return;
+    draw();
+    painted = now;
+  };
+  new ResizeObserver(([e]) => { seenW = e.contentRect.width; painted = null; repaint(); }).observe(row);
   input.addEventListener('input', () => {
     obj[key] = Number(fromPos(Number(input.value)));
     val.textContent = fmt(obj[key], o);
@@ -146,11 +157,14 @@ export function slider(host, label, obj, key, o = {}) {
     row.append(box);
     box.focus(); box.select();
   });
-  onRefresh(() => { if (document.activeElement !== input) input.value = toPos(obj[key]); val.textContent = fmt(obj[key], o); paint(); });
+  onRefresh(() => { if (document.activeElement !== input) input.value = toPos(obj[key]); val.textContent = fmt(obj[key], o); repaint(); });
   input.value = toPos(obj[key]); val.textContent = fmt(obj[key], o); paint();
   host.append(row);
   return row;
 }
+/** Bumped when web fonts finish loading: text widths change, so every slider paints again. */
+let fontGen = 0;
+document.fonts?.addEventListener?.('loadingdone', () => { fontGen++; });
 
 /** A switch in a box: the label on the left, the switch on the right; the whole box is clickable. */
 export function toggle(host, label, obj, key, o = {}) {
