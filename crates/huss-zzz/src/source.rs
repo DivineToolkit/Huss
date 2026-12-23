@@ -383,6 +383,8 @@ fn unpack(path: &Path) -> io::Result<PathBuf> {
     let r = unpack_into(path, dir);
     // the line is cleared when done
     crate::progress("");
+    // the folder grew: older unpacks go if it is now over its budget (this one is fresh, so it stays)
+    crate::cachetrim::trim_soon("unpacked");
     r
 }
 

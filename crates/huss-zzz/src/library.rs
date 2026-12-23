@@ -231,6 +231,8 @@ pub fn ensure_files(name: &str, files: &[String], step: &dyn Fn(&str)) -> Result
     let dir = cache_dir().join("agents").join(name);
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     crate::cachetrim::touch(&dir);
+    // other agents' files go if the folder is over its budget (this one was just marked used, so it stays)
+    crate::cachetrim::trim_soon("agents");
     let lock = agent_lock(name);
     let _held = lock.lock().unwrap_or_else(|e| e.into_inner());
     let size_of = |f: &str| agent.files.iter().find(|(g, _)| g == f).map(|(_, s)| *s);

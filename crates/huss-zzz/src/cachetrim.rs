@@ -3,7 +3,7 @@
 //! needed) and the replay's captures (`replay`, see `replay::trim_cache`). Each holds a budget; over it, its least
 //! recently used entries go first. An entry's last use is the date of its `.used` stamp (`touch`) or unpack marker, else of
 //! the entry itself. Entries used in the last few minutes always stay. `trim_all` runs once when Huss starts, off the window's
-//! thread. `HUSS_ZZZ_CACHE_MB` scales every budget (the default is the sum below, about 12 GB).
+//! thread, and `trim_soon` after an unpack or an agent fetch, so a long session stays inside the budgets too. `HUSS_ZZZ_CACHE_MB` scales every budget (the default is the sum below, about 12 GB).
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
@@ -73,6 +73,31 @@ pub(crate) fn trim(dirs: &[PathBuf], budget: u64) -> u64 {
 fn scale() -> f64 {
     let full: u64 = BUDGETS.iter().map(|b| b.1).sum::<u64>() + crate::replay::BUDGET_MB;
     std::env::var("HUSS_ZZZ_CACHE_MB").ok().and_then(|v| v.parse::<f64>().ok()).map_or(1.0, |mb| (mb / full as f64).max(0.0))
+}
+
+/// Trims one part of the cache (`unpacked`, `agents` or `rigs`) to its budget on its own thread, at most once a minute:
+/// called after the part grows, so a long session stays inside it and not only from the next start.
+pub(crate) fn trim_soon(part: &'static str) {
+    use std::sync::Mutex;
+    use std::time::Instant;
+    // when each part was last trimmed
+    static LAST: Mutex<Vec<(&str, Instant)>> = Mutex::new(Vec::new());
+    {
+        let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+        match last.iter_mut().find(|l| l.0 == part) {
+            Some(l) if l.1.elapsed() < Duration::from_secs(60) => return,
+            Some(l) => l.1 = Instant::now(),
+            None => last.push((part, Instant::now())),
+        }
+    }
+    let Some(&(_, mb)) = BUDGETS.iter().find(|b| b.0 == part) else { return };
+    let budget = (mb as f64 * scale()) as u64 * (1 << 20);
+    std::thread::spawn(move || {
+        let freed = trim(&[crate::library::cache_dir().join(part)], budget);
+        if freed > 0 {
+            eprintln!("[zzz cache] {part}: {} MB removed (least recently used)", freed >> 20);
+        }
+    });
 }
 
 /// Trims every part of the cache to its budget.
