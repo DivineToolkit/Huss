@@ -115,20 +115,14 @@ impl Ini {
     pub fn key_label(&self, section: &str) -> String {
         let Some(&si) = self.by_name.get(&section.to_lowercase()) else { return pretty(section) };
         let s = &self.sections[si];
-        // the modder's word for it: a comment in the section, else the one right above its header (the parser keeps
-        // it at the end of the section before), else one at the section's end unless that one is above another key
-        let named = |lines: &[Line]| lines.iter().find_map(|l| match l {
+        // the modder's word for it: a comment in the section ("; sleeves" after the key lines too), but not one at
+        // its end right above another key's header, which is about that key ("; Hold U to scroll forward")
+        let is_key = |i: usize| self.sections.get(i).is_some_and(|n| n.name.to_lowercase().starts_with("key") && self.get(&n.name, "key").is_some());
+        let said = if is_key(si + 1) { &s.lines[..body_len(&s.lines)] } else { &s.lines[..] };
+        if let Some(c) = said.iter().find_map(|l| match l {
             Line::Comment(c) => object_name(c).filter(|c| c.len() < 32),
             _ => None,
-        });
-        let tail = |i: usize| &self.sections[i].lines[body_len(&self.sections[i].lines)..];
-        let is_key = |i: usize| self.sections.get(i).is_some_and(|n| n.name.to_lowercase().starts_with("key") && self.get(&n.name, "key").is_some());
-        let own_tail = if is_key(si + 1) { &[][..] } else { tail(si) };
-        let above = match si.checked_sub(1) {
-            Some(p) if is_key(si) => tail(p),
-            _ => &[][..],
-        };
-        if let Some(c) = named(&s.lines[..body_len(&s.lines)]).or_else(|| named(above)).or_else(|| named(own_tail)) {
+        }) {
             return c;
         }
         // the mod's own name the key sections all start with goes ("KeyEldredaZhulongBambooRow0" -> "Row0")
@@ -1131,7 +1125,8 @@ mod tests {
     fn a_comment_above_the_next_key_is_not_this_keys() {
         let ini = Ini::parse("[KeySwapEars]\nkey = 1\n$ears = 0,1\n[KeySwapTail]\nkey = 2\n$tail = 0,1\n; Hold U to scroll forward\n[KeyHoldForward]\nkey = U\ntype = hold\n$fwd = 1\n");
         assert_eq!(ini.key_label("KeySwapTail"), "Swap Tail");
-        assert_eq!(ini.key_label("KeyHoldForward"), "Hold U to scroll forward");
+        // and not the key after's either: a heading over the keys ("; Keys for Toggles") reads the same
+        assert_eq!(ini.key_label("KeyHoldForward"), "Hold Forward");
     }
 
     #[test]
