@@ -12,6 +12,8 @@
 //! The path comes from the replay log (`replay.log` in the replay cache): a load that wrote "ini reader used" fell
 //! back. Run with HUSS_REPLAY_CACHE / HUSS_ZZZ_CACHE / LOCALAPPDATA pointed off C: for tests.
 //! CENSUS_W / CENSUS_H set the picture size (360 x 540); CENSUS_REST=1 renders the rest pose.
+//! CENSUS_POSES="Idle|Agent details|..." also renders the default look in each of those poses (a pose label of the
+//! loaded clips), as `<model>_pose_<label>.png`.
 
 use huss_core::settings::{self, Settings};
 use huss_engine::cine::{Cine, encode_png};
@@ -45,11 +47,20 @@ struct Shot {
 }
 
 fn render(cine: &RefCell<Cine>, l: &huss_zzz::mesh::Loaded, w: u32, h: u32) -> Option<Shot> {
+    render_pose(cine, l, w, h, None)
+}
+
+/// `pose`: the clip of that name (else the idle the app opens on).
+fn render_pose(cine: &RefCell<Cine>, l: &huss_zzz::mesh::Loaded, w: u32, h: u32, pose: Option<&str>) -> Option<Shot> {
     let model = &l.model;
     cine.borrow_mut().set_model(model);
     let named: Vec<(&str, &huss_core::anim::Clip)> = l.clips.iter().map(|c| (c.name.as_str(), c)).collect();
     let mut rig = huss_engine::pose::Rig::new(model);
-    if let Some(ci) = huss_engine::pose::find_idle(&named).filter(|_| std::env::var("CENSUS_REST").is_err()) {
+    let pick = match pose {
+        Some(p) => l.clips.iter().position(|c| c.name.eq_ignore_ascii_case(p)),
+        None => huss_engine::pose::find_idle(&named),
+    };
+    if let Some(ci) = pick.filter(|_| std::env::var("CENSUS_REST").is_err()) {
         let clip = std::sync::Arc::new(l.clips[ci].clone());
         let best = huss_engine::pose::best_time(&mut rig, &clip, true);
         rig.pose_from(Some(&clip), best.time, None);
@@ -145,6 +156,14 @@ fn main() {
                     let shot = render(&cine, &l, w, h);
                     if let Some(s) = &shot {
                         std::fs::write(dir.join(format!("{mname}_rep.png")), encode_png(&s.px, w, h).unwrap()).unwrap();
+                    }
+                    for p in std::env::var("CENSUS_POSES").unwrap_or_default().split('|').filter(|p| !p.is_empty()) {
+                        if !l.clips.iter().any(|c| c.name.eq_ignore_ascii_case(p)) {
+                            continue;
+                        }
+                        if let Some(s) = render_pose(&cine, &l, w, h, Some(p)) {
+                            std::fs::write(dir.join(format!("{mname}_pose_{}.png", safe(p, 20))), encode_png(&s.px, w, h).unwrap()).unwrap();
+                        }
                     }
                     parts_txt += &format!("== {} (agent {:?})\n", e.label, l.agent);
                     for p in &l.model.parts {
