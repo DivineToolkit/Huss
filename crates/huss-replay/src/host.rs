@@ -498,6 +498,38 @@ struct SceneComp {
     ib32: bool,
     /// TEXCOORD0 of the game layout: (byte offset, half floats)
     uv0: (u32, bool),
+    /// The game's own skin pass for it (Unity's skinning VS read from the user's game); none: the helper's own.
+    #[serde(default)]
+    skin: Option<SceneSkin>,
+    /// The game's blendshape pass before it skins (a renderer that drives blendshapes).
+    #[serde(default)]
+    shapes: Option<SceneShapes>,
+}
+
+#[derive(Deserialize)]
+struct SceneSkin {
+    /// Unity's skinning VS bytecode (4, 2 or 1 bones a vertex).
+    vs: String,
+    /// The renderer's bone count: the palette buffer is 48 bytes (3 float4 rows) a bone.
+    bones: u32,
+    /// BLENDWEIGHTS in the blend stream (vb2): (byte offset, DXGI format); none for the one-bone shader.
+    #[serde(default)]
+    weights: Option<(u32, u32)>,
+    /// BLENDINDICES in the blend stream: (byte offset, DXGI format).
+    indices: (u32, u32),
+    /// The palette (bones x 3 float4 rows); none: every bone identity (the bind pose).
+    #[serde(default)]
+    palette: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct SceneShapes {
+    /// Unity's Internal-BlendShape compute shader bytecode.
+    cs: String,
+    /// The mesh's shape deltas (40 bytes each: vertex index, position, normal and tangent deltas).
+    deltas: String,
+    /// Per active shape frame: (first delta, delta count, weight).
+    dispatch: Vec<(u32, u32, f32)>,
 }
 
 #[derive(Deserialize)]
@@ -540,9 +572,9 @@ struct SceneFile {
     comps: Vec<SceneComp>,
     draws: Vec<SceneDraw>,
     textures: Vec<SceneTex>,
-    /// Hook (not used yet): per comp, the bone palette (float4x3 per bone) the skinning pass reads from vs-t0, for
-    /// posed replays.
+    /// Older scenes' palette hook: palettes now come per comp (`skin.palette`).
     #[serde(default)]
+    #[allow(dead_code)]
     bones: Option<serde_json::Value>,
 }
 
@@ -558,6 +590,29 @@ struct Comp {
     draw_prev: ID3D11Buffer,
     vcount: u32,
     uv0: (u32, bool),
+    skin: Option<SkinI>,
+    shapes: Option<ShapesI>,
+}
+/// A comp's game skin pass: Unity's VS, its stream-output GS, the layout over vb0/vb2, and the bone palette buffer
+/// (DYNAMIC, refilled before every skin draw as the game does).
+struct SkinI {
+    vs: ID3D11VertexShader,
+    gs: ID3D11GeometryShader,
+    layout: ID3D11InputLayout,
+    bones: ID3D11Buffer,
+    srv: ID3D11ShaderResourceView,
+    palette: Vec<u8>,
+}
+/// A comp's blendshape pass: the bind-pose position stream, the work buffer the compute shader adds deltas into, the
+/// deltas, and the frames to add.
+struct ShapesI {
+    cs: ID3D11ComputeShader,
+    base: ID3D11Buffer,
+    work: ID3D11Buffer,
+    deltas: ID3D11Buffer,
+    deltas_srv: ID3D11ShaderResourceView,
+    work_uav: ID3D11UnorderedAccessView,
+    dispatch: Vec<(u32, u32, f32)>,
 }
 struct DrawI {
     comp: usize,
@@ -580,6 +635,11 @@ struct Scene {
     /// Textures made with the game's texels, game shaders bound.
     texels: usize,
     game_shaders: usize,
+    /// The blendshape pass's constants (one buffer for every comp, as in the game): {first, count, weight, 0}.
+    shape_cb: Option<ID3D11Buffer>,
+    /// Comps skinned with the game's shader, and with a blendshape pass.
+    game_skins: usize,
+    game_shapes: usize,
 }
 
 fn read(path: &str) -> Result<Vec<u8>, String> {
@@ -606,6 +666,214 @@ unsafe fn dyn_buffer(dev: &ID3D11Device, ctx: &ID3D11DeviceContext, data: &[u8])
         std::ptr::copy_nonoverlapping(data.as_ptr(), m.pData as *mut u8, data.len());
         ctx.Unmap(&b, 0);
         Ok(b)
+    }
+}
+
+/// A buffer with the whole desc given (XXMI hashes all six fields).
+unsafe fn buffer_desc(dev: &ID3D11Device, data: Option<&[u8]>, width: u32, usage: D3D11_USAGE, bind: u32, cpu: u32, misc: u32, stride: u32) -> Result<ID3D11Buffer, String> {
+    let desc = D3D11_BUFFER_DESC { ByteWidth: width, Usage: usage, BindFlags: bind, CPUAccessFlags: cpu, MiscFlags: misc, StructureByteStride: stride };
+    let init = data.map(|d| D3D11_SUBRESOURCE_DATA { pSysMem: d.as_ptr() as _, SysMemPitch: 0, SysMemSlicePitch: 0 });
+    let mut b = None;
+    unsafe { dev.CreateBuffer(&desc, init.as_ref().map(|i| i as *const _), Some(&mut b)) }.map_err(|e| format!("CreateBuffer: {e}"))?;
+    b.ok_or_else(|| "CreateBuffer: none".into())
+}
+
+/// Writes `data` into a DYNAMIC buffer (Map WRITE_DISCARD), as the game refills its palettes and constants.
+unsafe fn refill(ctx: &ID3D11DeviceContext, b: &ID3D11Buffer, data: &[u8]) {
+    let mut m = D3D11_MAPPED_SUBRESOURCE::default();
+    unsafe {
+        if ctx.Map(b, 0, D3D11_MAP_WRITE_DISCARD, 0, Some(&mut m)).is_ok() {
+            std::ptr::copy_nonoverlapping(data.as_ptr(), m.pData as *mut u8, data.len());
+            ctx.Unmap(b, 0);
+        }
+    }
+}
+
+/// Unity's UnityPerDraw constants as the game binds them at vs-cb1 of a character's colour draw (464 bytes, float4
+/// rows): object-to-world (0-3), world-to-object (4-7), world transform params (9: w = 1), the previous frame's
+/// matrices (20-23, 24-27) and row 28 as the game has it; light probe rows zero. Every matrix identity: the replay's
+/// object space is its scene space.
+fn unity_per_draw() -> Vec<u8> {
+    let mut rows = [[0f32; 4]; 29];
+    for m in [0, 4, 20, 24] {
+        for i in 0..4 {
+            rows[m + i][i] = 1.0;
+        }
+    }
+    rows[9] = [0.0, 0.0, 0.0, 1.0];
+    rows[28] = [0.0, 1.0, -0.001, 1.0];
+    rows.iter().flatten().flat_map(|v| v.to_le_bytes()).collect()
+}
+
+/// The bind pose's palette: every bone identity (rows x, y, z of a float4x3).
+fn identity_palette(bones: u32) -> Vec<u8> {
+    let rows: [[f32; 4]; 3] = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]];
+    let mut out = Vec::with_capacity(bones as usize * 48);
+    for _ in 0..bones {
+        for r in rows {
+            for v in r {
+                out.extend_from_slice(&v.to_le_bytes());
+            }
+        }
+    }
+    out
+}
+
+/// Unity's skinning and blendshape shaders of a scene, made through XXMI's device (so it hashes them as the game's)
+/// once per file: the VS with the stream-output GS made from its bytecode, the compute shader.
+#[derive(Default)]
+struct BuiltinShaders {
+    skin: HashMap<String, Option<(ID3D11VertexShader, ID3D11GeometryShader, std::rc::Rc<Vec<u8>>)>>,
+    cs: HashMap<String, Option<ID3D11ComputeShader>>,
+    layouts: HashMap<(String, Option<(u32, u32)>, (u32, u32)), Option<ID3D11InputLayout>>,
+}
+
+impl BuiltinShaders {
+    unsafe fn skin(&mut self, dev: &ID3D11Device, path: &str, errors: &mut Vec<String>) -> Option<(ID3D11VertexShader, ID3D11GeometryShader, std::rc::Rc<Vec<u8>>)> {
+        if !self.skin.contains_key(path) {
+            let made = read(path).and_then(|bc| unsafe {
+                let mut vs = None;
+                dev.CreateVertexShader(&bc, None, Some(&mut vs)).map_err(|e| format!("{path}: {e}"))?;
+                let so = [
+                    D3D11_SO_DECLARATION_ENTRY { Stream: 0, SemanticName: s!("POSITION"), SemanticIndex: 0, StartComponent: 0, ComponentCount: 3, OutputSlot: 0 },
+                    D3D11_SO_DECLARATION_ENTRY { Stream: 0, SemanticName: s!("NORMAL"), SemanticIndex: 0, StartComponent: 0, ComponentCount: 3, OutputSlot: 0 },
+                    D3D11_SO_DECLARATION_ENTRY { Stream: 0, SemanticName: s!("TANGENT"), SemanticIndex: 0, StartComponent: 0, ComponentCount: 4, OutputSlot: 0 },
+                ];
+                let mut gs = None;
+                dev.CreateGeometryShaderWithStreamOutput(&bc, Some(&so), Some(&[40]), D3D11_SO_NO_RASTERIZED_STREAM, None, Some(&mut gs)).map_err(|e| format!("{path} stream output: {e}"))?;
+                Ok((vs.ok_or("no VS")?, gs.ok_or("no GS")?, std::rc::Rc::new(bc)))
+            });
+            if let Err(e) = &made {
+                errors.push(e.clone());
+            }
+            self.skin.insert(path.to_string(), made.ok());
+        }
+        self.skin[path].clone()
+    }
+
+    unsafe fn layout(&mut self, dev: &ID3D11Device, path: &str, bc: &[u8], weights: Option<(u32, u32)>, indices: (u32, u32), errors: &mut Vec<String>) -> Option<ID3D11InputLayout> {
+        let key = (path.to_string(), weights, indices);
+        if !self.layouts.contains_key(&key) {
+            let mut d = vec![
+                elem(s!("POSITION"), 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 0),
+                elem(s!("NORMAL"), 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 12),
+                elem(s!("TANGENT"), 0, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, 24),
+            ];
+            if let Some((off, fmt)) = weights {
+                d.push(elem(s!("BLENDWEIGHTS"), 0, DXGI_FORMAT(fmt as i32), 2, off));
+            }
+            d.push(elem(s!("BLENDINDICES"), 0, DXGI_FORMAT(indices.1 as i32), 2, indices.0));
+            let mut l = None;
+            let r = unsafe { dev.CreateInputLayout(&d, bc, Some(&mut l)) };
+            if let Err(e) = &r {
+                errors.push(format!("{path} input layout (weights {weights:?}, indices {indices:?}): {e}"));
+            }
+            self.layouts.insert(key.clone(), r.ok().and(l));
+        }
+        self.layouts[&key].clone()
+    }
+
+    unsafe fn cs(&mut self, dev: &ID3D11Device, path: &str, errors: &mut Vec<String>) -> Option<ID3D11ComputeShader> {
+        if !self.cs.contains_key(path) {
+            let made = read(path).and_then(|bc| {
+                let mut s = None;
+                unsafe { dev.CreateComputeShader(&bc, None, Some(&mut s)) }.map_err(|e| format!("{path}: {e}"))?;
+                s.ok_or_else(|| format!("{path}: no shader"))
+            });
+            if let Err(e) = &made {
+                errors.push(e.clone());
+            }
+            self.cs.insert(path.to_string(), made.ok());
+        }
+        self.cs[path].clone()
+    }
+}
+
+/// A comp's game skin pass: Unity's VS for its blend layout, and its palette buffer exactly as the game makes it
+/// (DYNAMIC, SRV, CPU write, 48 bytes a bone, no data; a float4 buffer view over it).
+unsafe fn make_skin(dev: &ID3D11Device, sh: &mut BuiltinShaders, s: &SceneSkin, errors: &mut Vec<String>) -> Option<SkinI> {
+    unsafe {
+        let (vs, gs, bc) = sh.skin(dev, &s.vs, errors)?;
+        let layout = sh.layout(dev, &s.vs, &bc, s.weights, s.indices, errors)?;
+        let bones = s.bones.max(1);
+        let palette = match &s.palette {
+            Some(p) => match read(p) {
+                Ok(b) if b.len() == bones as usize * 48 => b,
+                Ok(b) => {
+                    errors.push(format!("{p}: palette of {} bytes for {bones} bones; bind pose used", b.len()));
+                    identity_palette(bones)
+                }
+                Err(e) => {
+                    errors.push(e);
+                    identity_palette(bones)
+                }
+            },
+            None => identity_palette(bones),
+        };
+        let buf = match buffer_desc(dev, None, bones * 48, D3D11_USAGE_DYNAMIC, D3D11_BIND_SHADER_RESOURCE.0 as u32, D3D11_CPU_ACCESS_WRITE.0 as u32, 0, 0) {
+            Ok(b) => b,
+            Err(e) => {
+                errors.push(format!("bone palette: {e}"));
+                return None;
+            }
+        };
+        let vd = D3D11_SHADER_RESOURCE_VIEW_DESC {
+            Format: DXGI_FORMAT_R32G32B32A32_FLOAT,
+            ViewDimension: D3D11_SRV_DIMENSION_BUFFER,
+            Anonymous: D3D11_SHADER_RESOURCE_VIEW_DESC_0 { Buffer: D3D11_BUFFER_SRV { Anonymous1: D3D11_BUFFER_SRV_0 { FirstElement: 0 }, Anonymous2: D3D11_BUFFER_SRV_1 { NumElements: bones * 3 } } },
+        };
+        let mut srv = None;
+        if let Err(e) = dev.CreateShaderResourceView(&buf, Some(&vd), Some(&mut srv)) {
+            errors.push(format!("bone palette view: {e}"));
+            return None;
+        }
+        Some(SkinI { vs, gs, layout, bones: buf, srv: srv?, palette })
+    }
+}
+
+/// A comp's blendshape pass, its buffers exactly as the game makes them: the bind-pose stream (DEFAULT VB|SRV|UAV with
+/// data), the work buffer (DEFAULT SRV|UAV structured, stride 40, no data) and the deltas (the same, with data).
+unsafe fn make_shapes(dev: &ID3D11Device, sh: &mut BuiltinShaders, s: &SceneShapes, pos: &[u8], errors: &mut Vec<String>) -> Option<ShapesI> {
+    unsafe {
+        let cs = sh.cs(dev, &s.cs, errors)?;
+        let deltas = match read(&s.deltas) {
+            Ok(d) if !d.is_empty() && d.len() % 40 == 0 => d,
+            Ok(d) => {
+                errors.push(format!("{}: {} bytes, not 40-byte deltas", s.deltas, d.len()));
+                return None;
+            }
+            Err(e) => {
+                errors.push(e);
+                return None;
+            }
+        };
+        let made = (|| -> Result<ShapesI, String> {
+            let base = buffer_desc(dev, Some(pos), pos.len() as u32, D3D11_USAGE_DEFAULT, 0x89, 0, 0, 0)?;
+            let work = buffer_desc(dev, None, pos.len() as u32, D3D11_USAGE_DEFAULT, 0x88, 0, 0x40, 40)?;
+            let dbuf = buffer_desc(dev, Some(&deltas), deltas.len() as u32, D3D11_USAGE_DEFAULT, 0x88, 0, 0x40, 40)?;
+            let vd = D3D11_SHADER_RESOURCE_VIEW_DESC {
+                Format: DXGI_FORMAT_UNKNOWN,
+                ViewDimension: D3D11_SRV_DIMENSION_BUFFER,
+                Anonymous: D3D11_SHADER_RESOURCE_VIEW_DESC_0 { Buffer: D3D11_BUFFER_SRV { Anonymous1: D3D11_BUFFER_SRV_0 { FirstElement: 0 }, Anonymous2: D3D11_BUFFER_SRV_1 { NumElements: (deltas.len() / 40) as u32 } } },
+            };
+            let mut srv = None;
+            dev.CreateShaderResourceView(&dbuf, Some(&vd), Some(&mut srv)).map_err(|e| format!("deltas view: {e}"))?;
+            let ud = D3D11_UNORDERED_ACCESS_VIEW_DESC {
+                Format: DXGI_FORMAT_UNKNOWN,
+                ViewDimension: D3D11_UAV_DIMENSION_BUFFER,
+                Anonymous: D3D11_UNORDERED_ACCESS_VIEW_DESC_0 { Buffer: D3D11_BUFFER_UAV { FirstElement: 0, NumElements: (pos.len() / 40) as u32, Flags: 0 } },
+            };
+            let mut uav = None;
+            dev.CreateUnorderedAccessView(&work, Some(&ud), Some(&mut uav)).map_err(|e| format!("work view: {e}"))?;
+            Ok(ShapesI { cs: cs.clone(), base, work, deltas: dbuf, deltas_srv: srv.ok_or("no view")?, work_uav: uav.ok_or("no view")?, dispatch: s.dispatch.clone() })
+        })();
+        match made {
+            Ok(m) => Some(m),
+            Err(e) => {
+                errors.push(format!("blendshape pass: {e}"));
+                None
+            }
+        }
     }
 }
 
@@ -722,6 +990,8 @@ impl GameShaders {
 unsafe fn load_scene(dev: &ID3D11Device, ctx: &ID3D11DeviceContext, t: &SceneFile, texels: &mut Texels, game_shaders: bool) -> Result<(Scene, Vec<String>), String> {
     let mut comps = Vec::new();
     let mut positions: Vec<Vec<u8>> = Vec::new();
+    let mut builtin = BuiltinShaders::default();
+    let mut errors = Vec::new();
     for c in &t.comps {
         let pos = read(&c.pos)?;
         let tex = read(&c.tex)?;
@@ -740,6 +1010,9 @@ unsafe fn load_scene(dev: &ID3D11Device, ctx: &ID3D11DeviceContext, t: &SceneFil
                 draw_prev: buffer(dev, None, pos.len() as u32, 0x19)?,
                 vcount: (pos.len() / 40) as u32,
                 uv0: c.uv0,
+                skin: c.skin.as_ref().and_then(|x| make_skin(dev, &mut builtin, x, &mut errors)),
+                // the pass writes the stream the skin pass reads: only for the DYNAMIC one
+                shapes: if c.dynamic { c.shapes.as_ref().and_then(|x| make_shapes(dev, &mut builtin, x, &pos, &mut errors)) } else { None },
             });
         }
         let _ = &c.name;
@@ -774,10 +1047,40 @@ unsafe fn load_scene(dev: &ID3D11Device, ctx: &ID3D11DeviceContext, t: &SceneFil
         })
         .collect();
     let game_count = draws.iter().filter(|d| d.game.is_some()).count();
-    let own = comps.iter().flat_map(|c: &Comp| [&c.pos, &c.tex, &c.blend, &c.ib, &c.draw, &c.draw_prev]).map(|b| b.as_raw() as usize).collect();
+    let shape_cb = if comps.iter().any(|c| c.shapes.is_some()) {
+        match unsafe { buffer_desc(dev, None, 16, D3D11_USAGE_DYNAMIC, D3D11_BIND_CONSTANT_BUFFER.0 as u32, D3D11_CPU_ACCESS_WRITE.0 as u32, 0, 0) } {
+            Ok(b) => Some(b),
+            Err(e) => {
+                errors.push(format!("blendshape constants: {e}"));
+                None
+            }
+        }
+    } else {
+        None
+    };
+    if shape_cb.is_none() {
+        for c in &mut comps {
+            c.shapes = None;
+        }
+    }
+    let game_skins = comps.iter().filter(|c| c.skin.is_some()).count();
+    let game_shapes = comps.iter().filter(|c| c.shapes.is_some()).count();
+    let mut own: std::collections::HashSet<usize> = comps.iter().flat_map(|c: &Comp| [&c.pos, &c.tex, &c.blend, &c.ib, &c.draw, &c.draw_prev]).map(|b| b.as_raw() as usize).collect();
+    for c in &comps {
+        if let Some(k) = &c.skin {
+            own.insert(k.bones.as_raw() as usize);
+        }
+        if let Some(k) = &c.shapes {
+            own.extend([&k.base, &k.work, &k.deltas].map(|b| b.as_raw() as usize));
+        }
+    }
+    if let Some(b) = &shape_cb {
+        own.insert(b.as_raw() as usize);
+    }
+    errors.extend(gs.errors);
     // framed on what is drawn with colour (helper and effect meshes can sit far off)
     let coloured: Vec<Vec<u8>> = positions.into_iter().enumerate().filter(|(i, _)| t.draws.iter().any(|d| d.comp == *i && d.color)).map(|(_, p)| p).collect();
-    Ok((Scene { comps, draws, table_tex, own, framing: framing(&coloured), texels: texel_count, game_shaders: game_count }, gs.errors))
+    Ok((Scene { comps, draws, table_tex, own, framing: framing(&coloured), texels: texel_count, game_shaders: game_count, shape_cb, game_skins, game_shapes }, errors))
 }
 
 /// A camera for debug pictures, from the scene's own vertices: up = the longest robust extent.
@@ -906,6 +1209,9 @@ struct Host {
     rs: ID3D11RasterizerState,
     bs_off: ID3D11BlendState,
     cb: ID3D11Buffer,
+    /// Unity's per-draw constants (UnityPerDraw, 464 bytes) at vs-cb1 of every colour draw, for mods that read the
+    /// object's matrices there: object space is the scene's (identity matrices), as the bind pose is.
+    per_draw: Option<ID3D11Buffer>,
     vp: D3D11_VIEWPORT,
     scene: Option<Scene>,
     frames: u64,
@@ -1024,6 +1330,7 @@ impl Host {
             let cbd = D3D11_BUFFER_DESC { ByteWidth: 64, Usage: D3D11_USAGE_DEFAULT, BindFlags: D3D11_BIND_CONSTANT_BUFFER.0 as u32, ..Default::default() };
             let mut cb = None;
             dev.CreateBuffer(&cbd, None, Some(&mut cb)).map_err(|e| e.to_string())?;
+            let per_draw = buffer_desc(&dev, Some(&unity_per_draw()), 464, D3D11_USAGE_DYNAMIC, D3D11_BIND_CONSTANT_BUFFER.0 as u32, D3D11_CPU_ACCESS_WRITE.0 as u32, 0, 0).ok();
             let vp = D3D11_VIEWPORT { TopLeftX: 0.0, TopLeftY: 0.0, Width: size as f32, Height: size as f32, MinDepth: 0.0, MaxDepth: 1.0 };
             let real = match real_shaders(&dev, &vs_color_bc, &ps_color_bc) {
                 Ok(r) => Some(r),
@@ -1035,7 +1342,7 @@ impl Host {
             let h = Host {
                 t0, sc, dev, ctx, vs_skin: vs_skin.unwrap(), gs_so: gs_so.unwrap(), vs_color: vs_color.unwrap(), vs_color_bc, ps_color: ps_color.unwrap(),
                 skin_layout: skin_layout.unwrap(), color_layouts: HashMap::new(), dummy, samp: samp.unwrap(), rt_tex, rt_desc, rtv: rtv.unwrap(),
-                dsv: dsv.unwrap(), dss: dss.unwrap(), dss_nowrite: dss_nowrite.unwrap(), rs: rs.unwrap(), bs_off: bs_off.unwrap(), cb: cb.unwrap(), vp, scene: None, frames: 0, known_tex: HashMap::new(),
+                dsv: dsv.unwrap(), dss: dss.unwrap(), dss_nowrite: dss_nowrite.unwrap(), rs: rs.unwrap(), bs_off: bs_off.unwrap(), cb: cb.unwrap(), per_draw, vp, scene: None, frames: 0, known_tex: HashMap::new(),
                 texels: HashMap::new(), real,
             };
             h.log(&format!("XXMI loaded, device created through it; real context at +0x{at:x}, game shaders {}", if h.real.is_some() { "on" } else { "off" }));
@@ -1076,21 +1383,58 @@ impl Host {
                 ctx.UpdateSubresource(&self.cb, 0, None, sc.framing.as_ptr() as _, 0, 0);
                 ctx.ClearRenderTargetView(&self.rtv, &[0.06, 0.06, 0.07, 1.0]);
                 ctx.ClearDepthStencilView(&self.dsv, D3D11_CLEAR_DEPTH.0 as u32, 1.0, 0);
-                // the skinning pass: one stream-output Draw per component, as the game does
+                // the skinning pass: one stream-output Draw per component, as the game does: its palette refilled,
+                // its blendshapes added into the stream it reads, then Unity's skinning VS (or the helper's own)
                 for c in &sc.comps {
-                    ctx.IASetInputLayout(&self.skin_layout);
+                    if let Some(k) = &c.skin {
+                        refill(ctx, &k.bones, &k.palette);
+                    }
+                    if let (Some(k), Some(cb)) = (&c.shapes, &sc.shape_cb) {
+                        ctx.CopyResource(&k.work, &k.base);
+                        for &(first, count, weight) in &k.dispatch {
+                            let mut consts = [0u8; 16];
+                            consts[0..4].copy_from_slice(&first.to_le_bytes());
+                            consts[4..8].copy_from_slice(&count.to_le_bytes());
+                            consts[8..12].copy_from_slice(&weight.to_le_bytes());
+                            refill(ctx, cb, &consts);
+                            ctx.CSSetConstantBuffers(0, Some(&[Some(cb.clone())]));
+                            ctx.CSSetShaderResources(0, Some(&[Some(k.deltas_srv.clone())]));
+                            ctx.CSSetUnorderedAccessViews(0, 1, Some(&Some(k.work_uav.clone())), None);
+                            ctx.CSSetShader(&k.cs, None);
+                            ctx.Dispatch(count.div_ceil(64), 1, 1);
+                        }
+                        let no_uav: Option<ID3D11UnorderedAccessView> = None;
+                        ctx.CSSetUnorderedAccessViews(0, 1, Some(&no_uav), None);
+                        ctx.CSSetShaderResources(0, Some(&[None]));
+                        ctx.CSSetShader(None, None);
+                        ctx.CopyResource(&c.pos, &k.work);
+                    }
                     ctx.IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_POINTLIST);
                     let vbs = [Some(c.pos.clone()), Some(c.tex.clone()), Some(c.blend.clone())];
                     let strides = [40u32, c.tex_stride, c.blend_stride];
                     ctx.IASetVertexBuffers(0, 3, Some(vbs.as_ptr()), Some(strides.as_ptr()), Some([0u32; 3].as_ptr()));
-                    ctx.VSSetShader(&self.vs_skin, None);
-                    ctx.GSSetShader(&self.gs_so, None);
+                    match &c.skin {
+                        Some(k) => {
+                            ctx.IASetInputLayout(&k.layout);
+                            ctx.VSSetShader(&k.vs, None);
+                            ctx.VSSetShaderResources(0, Some(&[Some(k.srv.clone())]));
+                            ctx.GSSetShader(&k.gs, None);
+                        }
+                        None => {
+                            ctx.IASetInputLayout(&self.skin_layout);
+                            ctx.VSSetShader(&self.vs_skin, None);
+                            ctx.GSSetShader(&self.gs_so, None);
+                        }
+                    }
                     ctx.PSSetShader(None, None);
                     ctx.SOSetTargets(1, Some([Some(c.draw.clone())].as_ptr()), Some([0u32].as_ptr()));
                     ctx.Draw(c.vcount, 0);
                     let none: [Option<ID3D11Buffer>; 1] = [None];
                     ctx.SOSetTargets(1, Some(none.as_ptr()), Some([0u32].as_ptr()));
                     ctx.GSSetShader(None, None);
+                    if c.skin.is_some() {
+                        ctx.VSSetShaderResources(0, Some(&[None]));
+                    }
                 }
                 // the colour draws, one per submesh, the material's textures in the family's slots
                 for (di, d) in sc.draws.iter().enumerate() {
@@ -1117,6 +1461,9 @@ impl Host {
                     }
                     ctx.VSSetConstantBuffers(13, Some(&[Some(self.cb.clone())]));
                     ctx.PSSetConstantBuffers(13, Some(&[Some(self.cb.clone())]));
+                    if let Some(pd) = &self.per_draw {
+                        ctx.VSSetConstantBuffers(1, Some(&[Some(pd.clone())]));
+                    }
                     ctx.PSSetSamplers(0, Some(&[Some(self.samp.clone())]));
                     ctx.RSSetState(&self.rs);
                     ctx.RSSetViewports(Some(&[self.vp]));
@@ -1176,16 +1523,16 @@ impl Host {
                 self.frame(&[])?;
             }
         }
-        let notes: Vec<&str> = [sf.bones.is_some().then_some("bone palette given but not used yet")].into_iter().flatten().collect();
-        let (texels, game_shaders) = self.scene.as_ref().map_or((0, 0), |s| (s.texels, s.game_shaders));
+        let notes: Vec<&str> = Vec::new();
+        let (texels, game_shaders, game_skins, game_shapes) = self.scene.as_ref().map_or((0, 0, 0, 0), |s| (s.texels, s.game_shaders, s.game_skins, s.game_shapes));
         self.log(&format!(
-            "opened {scene} ({} comps, {} draws, {} textures, {texels} with the game's texels, {game_shaders} draws with game shaders) in {} ms",
+            "opened {scene} ({} comps, {} draws, {} textures, {texels} with the game's texels, {game_shaders} draws with game shaders, {game_skins} comps with the game's skinning, {game_shapes} with blendshapes) in {} ms",
             sf.comps.len(),
             sf.draws.len(),
             sf.textures.len(),
             t.elapsed().as_millis()
         ));
-        Ok(serde_json::json!({ "ms": t.elapsed().as_millis() as u64, "reload_ms": t_reload as u64, "notes": notes, "texels": texels, "game_shaders": game_shaders }))
+        Ok(serde_json::json!({ "ms": t.elapsed().as_millis() as u64, "reload_ms": t_reload as u64, "notes": notes, "texels": texels, "game_shaders": game_shaders, "game_skins": game_skins, "game_shapes": game_shapes }))
     }
 
     unsafe fn keys(&mut self, presses: &[Vec<u8>]) -> Result<serde_json::Value, String> {

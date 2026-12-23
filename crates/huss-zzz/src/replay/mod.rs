@@ -6,10 +6,13 @@
 //! caller falls back to the ini reader (`mesh`). Which path ran is written to `<replay>\replay.log` and stderr.
 //! `HUSS_ZZZ_REPLAY=0` turns it off.
 
+pub mod builtin;
 pub mod capture;
 pub mod gamefiles;
 pub mod helper;
 pub mod keys;
+pub mod pose;
+pub mod prefab;
 pub mod table;
 pub mod xxmi;
 
@@ -328,11 +331,17 @@ fn write_scene(table: &Table, dir: &Path, comps: &[usize], mod_hashes: &HashSet<
         c.layout.iter().find(|l| l.0 == "TEXCOORD0").or_else(|| c.layout.iter().find(|l| l.0.starts_with("TEXCOORD"))).map_or((0, false), |l| (l.1, l.2 == "f16"))
     };
     let p = |c: &str, k: &str| Table::bin(dir, c, k).to_string_lossy().into_owned();
+    // the game's skin pass per comp (its skinning shader, palette, blendshape pass), in the pose replayed
+    let skin = pose::scene_skin(table, dir, comps, &pose::chosen(&table.agent));
     let sc = serde_json::json!({
-        "comps": comps.iter().map(|&i| {
+        "comps": comps.iter().zip(&skin).map(|(&i, sk)| {
             let c = &table.comps[i];
-            serde_json::json!({ "name": c.name, "pos": p(&c.name, "pos"), "dynamic": c.dynamic, "tex": p(&c.name, "tex"), "tex_stride": c.tex_stride,
-                "blend": p(&c.name, "blend"), "blend_stride": c.blend_stride, "ib": p(&c.name, "ib"), "ib32": c.ib32, "uv0": uv0(c) })
+            let mut v = serde_json::json!({ "name": c.name, "pos": p(&c.name, "pos"), "dynamic": c.dynamic, "tex": p(&c.name, "tex"), "tex_stride": c.tex_stride,
+                "blend": p(&c.name, "blend"), "blend_stride": c.blend_stride, "ib": p(&c.name, "ib"), "ib32": c.ib32, "uv0": uv0(c) });
+            for (k, x) in sk.as_object().into_iter().flatten() {
+                v[k] = x.clone();
+            }
+            v
         }).collect::<Vec<_>>(),
         "draws": draws.iter().map(|&i| {
             let d = &table.draws[i];

@@ -396,9 +396,10 @@ fn alt(names: impl IntoIterator<Item = impl AsRef<str>>) -> String {
     format!("^({})$", v.join("|"))
 }
 
-/// Reads the game's texels for the table's textures and its materials' shaders, from the game files staged in `inp`
-/// (`work` is scratch space). Writes texel files into `dir/raw` and shader bytecode into the shader cache.
-pub fn compute(table: &Table, dir: &Path, inp: &Path, work: &Path, blocks: &Path) -> Result<Extras, String> {
+/// Reads the game's texels for the table's textures and its materials' shaders, from the game files staged in
+/// `inputs` (a texture or material in several: the first folder's) (`work` is scratch space). Writes texel files into
+/// `dir/raw` and shader bytecode into the shader cache.
+pub fn compute(table: &Table, dir: &Path, inputs: &[PathBuf], work: &Path, blocks: &Path) -> Result<Extras, String> {
     let quiet = |_: &str| {};
     let exe = extract::tool(&quiet)?;
     let texel_exe = texel_tool(&quiet)?;
@@ -424,13 +425,28 @@ pub fn compute(table: &Table, dir: &Path, inp: &Path, work: &Path, blocks: &Path
             }
         }
     }
-    let texels = work.join("texels");
-    let matraw = work.join("matraw");
+    let texels: Vec<PathBuf> = (0..inputs.len()).map(|i| work.join(format!("texels{i}"))).collect();
+    let matraw: Vec<PathBuf> = (0..inputs.len()).map(|i| work.join(format!("matraw{i}"))).collect();
     let shin = work.join("shin");
     let shraw = work.join("shraw");
+    let filled = |d: &Path| std::fs::read_dir(d).is_ok_and(|mut r| r.next().is_some());
     let r: Vec<Result<(), String>> = std::thread::scope(|s| {
-        let a = s.spawn(|| if tex_names.is_empty() { Ok(()) } else { extract::run_args(&texel_exe, inp, &texels, &["--types", "Texture2D", "--names", &alt(&tex_names)]) });
-        let b = s.spawn(|| if mat_names.is_empty() { Ok(()) } else { extract::run_args(&exe, inp, &matraw, &["--types", "Material", "--names", &alt(&mat_names), "--export_type", "Raw"]) });
+        let a = s.spawn(|| -> Result<(), String> {
+            for (inp, out) in inputs.iter().zip(&texels) {
+                if !tex_names.is_empty() && filled(inp) {
+                    extract::run_args(&texel_exe, inp, out, &["--types", "Texture2D", "--names", &alt(&tex_names)])?;
+                }
+            }
+            Ok(())
+        });
+        let b = s.spawn(|| -> Result<(), String> {
+            for (inp, out) in inputs.iter().zip(&matraw) {
+                if !mat_names.is_empty() && filled(inp) {
+                    extract::run_args(&exe, inp, out, &["--types", "Material", "--names", &alt(&mat_names), "--export_type", "Raw"])?;
+                }
+            }
+            Ok(())
+        });
         let c = s.spawn(|| -> Result<(), String> {
             if want_sh.is_empty() {
                 return Ok(());
@@ -473,7 +489,14 @@ pub fn compute(table: &Table, dir: &Path, inp: &Path, work: &Path, blocks: &Path
         ex.notes.push(format!("shaders: {e}"));
     }
     // texels: one file per texture, compressed when that saves a fair share
-    let files: HashMap<String, PathBuf> = extract::files_with(&texels, "tex").into_iter().filter_map(|p| Some((p.file_stem()?.to_str()?.to_string(), p))).collect();
+    let mut files: HashMap<String, PathBuf> = HashMap::new();
+    for t in &texels {
+        for p in extract::files_with(t, "tex") {
+            if let Some(n) = p.file_stem().and_then(|s| s.to_str()) {
+                files.entry(n.to_string()).or_insert(p);
+            }
+        }
+    }
     let raw_dir = dir.join("raw");
     let _ = std::fs::remove_dir_all(&raw_dir);
     std::fs::create_dir_all(&raw_dir).map_err(|e| format!("{}: {e}", raw_dir.display()))?;
@@ -498,16 +521,20 @@ pub fn compute(table: &Table, dir: &Path, inp: &Path, work: &Path, blocks: &Path
             Err(e) => ex.notes.push(format!("{n}: {e}")),
         }
     }
-    let _ = std::fs::remove_dir_all(&texels);
+    for t in &texels {
+        let _ = std::fs::remove_dir_all(t);
+    }
     // each colour draw's game VS/PS: its material's shader and keywords
     let mut mats: HashMap<String, (i64, Vec<String>)> = HashMap::new();
-    for f in extract::files_with(&matraw, "dat") {
-        if let Some((name, pid, mut kw)) = std::fs::read(&f).ok().as_deref().and_then(material_raw) {
-            kw.sort();
-            mats.entry(name).or_insert((pid, kw));
+    for m in &matraw {
+        for f in extract::files_with(m, "dat") {
+            if let Some((name, pid, mut kw)) = std::fs::read(&f).ok().as_deref().and_then(material_raw) {
+                kw.sort();
+                mats.entry(name).or_insert((pid, kw));
+            }
         }
+        let _ = std::fs::remove_dir_all(m);
     }
-    let _ = std::fs::remove_dir_all(&matraw);
     let _ = std::fs::remove_dir_all(&shraw);
     let mut unknown: BTreeMap<String, u32> = BTreeMap::new();
     for (i, d) in table.draws.iter().enumerate() {
