@@ -25,6 +25,8 @@ pub struct Section {
 #[derive(Debug, Clone, Default)]
 pub struct Ini {
     pub sections: Vec<Section>,
+    /// The comments above the first section (where modders list their keys: "Alt + . : Cycle Stockings (...)").
+    pub head: Vec<String>,
     /// Lower-case section name -> index.
     by_name: HashMap<String, usize>,
 }
@@ -38,8 +40,9 @@ impl Ini {
                 continue;
             }
             if let Some(c) = line.strip_prefix(';') {
-                if let Some(s) = ini.sections.last_mut() {
-                    s.lines.push(Line::Comment(c.trim().to_string()));
+                match ini.sections.last_mut() {
+                    Some(s) => s.lines.push(Line::Comment(c.trim().to_string())),
+                    None => ini.head.push(c.trim().to_string()),
                 }
                 continue;
             }
@@ -94,7 +97,7 @@ impl Ini {
                 if let Some(&s0) = start.get(&var) {
                     vals.insert(0, s0);
                 }
-                let label = key_label(s);
+                let label = self.key_label(&s.name);
                 match out.iter_mut().find(|t| t.var == var) {
                     Some(t) => t.values.extend(vals),
                     None => out.push(Toggle { var, label, start: f64::NAN, values: vals, names: Vec::new() }),
@@ -110,7 +113,27 @@ impl Ini {
 
     /// What a [Key...] section does, for its toggle's label.
     pub fn key_label(&self, section: &str) -> String {
-        self.section(section).map(key_label).unwrap_or_else(|| pretty(section))
+        let Some(s) = self.section(section) else { return pretty(section) };
+        if let Some(c) = s.lines.iter().find_map(|l| match l {
+            Line::Comment(c) => object_name(c).filter(|c| c.len() < 32),
+            _ => None,
+        }) {
+            return c;
+        }
+        // the mod's own name the key sections all start with goes ("KeyEldredaZhulongBambooRow0" -> "Row0")
+        let keys: Vec<&str> = self.sections.iter().map(|s| s.name.as_str()).filter(|n| n.to_lowercase().starts_with("key") && self.get(n, "key").is_some()).collect();
+        let mut name = s.name.as_str();
+        if keys.len() >= 2 && keys.iter().any(|k| k.eq_ignore_ascii_case(name)) {
+            let first = keys[0].as_bytes();
+            let common = keys.iter().map(|k| k.bytes().zip(first).take_while(|(a, b)| a.eq_ignore_ascii_case(b)).count()).min().unwrap_or(0);
+            // cut where a word starts, leaving a name
+            let cut = (4..=common.min(name.len().saturating_sub(1))).rev().find(|&i| name.is_char_boundary(i) && name[i..].starts_with(|c: char| c.is_uppercase() || c.is_ascii_digit() || c == '_'));
+            if let Some(i) = cut {
+                name = &name[i..];
+                return pretty(name.trim_start_matches('_'));
+            }
+        }
+        key_label(s)
     }
 
     /// The `if` / `elif` conditions of the sections that can change the model: (section, line, condition).
@@ -178,7 +201,36 @@ impl Ini {
                 notes.insert(vars[0].clone(), (None, names));
             }
         }
+        // what the modder's list of keys says the key does ("Alt + . : Cycle Stockings (Black / Torn / Bare)")
+        let bound = self.binding_notes();
         for t in &mut out {
+            if let Some((label, names)) = bound.get(&t.var) {
+                if notes.get(&t.var).is_none_or(|n| n.0.is_none())
+                    && let Some(l) = label
+                {
+                    t.label = l.clone();
+                }
+                for (v, n) in names {
+                    if let Some(i) = t.values.iter().position(|x| (x - v).abs() < 1e-9)
+                        && t.names[i].starts_with("Option ")
+                    {
+                        t.names[i] = n.clone();
+                    }
+                }
+            }
+        }
+        for t in &mut out {
+            if bound.get(&t.var).is_some_and(|b| b.0.is_some()) && notes.get(&t.var).is_none_or(|n| n.0.is_none()) {
+                // named by the key list; its value names from the notes still apply
+                if let Some((_, names)) = notes.get(&t.var) {
+                    for (v, n) in names {
+                        if let Some(i) = t.values.iter().position(|x| (x - v).abs() < 1e-9) {
+                            t.names[i] = n.clone();
+                        }
+                    }
+                }
+                continue;
+            }
             if let Some((label, names)) = notes.get(&t.var) {
                 if let Some(l) = label {
                     t.label = l.clone();
@@ -194,15 +246,105 @@ impl Ini {
                 t.label = pretty(&t.var);
             }
         }
-        // an on/off key that names only what it turns on
+        // an on/off key that names only what it turns on (and, named only by its key, is named after that)
         for t in &mut out {
-            if t.values == [0.0, 1.0] && t.names[0] == "Option 1" && t.names[1] != "Option 2" {
-                t.names[0] = "Off".into();
+            if t.values == [0.0, 1.0] {
+                let unnamed = |n: &str| n.starts_with("Option ");
+                let one = match (unnamed(&t.names[0]), unnamed(&t.names[1])) {
+                    (true, false) => Some(1),
+                    (false, true) => Some(0),
+                    _ => None,
+                };
+                if let Some(on) = one {
+                    if generic_key(&t.label) || generic_key(&pretty(&t.var)) && t.label.eq_ignore_ascii_case(&pretty(&t.var)) {
+                        t.label = t.names[on].clone();
+                        t.names[on] = "On".into();
+                    }
+                    t.names[1 - on] = "Off".into();
+                } else if unnamed(&t.names[0]) && unnamed(&t.names[1]) {
+                    // two states the mod does not name: what each draws tells on from off
+                    let (a, b) = (self.drawn_by(&t.var, 0.0), self.drawn_by(&t.var, 1.0));
+                    let hide = ["hide", "remove", "no ", "disable", "without"].iter().any(|w| t.label.to_lowercase().starts_with(w) || t.var.starts_with(w.trim()));
+                    let on = if a > b { 0 } else { 1 };
+                    let on = if hide { 1 - on } else { on };
+                    t.names[on] = "On".into();
+                    t.names[1 - on] = "Off".into();
+                }
             }
         }
         out.retain(|t| t.values.len() > 1);
         for t in &mut out {
             tidy(t);
+        }
+        out
+    }
+
+    /// How much drawing the branches for `$var == v` do: each draw counts one, each `ib = null` / skip takes one off.
+    fn drawn_by(&self, var: &str, v: f64) -> i32 {
+        let want = format!("${var}=={}", fmt(v));
+        let truthy = format!("${var}");
+        let mut score = 0;
+        for (si, li, c) in self.drawn_conds() {
+            let c = c.to_lowercase().replace(' ', "");
+            if !(c == want || (v != 0.0 && c == truthy) || (v == 0.0 && c == format!("!{truthy}"))) {
+                continue;
+            }
+            let mut depth = 0;
+            for l in &self.sections[si].lines[li + 1..] {
+                match l {
+                    Line::If(_) => depth += 1,
+                    Line::EndIf if depth == 0 => break,
+                    Line::EndIf => depth -= 1,
+                    Line::ElseIf(_) | Line::Else if depth == 0 => break,
+                    Line::Set(k, val) => {
+                        let k = k.trim().to_lowercase();
+                        let val = val.trim().to_lowercase();
+                        if k.starts_with("drawindexed") || k == "draw" {
+                            score += 1;
+                        } else if (k == "ib" && val == "null") || (k == "handling" && val == "skip") {
+                            score -= 1;
+                        } else if k == "run" && val.contains("draw") {
+                            score += 1;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        score
+    }
+
+    /// What the modder's list of keys (the comments, most often at the top) says each key does, by the variable the
+    /// key sets: "Alt + . : Cycle Stockings (20D Black / Torn / Bare)" over `key = alt VK_OEM_PERIOD`,
+    /// `$stocking = 0,1,2` -> stocking: (Some("Stockings"), [(0, "20D Black"), (1, "Torn"), (2, "Bare")]).
+    fn binding_notes(&self) -> HashMap<String, (Option<String>, Vec<(f64, String)>)> {
+        let comments: Vec<&str> = self.head.iter().map(String::as_str).chain(self.sections.iter().flat_map(|s| s.lines.iter().filter_map(|l| match l {
+            Line::Comment(c) => Some(c.as_str()),
+            _ => None,
+        }))).collect();
+        let mut out = HashMap::new();
+        if comments.is_empty() {
+            return out;
+        }
+        for s in self.sections.iter().filter(|s| s.name.to_lowercase().starts_with("key")) {
+            let Some(key) = self.get(&s.name, "key") else { continue };
+            let sets: Vec<(String, Vec<f64>)> = s.lines.iter().filter_map(|l| match l {
+                Line::Set(k, v) => k.trim().strip_prefix('$').map(|n| (n.to_lowercase(), v.split(',').filter_map(|x| x.trim().parse().ok()).collect())),
+                _ => None,
+            }).collect();
+            let [(var, listed)] = sets.as_slice() else { continue };
+            let Some(said) = comments.iter().find_map(|c| key_said(c, key)) else { continue };
+            let (label, names) = describe(&said);
+            let mut named: Vec<(f64, String)> = Vec::new();
+            if !names.is_empty() && names.iter().all(|n| n.0.is_some()) {
+                // numbered by the modder ("0=Red, 1=White"): by number
+                named = names.into_iter().filter_map(|(v, n)| Some((v?, n))).filter(|(v, _)| listed.contains(v)).collect();
+            } else if !names.is_empty() && names.len() == listed.len() {
+                named = listed.iter().copied().zip(names.into_iter().map(|n| n.1)).collect();
+            }
+            if label.is_some() || !named.is_empty() {
+                out.insert(var.clone(), (label, named));
+            }
         }
         out
     }
@@ -317,6 +459,196 @@ impl Ini {
         let start = self.constants();
         set.into_iter().filter(|(n, v)| v.len() == 1 && v[0] != 0.0 && reset.contains(n) && start.get(n).is_none_or(|&s| s == 0.0)).map(|(n, v)| (n, v[0])).collect()
     }
+}
+
+/// The ways a modder writes a `key =` binding in a note, squeezed (lower case, no spaces): `no_ctrl alt VK_OEM_PERIOD`
+/// -> ["alt+.", "alt+period"]. Empty for a binding with a controller button or a key Huss does not know.
+fn binding_forms(key: &str) -> Vec<String> {
+    let mut mods: Vec<&str> = Vec::new();
+    let mut main: Option<Vec<String>> = None;
+    for tok in key.split_whitespace() {
+        let t = tok.to_lowercase();
+        if t.starts_with("no_") {
+            continue;
+        }
+        match t.as_str() {
+            "ctrl" | "lctrl" | "rctrl" | "control" => mods.push("ctrl"),
+            "shift" | "lshift" | "rshift" => mods.push("shift"),
+            "alt" | "lalt" | "ralt" | "menu" => mods.push("alt"),
+            _ => {
+                if main.is_some() {
+                    return Vec::new();
+                }
+                let k = t.strip_prefix("vk_").unwrap_or(&t);
+                let names: Vec<&str> = match k {
+                    "oem_period" => vec![".", "period"],
+                    "oem_comma" => vec![",", "comma"],
+                    "oem_1" => vec![";", "semicolon"],
+                    "oem_2" => vec!["/", "slash"],
+                    "oem_3" => vec!["`", "~", "tilde", "grave"],
+                    "oem_4" => vec!["[", "leftbracket"],
+                    "oem_5" => vec!["\\", "backslash"],
+                    "oem_6" => vec!["]", "rightbracket"],
+                    "oem_7" => vec!["'", "quote", "apostrophe"],
+                    "oem_minus" | "subtract" => vec!["-", "minus"],
+                    "oem_plus" => vec!["=", "plus", "equals"],
+                    "add" => vec!["numpad+", "num+"],
+                    "up" => vec!["up", "uparrow", "\u{2191}"],
+                    "down" => vec!["down", "downarrow", "\u{2193}"],
+                    "left" => vec!["left", "leftarrow", "\u{2190}"],
+                    "right" => vec!["right", "rightarrow", "\u{2192}"],
+                    "return" => vec!["enter", "return"],
+                    "space" => vec!["space"],
+                    "tab" => vec!["tab"],
+                    "back" => vec!["backspace"],
+                    "insert" => vec!["insert", "ins"],
+                    "delete" => vec!["delete", "del"],
+                    "home" => vec!["home"],
+                    "end" => vec!["end"],
+                    "prior" => vec!["pageup", "pgup"],
+                    "next" => vec!["pagedown", "pgdn"],
+                    _ => Vec::new(),
+                };
+                let mut forms: Vec<String> = names.iter().map(|s| s.to_string()).collect();
+                // a key written as its own character (`key = ,`)
+                if forms.is_empty() && k.chars().count() == 1 && k.chars().all(|c| c.is_ascii_punctuation()) {
+                    let alias = match k {
+                        "." => "period",
+                        "," => "comma",
+                        ";" => "semicolon",
+                        "/" => "slash",
+                        "[" => "leftbracket",
+                        "]" => "rightbracket",
+                        "-" => "minus",
+                        "=" => "equals",
+                        "'" => "quote",
+                        _ => k,
+                    };
+                    forms.extend([k.to_string(), alias.to_string()]);
+                }
+                if let Some(n) = k.strip_prefix("numpad") {
+                    forms.extend([format!("numpad{n}"), format!("num{n}"), format!("kp{n}"), format!("np{n}")]);
+                } else if forms.is_empty() && (k.len() == 1 && k.chars().all(|c| c.is_ascii_alphanumeric()) || (k.starts_with('f') && k.len() <= 3 && k[1..].parse::<u8>().is_ok())) {
+                    forms.push(k.to_string());
+                }
+                if forms.is_empty() {
+                    return Vec::new();
+                }
+                main = Some(forms);
+            }
+        }
+    }
+    let Some(main) = main else { return Vec::new() };
+    let mut orders: Vec<Vec<&str>> = vec![mods.clone()];
+    if mods.len() == 2 {
+        orders.push(vec![mods[1], mods[0]]);
+    }
+    let mut out = Vec::new();
+    for o in &orders {
+        let pre: String = o.iter().map(|m| format!("{m}+")).collect();
+        for k in &main {
+            out.push(format!("{pre}{k}"));
+        }
+    }
+    out
+}
+
+/// What note `c` says about the key `key` (the text after its binding: "Alt + . : Cycle Stockings (...)" ->
+/// "Cycle Stockings (...)"), when it names that binding. A binding of one key with no modifier must start the note.
+fn key_said(c: &str, key: &str) -> Option<String> {
+    let forms = binding_forms(key);
+    if forms.is_empty() {
+        return None;
+    }
+    // squeezed, with each character's place in the note
+    let mut sq = String::new();
+    let mut at: Vec<usize> = Vec::new();
+    for (i, ch) in c.char_indices() {
+        if !ch.is_whitespace() {
+            for l in ch.to_lowercase() {
+                sq.push(l);
+                at.push(i);
+            }
+        }
+    }
+    let lead = sq.len() - sq.trim_start_matches(['-', '*', '\u{2022}', '>', '#', '(', '[']).len();
+    for f in &forms {
+        let bare = !f.contains('+');
+        let mut from = 0;
+        while let Some(p) = sq[from..].find(f.as_str()).map(|p| p + from) {
+            from = p + 1;
+            let end = p + f.len();
+            if bare && p != lead {
+                continue;
+            }
+            // not part of a longer word or binding ("alt+.." / "ctrl+alt+." for "alt+.", "f1" in "f10")
+            let before_ok = p == 0 || !sq[..p].ends_with(|ch: char| ch.is_alphanumeric() || ch == '+');
+            let next = sq[end..].chars().next();
+            let after_ok = next.is_some_and(|ch| matches!(ch, ':' | '-' | '=' | '\u{2192}' | '>' | ')' | ']' | '|' | '\u{ff1a}') || (!f.ends_with(char::is_alphanumeric) && ch.is_alphabetic()));
+            if !before_ok || !after_ok {
+                continue;
+            }
+            let Some(&i) = at.get(end) else { continue };
+            let sep = |ch: char| matches!(ch, ':' | '-' | '=' | '>' | ')' | ']' | '|' | '\u{2192}' | '\u{ff1a}') || ch.is_whitespace();
+            let mut rest = c[i..].trim_start_matches(sep);
+            // "[;] key : ..."
+            for w in ["keys", "key", "button"] {
+                if rest.len() > w.len() && rest[..w.len()].eq_ignore_ascii_case(w) && rest[w.len()..].trim_start().starts_with([':', '-', '=', '\u{2192}']) {
+                    rest = rest[w.len()..].trim_start_matches(sep);
+                }
+            }
+            if !rest.is_empty() {
+                return Some(rest.to_string());
+            }
+        }
+    }
+    None
+}
+
+/// A key's note made into a label and value names: "Cycle Stockings (20D Black / Torn / Bare)" -> ("Stockings",
+/// ["20D Black", "Torn", "Bare"]), each with the value it names when the modder numbered it ("0=Red, 1=White"). The
+/// label only when it is short; names only from a list in brackets.
+fn describe(said: &str) -> (Option<String>, Vec<(Option<f64>, String)>) {
+    let (head, list) = match said.find('(') {
+        Some(i) => (&said[..i], said[i + 1..].split(')').next().unwrap_or("")),
+        None => (said, ""),
+    };
+    let mut names: Vec<String> = Vec::new();
+    for sep in ['/', '|', ','] {
+        if list.contains(sep) {
+            names = list.split(sep).map(|x| x.trim().to_string()).collect();
+            break;
+        }
+    }
+    // "1=Sheer [default]": the note in square brackets goes
+    for n in names.iter_mut() {
+        while let (Some(a), Some(b)) = (n.find('['), n.find(']')) {
+            if b < a {
+                break;
+            }
+            n.replace_range(a..=b, "");
+        }
+        *n = n.split_whitespace().collect::<Vec<_>>().join(" ");
+    }
+    let names: Vec<(Option<f64>, String)> = names
+        .into_iter()
+        .map(|n| {
+            let num = n.find(|c: char| matches!(c, '=' | ':' | ')' | '-')).and_then(|i| Some((n[..i].trim().parse::<f64>().ok()?, n[i + 1..].trim().to_string())));
+            match num {
+                Some((v, rest)) if !rest.is_empty() => (Some(v), rest),
+                _ => (None, n),
+            }
+        })
+        .collect();
+    let names = if names.iter().any(|n| n.1.is_empty() || n.1.chars().count() > 32) { Vec::new() } else { names };
+    let mut label = head.trim().trim_end_matches([':', '-', '.']).trim();
+    loop {
+        let low = label.to_lowercase();
+        let Some(w) = ["cycle through", "cycle", "toggle", "switch", "swap", "change", "select", "turn on/off", "on/off"].iter().find(|w| low.starts_with(**w) && low[w.len()..].starts_with(' ')) else { break };
+        label = label[w.len()..].trim();
+    }
+    let ok = !label.is_empty() && label.chars().count() <= 32 && label.split_whitespace().count() <= 5 && !label.contains(['=', ';']);
+    (ok.then(|| label.to_string()), names)
 }
 
 /// What a key does, when the modder wrote it in the section (";sleeves"), else its name.
@@ -628,7 +960,11 @@ fn generic_key(label: &str) -> bool {
         .chars()
         .filter(|c| c.is_alphanumeric())
         .collect();
-    rest.chars().all(|c| c.is_ascii_digit()) || matches!(rest.as_str(), "up" | "down" | "left" | "right" | "a1" | "a2" | "a3" | "b1" | "b2")
+    // a word that only numbers the key ("Row0", "Option 3", "Slot2", "Btn 1")
+    let numbered = ["row", "option", "opt", "slot", "btn", "button", "item", "entry", "line", "sel", "page", "num", "index", "idx", "var", "value", "val", "set", "mode", "k"]
+        .iter()
+        .any(|w| rest.strip_prefix(w).is_some_and(|d| !d.is_empty() && d.chars().all(|c| c.is_ascii_digit())));
+    numbered || rest.chars().all(|c| c.is_ascii_digit()) || matches!(rest.as_str(), "up" | "down" | "left" | "right" | "a1" | "a2" | "a3" | "b1" | "b2")
         || (rest.len() <= 2 && rest.chars().any(|c| c.is_ascii_digit()))
 }
 
@@ -676,6 +1012,47 @@ mod tests {
         let k = Ini::parse("[KeySwapEyes]\nkey = 4\n$eyes = 0,1\n; 0 Original, 1 Red\n[TextureOverrideA]\nif $eyes == 1\nendif\n").toggles();
         assert_eq!(k[0].names, ["Original", "Red"]);
         assert!(generic_key("Swap UP") && generic_key("Swap=") && generic_key("Swap A1") && !generic_key("Swap Jacket"));
+    }
+
+    #[test]
+    fn key_list_in_the_notes_names_toggles() {
+        // keys named only by the mod and a row number; the modder's list of keys at the top says what each does
+        let ini = Ini::parse(
+            "; Controls:\n;   Alt + H : Toggle GUI Panel\n;   Alt + . : Cycle Stockings (20D Black / Torn / Bare)\n\
+             ;   Alt + ] : Toggle Twin Streamers (Shown / Hidden)\n;   Alt+; - Spear Banner\n\
+             [Constants]\nglobal persist $stocking = 0\nglobal persist $streamers = 0\nglobal persist $flag_mode = 0\nglobal persist $gloves = 0\n\
+             [KeyMyModGui]\nkey = no_ctrl alt H\n$gui = 0,1\n\
+             [KeyMyModRow0]\nkey = no_ctrl no_shift alt VK_OEM_PERIOD\ntype = cycle\n$stocking = 0,1,2\n\
+             [KeyMyModRow1]\nkey = no_ctrl no_shift alt VK_OEM_6\ntype = cycle\n$streamers = 0,1\n\
+             [KeyMyModRow2]\nkey = no_ctrl no_shift alt VK_OEM_1\ntype = cycle\n$flag_mode = 0,1\n\
+             [KeyMyModRow3]\nkey = no_ctrl no_shift alt VK_OEM_4\ntype = cycle\n$gloves = 0,1\n\
+             [TextureOverrideBody]\nhash = 1\nif $stocking == 1\nendif\nif $streamers == 0\ndrawindexed = 3,0,0\nendif\n\
+             if $flag_mode == 1\nendif\nif $gloves == 1\ndrawindexed = 3,3,0\nendif\n",
+        );
+        let t = ini.toggles();
+        let by = |v: &str| t.iter().find(|x| x.var == v).unwrap_or_else(|| panic!("{v} in {t:?}"));
+        assert_eq!(by("stocking").label, "Stockings");
+        assert_eq!(by("stocking").names, ["20D Black", "Torn", "Bare"]);
+        assert_eq!(by("streamers").label, "Twin Streamers");
+        assert_eq!(by("streamers").names, ["Shown", "Hidden"]);
+        assert_eq!(by("flag_mode").label, "Spear Banner");
+        assert_eq!(by("flag_mode").names, ["Off", "On"]);
+        // nothing in the notes: the variable, and what it draws tells on from off
+        assert_eq!(by("gloves").label, "Gloves");
+        assert_eq!(by("gloves").names, ["Off", "On"]);
+        assert_eq!(ini.key_label("KeyMyModRow0"), "Row0");
+        assert!(generic_key("Row0") && generic_key("Option 3") && !generic_key("Rowing"));
+        assert_eq!(key_said("Ctrl + Alt + 5: Hair", "ctrl alt 5").as_deref(), Some("Hair"));
+        assert_eq!(key_said("Alt + 5: Hair", "ctrl alt 5"), None);
+        assert_eq!(key_said("5 - Hair", "5").as_deref(), Some("Hair"));
+        assert_eq!(key_said("Press 5 for 15 seconds", "5"), None);
+        assert_eq!(key_said("F1: help", "VK_F10"), None);
+        // numbered by the modder, with notes in square brackets; a key written as its own character
+        let d = describe("Cycle Stocking Style  (0=Bare, 1=Sheer PH [default], 2=Banded PH)");
+        assert_eq!(d.0.as_deref(), Some("Stocking Style"));
+        assert_eq!(d.1, [(Some(0.0), "Bare".to_string()), (Some(1.0), "Sheer PH".to_string()), (Some(2.0), "Banded PH".to_string())]);
+        assert_eq!(key_said("  ,        : Cycle Stocking Style", "no_modifiers ,").as_deref(), Some("Cycle Stocking Style"));
+        assert_eq!(key_said("  [;] key  : Cycle Lace Panty Color", "no_modifiers VK_OEM_1").as_deref(), Some("Cycle Lace Panty Color"));
     }
 
     #[test]
