@@ -1,4 +1,5 @@
-//! Builds agents' replay draw tables and compares their hashes with another table (the S2 spike's cache).
+//! Builds agents' replay draw tables and compares them with another table (the S3render spike's cache): hashes,
+//! draws, and each comp's default and optional flags.
 //!   cargo run -p huss-zzz --example replaytable -- <Agent>... [--against <dir of <Agent>/table.json>]
 //! Set HUSS_REPLAY_CACHE to keep the tables away from the app's cache.
 use huss_zzz::replay::table;
@@ -26,6 +27,13 @@ fn main() {
         for c in other["components"].as_array().unwrap() {
             let name = c["name"].as_str().unwrap();
             let mine = tb.comps.iter().find(|m| m.name == name);
+            if let Some(m) = mine {
+                for (k, v) in [("default", m.default), ("optional", m.optional)] {
+                    if c[k].as_bool().is_some_and(|x| x != v) {
+                        println!("  FLAG {name} {k}: theirs {} mine {v}", c[k]);
+                    }
+                }
+            }
             for k in ["ib", "position_vb", "texcoord_vb", "blend_vb", "draw_vb"] {
                 let want = c["hash"][k].as_str();
                 let got = mine.and_then(|m| match k {

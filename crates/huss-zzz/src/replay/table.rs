@@ -14,9 +14,12 @@
 //! DEFAULT/VB|SRV|UAV with data; a mesh whose renderer drives blendshapes has a DYNAMIC position VB (CPU write, no
 //! data) and its texcoord channels widened to float32; the skinned output VB DEFAULT/VB|SRV|SO, no data, verts*40.
 //!
-//! The game ships several copies of a renderer's mesh (prefab, mesh-only patch files, UI and cutscene copies). Each
-//! distinct copy is a variant of its renderer (`zzz_mesh_copies.json`); the replay draws the copy whose hashes the mod
-//! names, else the prefab's.
+//! The game ships several copies of a renderer's mesh (prefab, LOD-group blocks, SeparateMesh loader copies, UI and
+//! cutscene copies; `zzz_mesh_copies.json`). Each block is read on its own (a joint read keeps one mesh per name), and
+//! each distinct copy is a variant of its renderer; static copies (interleaved, no bones) are left out. The replay
+//! draws the copy whose hashes the mod names, else the renderer's `default` copy (`choose_default`). Weapons come from
+//! their SeparateMesh copies; an agent's other `<prefix>_*` meshes (outfit parts) are `optional`, drawn only when a mod
+//! hooks them, and their pictures are read only then (`ensure_textures`). Rules from spike S3 (research/S3-render.md).
 
 use crate::extract::{self, Entry};
 use serde::{Deserialize, Serialize};
@@ -24,7 +27,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
 /// Bumped when the table's content or layout changes: older tables are built again.
-pub const TABLE_VERSION: u32 = 1;
+pub const TABLE_VERSION: u32 = 2;
 
 const COPIES: &str = include_str!("../zzz_mesh_copies.json");
 
@@ -34,7 +37,7 @@ const COPIES: &str = include_str!("../zzz_mesh_copies.json");
 pub const STANDARD_SLOTS: [(&str, u32); 4] = [("_MainTex", 3), ("_LightTex", 4), ("_OtherDataTex", 5), ("_OtherDataTex2", 6)];
 pub const FACE_SLOTS: [(&str, u32); 2] = [("_MainTex", 3), ("_LightTex", 4)];
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct Hashes {
     pub ib: String,
     pub position_vb: String,
@@ -67,6 +70,26 @@ pub struct Comp {
     pub layout: Vec<Channel>,
     pub ib32: bool,
     pub hash: Hashes,
+    /// The blocks that hold this copy (the same buffers in several blocks are one comp).
+    #[serde(default)]
+    pub copies: Vec<CopyInfo>,
+    /// The copy the game binds with no mod saying otherwise.
+    #[serde(default)]
+    pub default: bool,
+    /// An outfit part or extra weapon: drawn only when a mod hooks it.
+    #[serde(default)]
+    pub optional: bool,
+}
+
+/// Where one copy of a mesh lives.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct CopyInfo {
+    pub blk: String,
+    /// The copy the agent's rig names.
+    pub rig: bool,
+    /// Its block also holds `<mesh>_LOD1` (the in-game LODGroup set).
+    pub lod_group: bool,
+    pub optional: bool,
 }
 
 /// One colour draw of the game: a submesh with its material's textures in the family's slots.
@@ -272,7 +295,7 @@ fn tex_header(raw: &[u8]) -> Option<(u32, u32, i32, u32, bool)> {
     Some((w.max(0) as u32, h.max(0) as u32, fmt, mips.max(1) as u32, cs == 1))
 }
 
-fn half_to_f32(h: u16) -> f32 {
+pub(crate) fn half_to_f32(h: u16) -> f32 {
     let s = ((h >> 15) & 1) as u32;
     let e = ((h >> 10) & 0x1f) as u32;
     let m = (h & 0x3ff) as u32;
@@ -323,13 +346,47 @@ pub fn ensure(agent: &str, step: &dyn Fn(&str)) -> Result<PathBuf, String> {
     Ok(dir)
 }
 
-fn copies_of(agent: &str) -> BTreeMap<String, Vec<String>> {
+/// One copy of a renderer's mesh in the game (zzz_mesh_copies.json).
+#[derive(Debug, Clone, Deserialize)]
+struct CopyRow {
+    r: String,
+    a: String,
+    b: String,
+    rig: bool,
+    lod: bool,
+    opt: bool,
+}
+
+fn copies_of(agent: &str) -> Vec<CopyRow> {
     #[derive(Deserialize)]
     struct C {
-        agents: HashMap<String, BTreeMap<String, Vec<String>>>,
+        agents: HashMap<String, Vec<CopyRow>>,
     }
     static I: std::sync::OnceLock<C> = std::sync::OnceLock::new();
     I.get_or_init(|| serde_json::from_str(COPIES).expect("zzz_mesh_copies.json")).agents.get(agent).cloned().unwrap_or_default()
+}
+
+/// Which copy of one renderer's mesh the game binds when no mod says otherwise (fitted on the asset repo's game
+/// dumps, spike S3): only full copies (texcoord stride 16 B or more, and blendshapes when another copy has them); a
+/// LOD-group copy wins, unless it has exactly the rig copy's vertex count (the same model re-packed: then the rig's
+/// prefab copy); then the rig's copy.
+fn choose_default(cs: &[&Comp], lod_blocks: &BTreeSet<String>) -> usize {
+    let anydyn = cs.iter().any(|c| c.dynamic);
+    let full = |c: &Comp| c.tex_stride >= 16 && (c.dynamic || !anydyn);
+    let rigv: BTreeSet<u32> = cs.iter().filter(|c| c.copies.iter().any(|i| i.rig) && full(c)).map(|c| c.vertices).collect();
+    let score = |c: &Comp| {
+        let lod = c.copies.iter().any(|i| i.lod_group || lod_blocks.contains(&i.blk));
+        let rig = c.copies.iter().any(|i| i.rig);
+        (full(c), lod && !(!rigv.is_empty() && rigv.contains(&c.vertices) && !rig), rig, lod)
+    };
+    // the first of the best (as Python's max)
+    let mut best = 0;
+    for i in 1..cs.len() {
+        if score(cs[i]) > score(cs[best]) {
+            best = i;
+        }
+    }
+    best
 }
 
 fn read_json(p: &Path) -> Option<serde_json::Value> {
@@ -366,23 +423,35 @@ pub fn build(agent: &str, dir: &Path, step: &dyn Fn(&str)) -> Result<(), String>
     // the files this install has (an older index may name one the game no longer ships)
     files.retain(|f| blocks.join(format!("{f}.blk")).is_file());
     extract::stage(&blocks, &files, &inp)?;
-    // renderer -> its mesh asset
-    let assets: BTreeMap<String, String> = e.meshes.iter().map(|(r, v)| (r.clone(), v.split_once('|').map_or(r.clone(), |(_, a)| a.to_string()))).collect();
-    let mesh_rx = alt(assets.values().collect::<BTreeSet<_>>());
-    let copies = copies_of(agent);
-    let prim: BTreeSet<&str> = e.meshes.values().map(|v| v.split_once('|').map_or(v.as_str(), |(f, _)| f)).collect();
-    let copies: BTreeMap<String, Vec<String>> = copies.into_iter().filter(|(b, _)| !prim.contains(b.as_str()) && blocks.join(format!("{b}.blk")).is_file()).collect();
+    // renderer -> its mesh asset (weapons and optional renderers: named as their renderer)
+    let mut assets: BTreeMap<String, String> = e.meshes.iter().map(|(r, v)| (r.clone(), v.split_once('|').map_or(r.clone(), |(_, a)| a.to_string()))).collect();
+    let rig_blk: BTreeMap<&str, &str> = e.meshes.iter().map(|(r, v)| (r.as_str(), v.split_once('|').map_or(v.as_str(), |(f, _)| f))).collect();
+    let mut copies: Vec<CopyRow> = copies_of(agent).into_iter().filter(|c| blocks.join(format!("{}.blk", c.b)).is_file()).collect();
+    // an index older than the rig list: the rig's own copies at least
+    for (r, a) in &assets {
+        if let Some(b) = rig_blk.get(r.as_str())
+            && !copies.iter().any(|c| &c.r == r && c.b == *b)
+        {
+            copies.push(CopyRow { r: r.clone(), a: a.clone(), b: b.to_string(), rig: true, lod: false, opt: false });
+        }
+    }
+    for c in &copies {
+        assets.entry(c.r.clone()).or_insert_with(|| c.r.clone());
+    }
+    // each block read on its own
+    let mut by_blk: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+    for c in &copies {
+        by_blk.entry(c.b.as_str()).or_default().insert(c.a.as_str());
+    }
     let o = |n: &str| work.join(n);
     let runs: Vec<(PathBuf, PathBuf, Vec<String>)> = {
         let mut v = vec![
             (inp.clone(), o("map"), vec!["--map_op".into(), "AssetMap".into(), "--map_type".into(), "JSON".into()]),
-            (inp.clone(), o("meshraw"), vec!["--types".into(), "Mesh".into(), "--names".into(), mesh_rx.clone(), "--export_type".into(), "Raw".into()]),
-            (inp.clone(), o("meshjson"), vec!["--types".into(), "Mesh".into(), "--names".into(), mesh_rx.clone(), "--export_type".into(), "JSON".into()]),
             (inp.clone(), o("mat"), vec!["--types".into(), "Material".into(), "--export_type".into(), "JSON".into()]),
             (inp.clone(), o("smr"), vec!["--types".into(), "SkinnedMeshRenderer".into(), "--export_type".into(), "JSON".into()]),
             (inp.clone(), o("texraw"), vec!["--types".into(), "Texture2D".into(), "--export_type".into(), "Raw".into()]),
         ];
-        for (blk, names) in &copies {
+        for (blk, names) in &by_blk {
             let vin = work.join("var").join(blk).join("in");
             let _ = std::fs::create_dir_all(&vin);
             std::fs::copy(blocks.join(format!("{blk}.blk")), vin.join(format!("{blk}.blk"))).map_err(|e| format!("{blk}.blk: {e}"))?;
@@ -446,13 +515,19 @@ pub fn build(agent: &str, dir: &Path, step: &dyn Fn(&str)) -> Result<(), String>
         }
     }
     // the most common list (a tie: the first seen)
-    let smr_for: HashMap<String, Vec<String>> = votes
+    let mut smr_for: HashMap<String, Vec<String>> = votes
         .into_iter()
         .map(|(a, c)| {
             let top = c.iter().map(|x| x.1).max().unwrap_or(0);
             (a, c.into_iter().find(|x| x.1 == top).map(|x| x.0).unwrap_or_default())
         })
         .collect();
+    // renderers with no SkinnedMeshRenderer in the agent's files (weapons): the game's MAT_<renderer>
+    for (r, a) in &assets {
+        if !smr_for.contains_key(a) && mats.contains_key(&format!("MAT_{r}")) {
+            smr_for.insert(a.clone(), vec![format!("MAT_{r}")]);
+        }
+    }
     let mut headers: HashMap<String, (u32, u32, i32, u32, bool)> = HashMap::new();
     for f in std::fs::read_dir(o("texraw").join("Texture2D")).into_iter().flatten().flatten() {
         let p = f.path();
@@ -463,39 +538,38 @@ pub fn build(agent: &str, dir: &Path, step: &dyn Fn(&str)) -> Result<(), String>
         }
     }
 
-    // every copy of every renderer's mesh: (renderer, asset, raw, json, comp name)
-    let mut entries: Vec<(String, String, PathBuf, PathBuf, String)> = assets.iter().map(|(r, a)| (r.clone(), a.clone(), o("meshraw").join("Mesh").join(format!("{a}.dat")), o("meshjson").join("Mesh").join(format!("{a}.json")), r.clone())).collect();
-    let inv: HashMap<&String, &String> = assets.iter().map(|(r, a)| (a, r)).collect();
-    for (blk, names) in &copies {
-        for a in names {
-            if let Some(r) = inv.get(a) {
-                let vd = work.join("var").join(blk);
-                entries.push(((*r).clone(), a.clone(), vd.join("raw").join("Mesh").join(format!("{a}.dat")), vd.join("json").join("Mesh").join(format!("{a}.json")), format!("{r}@{blk}")));
-            }
-        }
-    }
+    copies.sort_by(|a, b| (&a.r, &a.b).cmp(&(&b.r, &b.b)));
     let bin = dir.join("bin");
     let _ = std::fs::remove_dir_all(dir);
     std::fs::create_dir_all(&bin).map_err(|e| format!("{}: {e}", bin.display()))?;
     let mut table = Table { version: TABLE_VERSION, agent: agent.to_string(), comps: Vec::new(), draws: Vec::new(), textures: BTreeMap::new(), skipped: Vec::new() };
-    let mut seen: BTreeSet<(String, Vec<String>)> = BTreeSet::new();
-    let mut need_tex: BTreeSet<String> = BTreeSet::new();
-    for (rend, asset, rawp, jsp, cname) in entries {
-        let (Ok(raw), Some(mj)) = (std::fs::read(&rawp), read_json(&jsp)) else { continue };
+    let mut seen: HashMap<(String, Vec<String>), usize> = HashMap::new();
+    // texture -> drawn by a comp that is not optional
+    let mut need_tex: BTreeMap<String, bool> = BTreeMap::new();
+    for cr in &copies {
+        let (rend, asset) = (&cr.r, &cr.a);
+        let cname = format!("{rend}@{}", cr.b);
+        let info = CopyInfo { blk: cr.b.clone(), rig: cr.rig, lod_group: cr.lod, optional: cr.opt };
+        let vdir = work.join("var").join(&cr.b);
+        let (Ok(raw), Some(mj)) = (std::fs::read(vdir.join("raw").join("Mesh").join(format!("{asset}.dat"))), read_json(&vdir.join("json").join("Mesh").join(format!("{asset}.json")))) else {
+            table.skipped.push((cname, "not exported (streamed or unreadable)".into()));
+            continue;
+        };
         let vc = mj["m_VertexCount"].as_u64().or_else(|| mj["m_VertexCount"].as_str().and_then(|s| s.parse().ok())).unwrap_or(0) as u32;
         let vd = match parse_vertex_data(&raw, vc) {
             Ok(v) => v,
             Err(err) => {
-                table.skipped.push((cname, format!("vertex data not parsed ({err}); packed-normal layout")));
+                table.skipped.push((cname, format!("static copy: vertex data not parsed ({err}; packed normals or streamed data)")));
                 continue;
             }
         };
         let ch = vd.channels;
         let shapes = mj["m_Shapes"]["shapes"].as_array().is_some_and(|s| !s.is_empty());
-        let dynamic = shapes && weighted.contains(&asset);
+        let main_asset = assets.get(rend).cloned().unwrap_or_else(|| rend.clone());
+        let dynamic = shapes && weighted.contains(&main_asset);
         let (pstride, pos) = vd.streams.get(&ch[0][0]).cloned().unwrap_or_default();
         if pstride != 40 {
-            table.skipped.push((cname, format!("position stream stride {pstride} (unskinned interleaved mesh; no game draw structure known)")));
+            table.skipped.push((cname, format!("static copy: interleaved position stream stride {pstride}, no bones")));
             continue;
         }
         let Some(tex_sid) = ch[3..12].iter().find(|c| c[3] > 0).map(|c| c[0]) else {
@@ -552,17 +626,20 @@ pub fn build(agent: &str, dir: &Path, step: &dyn Fn(&str)) -> Result<(), String>
             blend_vb: blend.as_ref().map(|b| buffer_hash(Some(b), b.len() as u32, 0, 1, 0)),
             draw_vb: buffer_hash(None, vc * 40, 0, 0x19, 0),
         };
+        // the same buffers in another block: one comp, all its blocks
         let key = (rend.clone(), hash.all().map(String::from).collect::<Vec<_>>());
-        if !seen.insert(key) {
+        if let Some(&i) = seen.get(&key) {
+            table.comps[i].copies.push(info);
             continue;
         }
+        seen.insert(key, table.comps.len());
         let blend_bytes = blend.unwrap_or_else(|| vec![0u8; vc as usize * 32]);
         for (k, data) in [("pos", &pos), ("tex", &tbytes), ("blend", &blend_bytes), ("ib", &ib)] {
             let p = Table::bin(dir, &cname, k);
             std::fs::write(&p, data).map_err(|e| format!("{}: {e}", p.display()))?;
         }
-        table.comps.push(Comp { name: cname.clone(), group: rend.clone(), asset: asset.clone(), vertices: vc, dynamic, tex_stride: tstride, blend_stride: bstride, layout, ib32: b32, hash });
-        let mlist = smr_for.get(&asset).cloned().unwrap_or_default();
+        table.comps.push(Comp { name: cname.clone(), group: rend.clone(), asset: asset.clone(), vertices: vc, dynamic, tex_stride: tstride, blend_stride: bstride, layout, ib32: b32, hash, copies: vec![info], default: false, optional: false });
+        let mlist = smr_for.get(&main_asset).cloned().unwrap_or_default();
         for (si, (first_byte, count)) in subs.iter().enumerate() {
             let mname = mlist.get(si).or(mlist.last()).cloned();
             let mut slots = BTreeMap::new();
@@ -585,45 +662,98 @@ pub fn build(agent: &str, dir: &Path, step: &dyn Fn(&str)) -> Result<(), String>
                         && headers.contains_key(name)
                     {
                         slots.insert(*slot, name.clone());
-                        need_tex.insert(name.clone());
+                        *need_tex.entry(name.clone()).or_insert(false) |= !cr.opt;
                     }
+                }
+                // no colour map (skill-only effect meshes such as Robin's weapon wings): drawn like a helper mesh, so
+                // XXMI still sees the draw
+                if family.is_some() && !slots.contains_key(&3) {
+                    family = None;
                 }
             }
             table.draws.push(Draw { comp: cname.clone(), sub: si as u32, first: first_byte / esz, count: *count, material: mname, family: family.map(String::from), slots });
         }
     }
+    // the default copy of each renderer, and which renderers are optional
+    let lod_blocks: BTreeSet<String> = table.comps.iter().flat_map(|c| c.copies.iter().filter(|i| i.lod_group).map(|i| i.blk.clone())).collect();
+    let groups: BTreeSet<String> = table.comps.iter().map(|c| c.group.clone()).collect();
+    for g in groups {
+        let idx: Vec<usize> = (0..table.comps.len()).filter(|&i| table.comps[i].group == g).collect();
+        let cs: Vec<&Comp> = idx.iter().map(|&i| &table.comps[i]).collect();
+        let best = idx[choose_default(&cs, &lod_blocks)];
+        for &i in &idx {
+            table.comps[i].default = i == best;
+            table.comps[i].optional = table.comps[i].copies.iter().all(|c| c.optional);
+        }
+    }
     let t_mesh = t0.elapsed().as_secs_f32() - t_read;
-    // the textures' pictures, for the model Huss shows
-    if !need_tex.is_empty() {
+    // every texture's desc; the pictures of those drawn without a mod (an optional renderer's: when a mod hooks it)
+    for (n, _) in &need_tex {
+        let (w, h, uf, mips, srgb) = headers[n];
+        let Some((lin, s)) = dxgi_of(uf) else {
+            table.skipped.push((n.clone(), format!("texture format {uf} unknown")));
+            continue;
+        };
+        table.textures.insert(n.clone(), Tex { width: w, height: h, mips, unity_format: uf, srgb, dxgi: if srgb { s } else { lin }, png: None, raw: None });
+    }
+    // a draw slot whose texture's format is unknown is left empty
+    for d in &mut table.draws {
+        d.slots.retain(|_, n| table.textures.contains_key(n));
+    }
+    let now: Vec<String> = need_tex.iter().filter(|(n, base)| **base && table.textures.contains_key(*n)).map(|(n, _)| n.clone()).collect();
+    if !now.is_empty() {
         step(&format!("Reading {agent}'s textures from the game (once)"));
-        let png = o("texpng");
-        extract::run_args(&exe, &inp, &png, &["--types", "Texture2D", "--names", &alt(&need_tex)])?;
-        let tex_dir = dir.join("tex");
-        let _ = std::fs::create_dir_all(&tex_dir);
-        let pngs = extract::files_with(&png, "png");
-        for n in &need_tex {
-            let (w, h, uf, mips, srgb) = headers[n];
-            let Some((lin, s)) = dxgi_of(uf) else {
-                table.skipped.push((n.clone(), format!("texture format {uf} unknown")));
-                continue;
-            };
-            let found = pngs.iter().find(|p| p.file_stem().and_then(|s| s.to_str()) == Some(n.as_str()));
-            let rel = found.and_then(|p| {
-                let to = tex_dir.join(format!("{}.png", file_safe(n)));
-                std::fs::copy(p, &to).ok().map(|_| format!("tex/{}.png", file_safe(n)))
-            });
-            table.textures.insert(n.clone(), Tex { width: w, height: h, mips, unity_format: uf, srgb, dxgi: if srgb { s } else { lin }, png: rel, raw: None });
-        }
-        // a draw slot whose texture's format is unknown is left empty
-        for d in &mut table.draws {
-            d.slots.retain(|_, n| table.textures.contains_key(n));
-        }
+        read_pictures(&exe, &inp, &work, dir, &mut table, &now)?;
     }
     let t_tex = t0.elapsed().as_secs_f32() - t_read - t_mesh;
     std::fs::write(dir.join("table.json"), serde_json::to_vec_pretty(&table).map_err(|e| e.to_string())?).map_err(|e| format!("{}: {e}", dir.display()))?;
     let _ = std::fs::write(dir.join("timing.txt"), format!("read {t_read:.2}s meshes {t_mesh:.2}s textures {t_tex:.2}s\n"));
     let _ = std::fs::remove_dir_all(&work);
     Ok(())
+}
+
+/// Reads the pictures of textures `names` (staged in `inp`) into `dir/tex`, noting each in `table`.
+fn read_pictures(exe: &Path, inp: &Path, work: &Path, dir: &Path, table: &mut Table, names: &[String]) -> Result<(), String> {
+    let png = work.join("texpng");
+    extract::run_args(exe, inp, &png, &["--types", "Texture2D", "--names", &alt(names)])?;
+    let tex_dir = dir.join("tex");
+    let _ = std::fs::create_dir_all(&tex_dir);
+    let pngs = extract::files_with(&png, "png");
+    for n in names {
+        let found = pngs.iter().find(|p| p.file_stem().and_then(|s| s.to_str()) == Some(n.as_str()));
+        let rel = found.and_then(|p| {
+            let to = tex_dir.join(format!("{}.png", file_safe(n)));
+            std::fs::copy(p, &to).ok().map(|_| format!("tex/{}.png", file_safe(n)))
+        });
+        if let Some(t) = table.textures.get_mut(n) {
+            t.png = rel;
+        }
+    }
+    let _ = std::fs::remove_dir_all(&png);
+    Ok(())
+}
+
+/// Reads (once) the pictures the table does not have yet for textures `names` (an optional renderer a mod hooks).
+pub fn ensure_textures(agent: &str, dir: &Path, names: &[String], step: &dyn Fn(&str)) -> Result<(), String> {
+    let Some(mut table) = Table::load(dir) else { return Err("draw table unreadable".into()) };
+    let want: Vec<String> = names.iter().filter(|n| table.textures.get(*n).is_some_and(|t| t.png.is_none())).cloned().collect();
+    if want.is_empty() {
+        return Ok(());
+    }
+    let e: &Entry = extract::entry(agent).ok_or("unknown agent")?;
+    let blocks = extract::game_blocks().ok_or("Zenless Zone Zero is not installed where Huss can find it.")?;
+    let exe = extract::tool(step)?;
+    step(&format!("Reading {agent}'s outfit textures from the game (once)"));
+    let work = replay_dir().join("work").join(format!("{agent}-tex"));
+    let _ = std::fs::remove_dir_all(&work);
+    let inp = work.join("in");
+    let mut files: BTreeSet<&str> = e.textures.values().map(|(_, b)| b.as_str()).collect();
+    files.retain(|f| blocks.join(format!("{f}.blk")).is_file());
+    extract::stage(&blocks, &files, &inp)?;
+    let r = read_pictures(&exe, &inp, &work, dir, &mut table, &want);
+    let _ = std::fs::remove_dir_all(&work);
+    r?;
+    std::fs::write(dir.join("table.json"), serde_json::to_vec_pretty(&table).map_err(|e| e.to_string())?).map_err(|e| format!("{}: {e}", dir.display()))
 }
 
 #[cfg(test)]
