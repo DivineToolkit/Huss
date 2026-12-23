@@ -418,7 +418,7 @@ impl Ini {
         // the default
         let bare: Vec<usize> = (0..n).filter(|&i| words[i].as_ref().is_some_and(|w| !w.iter().any(|x| x != "+" && !shared.iter().any(|c| c.eq_ignore_ascii_case(x))))).collect();
         let first = start.get(var).and_then(|s| values.iter().position(|v| (v - s).abs() < 1e-9)).unwrap_or(0);
-        let default = (bare.len() == 1 && bare[0] == first && words.iter().flatten().count() >= 3).then_some(first);
+        let default = (bare.len() == 1 && words.iter().flatten().count() >= 3).then_some(bare.first().copied()).flatten();
         if !bare.is_empty() && default.is_none() {
             shared.clear();
         }
@@ -427,12 +427,17 @@ impl Ini {
             .map(|w| {
                 let w = w.as_ref()?;
                 let rest: Vec<&str> = w.iter().filter(|x| !shared.iter().any(|c| c.eq_ignore_ascii_case(x))).map(String::as_str).collect();
-                let s = rest.join(" ").trim_matches(|c| c == '+' || c == ' ').to_string();
+                let mut s = rest.join(" ");
+                while s.contains("+ +") {
+                    s = s.replace("+ +", "+");
+                }
+                let s = s.trim_matches(|c| c == '+' || c == ' ').to_string();
                 (!s.is_empty()).then_some(s)
             })
             .collect();
+        // (named "Default" when it is the one the mod starts at, else after the thing itself)
         if let Some(d) = default {
-            names[d] = Some("Default".into());
+            names[d] = Some(if d == first { "Default".into() } else { shared.join(" ") });
         }
         // what draws none of it is off
         if names.iter().any(|x| x.is_some()) {

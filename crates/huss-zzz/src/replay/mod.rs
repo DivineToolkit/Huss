@@ -386,6 +386,17 @@ impl Mod {
         let mut got = capture::build(&out, &inp, &self.name, step);
         // a mod that only adds a library's effect (a glow) to the game's draws: the character as the game draws it
         let mut fx_note = None;
+        // a mod that only hides parts of the character (`handling = skip`, no draw of its own): the game's draws XXMI
+        // let through
+        let skips = || {
+            self.inis.iter().any(|m| {
+                m.ini.sections.iter().any(|s| s.name.to_lowercase().starts_with("textureoverride") && s.lines.iter().any(|l| matches!(l, crate::ini::Line::Set(k, v) if k.eq_ignore_ascii_case("handling") && v.trim().eq_ignore_ascii_case("skip"))))
+            })
+        };
+        if self.calls.is_empty() && got.as_ref().err().is_some_and(|e| e.contains("drew nothing of the mod")) && skips() {
+            inp.game_only = true;
+            got = capture::build(&out, &inp, &self.name, None);
+        }
         if !self.calls.is_empty() && got.as_ref().err().is_some_and(|e| e.contains("drew nothing of the mod")) {
             inp.game_only = true;
             got = capture::build(&out, &inp, &self.name, None);
