@@ -540,7 +540,8 @@ impl Ini {
                 Line::Set(k, val) => {
                     let k = k.trim().to_lowercase();
                     let on = stack.iter().all(|x| x.0);
-                    if k.starts_with("drawindexed") || k == "draw" {
+                    // (a compute dispatch uses what is bound as a draw does: a body shape's posed buffers)
+                    if k.starts_with("drawindexed") || k == "draw" || k == "dispatch" {
                         let part = cx.part.take();
                         if on {
                             if let Some(n) = part {
