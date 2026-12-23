@@ -142,6 +142,266 @@ fn get3(v: &[f32], o: usize) -> [f64; 3] {
     [v[o] as f64, v[o + 1] as f64, v[o + 2] as f64]
 }
 
+/// A solid vertex in the followers' k-d tree: position, grid cell (side `reach`) and index.
+struct Pt {
+    at: [f64; 3],
+    cell: (i64, i64, i64),
+    w: u32,
+}
+
+/// A nearest-solid-vertex search: the best so far as (scan order, vertex) and its squared distance.
+struct Query {
+    at: [f64; 3],
+    cell: (i64, i64, i64),
+    best: Option<(u32, u32)>,
+    best_d: f64,
+}
+
+const KD_LEAF: usize = 8;
+
+/// Orders `pts` into an implicit k-d tree: each range's middle point splits it along the widest axis (kept in
+/// `axes` at the middle's place); ranges of KD_LEAF or fewer are leaves.
+fn kd_build(pts: &mut [Pt], axes: &mut [u8], depth: usize) {
+    if pts.len() <= KD_LEAF {
+        return;
+    }
+    let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
+    for q in pts.iter() {
+        for k in 0..3 {
+            lo[k] = lo[k].min(q.at[k]);
+            hi[k] = hi[k].max(q.at[k]);
+        }
+    }
+    let a = (0..3).max_by(|&x, &y| (hi[x] - lo[x]).total_cmp(&(hi[y] - lo[y]))).unwrap_or(depth % 3);
+    let m = pts.len() / 2;
+    pts.select_nth_unstable_by(m, |x, y| x.at[a].total_cmp(&y.at[a]));
+    axes[m] = a as u8;
+    let (l, r) = pts.split_at_mut(m);
+    let (al, ar) = axes.split_at_mut(m);
+    kd_build(l, al, depth + 1);
+    kd_build(&mut r[1..], &mut ar[1..], depth + 1);
+}
+
+/// Offers one solid vertex to the search: it counts when it lies in one of the 27 cells around the query and
+/// nearer than the best so far, or as near and earlier in the cell scan.
+#[inline]
+fn kd_offer(q: &mut Query, c: &Pt) {
+    let (dx, dy, dz) = (c.cell.0 - q.cell.0, c.cell.1 - q.cell.1, c.cell.2 - q.cell.2);
+    if dx.abs() > 1 || dy.abs() > 1 || dz.abs() > 1 {
+        return;
+    }
+    let (ex, ey, ez) = (c.at[0] - q.at[0], c.at[1] - q.at[1], c.at[2] - q.at[2]);
+    let d = ex * ex + ey * ey + ez * ez;
+    let order = ((dx + 1) * 9 + (dy + 1) * 3 + (dz + 1)) as u32;
+    let better = match q.best {
+        None => d < q.best_d,
+        Some(b) => d < q.best_d || (d == q.best_d && (order, c.w) < b),
+    };
+    if better {
+        q.best = Some((order, c.w));
+        q.best_d = d;
+    }
+}
+
+/// The nearest-vertex search over a k-d tree range; a side is skipped only when its splitting plane is farther
+/// than the best (so vertices exactly as near are all seen).
+fn kd_near(pts: &[Pt], axes: &[u8], q: &mut Query) {
+    if pts.len() <= KD_LEAF {
+        for c in pts {
+            kd_offer(q, c);
+        }
+        return;
+    }
+    let m = pts.len() / 2;
+    let a = axes[m] as usize;
+    kd_offer(q, &pts[m]);
+    let diff = pts[m].at[a] - q.at[a];
+    let (near, far) = if diff > 0.0 { ((&pts[..m], &axes[..m]), (&pts[m + 1..], &axes[m + 1..])) } else { ((&pts[m + 1..], &axes[m + 1..]), (&pts[..m], &axes[..m])) };
+    kd_near(near.0, near.1, q);
+    // (a NaN plane hides nothing)
+    if !(diff * diff > q.best_d) {
+        kd_near(far.0, far.1, q);
+    }
+}
+
+/// The solid vertex each other welded vertex (`rep`: its mesh vertex) follows, and how strongly (see
+/// `link_followers`).
+fn followers(p: &[[f32; 3]], rep: &[u32], solid: &[u8], reach: f64) -> (Vec<i32>, Vec<f32>) {
+    let wn = rep.len();
+    let cell = reach;
+    let key = |v: [f32; 3]| ((v[0] as f64 / cell).floor() as i64, (v[1] as f64 / cell).floor() as i64, (v[2] as f64 / cell).floor() as i64);
+    let mut pts: Vec<Pt> = (0..wn)
+        .filter(|&w| solid[w] != 0)
+        .map(|w| {
+            let v = p[rep[w] as usize];
+            Pt { at: [v[0] as f64, v[1] as f64, v[2] as f64], cell: key(v), w: w as u32 }
+        })
+        .collect();
+    let mut axes = vec![0u8; pts.len()];
+    kd_build(&mut pts, &mut axes, 0);
+    let mut follow = vec![-1i32; wn];
+    let mut follow_weight = vec![0f32; wn];
+    for w in 0..wn {
+        if solid[w] != 0 {
+            continue;
+        }
+        let v = p[rep[w] as usize];
+        let mut q = Query { at: [v[0] as f64, v[1] as f64, v[2] as f64], cell: key(v), best: None, best_d: reach * reach };
+        kd_near(&pts, &axes, &mut q);
+        let Some((_, best)) = q.best else { continue };
+        let best_d = q.best_d;
+        follow[w] = best as i32;
+        let t = ((best_d.sqrt() / reach - 0.5) * 2.0).clamp(0.0, 1.0); // full strength up to half the reach
+        follow_weight[w] = (1.0 - t * t * (3.0 - 2.0 * t)) as f32;
+    }
+    (follow, follow_weight)
+}
+
+/// `followers` as it was first written: a scan of the 27 cells around each vertex (the reference).
+#[cfg(test)]
+fn followers_scan(p: &[[f32; 3]], rep: &[u32], solid: &[u8], reach: f64) -> (Vec<i32>, Vec<f32>) {
+    let wn = rep.len();
+    let cell = reach;
+    let key = |v: [f32; 3]| ((v[0] as f64 / cell).floor() as i64, (v[1] as f64 / cell).floor() as i64, (v[2] as f64 / cell).floor() as i64);
+    let mut grid: HashMap<(i64, i64, i64), Vec<u32>> = HashMap::new();
+    for w in 0..wn {
+        if solid[w] != 0 {
+            grid.entry(key(p[rep[w] as usize])).or_default().push(w as u32);
+        }
+    }
+    let mut follow = vec![-1i32; wn];
+    let mut follow_weight = vec![0f32; wn];
+    for w in 0..wn {
+        if solid[w] != 0 {
+            continue;
+        }
+        let v = p[rep[w] as usize];
+        let (x, y, z) = (v[0] as f64, v[1] as f64, v[2] as f64);
+        let (cx, cy, cz) = key(v);
+        let (mut best, mut best_d) = (-1i32, reach * reach);
+        for dx in -1..=1 {
+            for dy in -1..=1 {
+                for dz in -1..=1 {
+                    let Some(list) = grid.get(&(cx + dx, cy + dy, cz + dz)) else { continue };
+                    for &o in list {
+                        let q = p[rep[o as usize] as usize];
+                        let (ex, ey, ez) = (q[0] as f64 - x, q[1] as f64 - y, q[2] as f64 - z);
+                        let d = ex * ex + ey * ey + ez * ez;
+                        if d < best_d {
+                            best_d = d;
+                            best = o as i32;
+                        }
+                    }
+                }
+            }
+        }
+        if best < 0 {
+            continue;
+        }
+        follow[w] = best;
+        let t = ((best_d.sqrt() / reach - 0.5) * 2.0).clamp(0.0, 1.0);
+        follow_weight[w] = (1.0 - t * t * (3.0 - 2.0 * t)) as f32;
+    }
+    (follow, follow_weight)
+}
+
+/// Each welded vertex's neighbours over the triangles `tris` (as offsets into one list), in the order a walk
+/// through the triangles first meets them, and which vertices sit on an open edge (`border`: an edge of one
+/// triangle) or a ragged one (any edge not shared by exactly two triangles).
+fn neighbours(tris: &[u32], wn: usize) -> (Vec<u32>, Vec<u32>, Vec<u8>, Vec<u8>) {
+    let full = tris.len() / 3 * 3;
+    let pairs = || {
+        tris[..full].chunks_exact(3).flat_map(|t| (0..3).map(move |k| (t[k], t[(k + 1) % 3]))).filter(|(x, y)| x != y)
+    };
+    // every meeting, both ways, grouped by vertex in walk order
+    let mut start = vec![0u32; wn + 1];
+    for (x, y) in pairs() {
+        start[x as usize + 1] += 1;
+        start[y as usize + 1] += 1;
+    }
+    for w in 0..wn {
+        start[w + 1] += start[w];
+    }
+    let mut met = vec![0u32; start[wn] as usize];
+    let mut at: Vec<u32> = start[..wn].to_vec();
+    for (x, y) in pairs() {
+        met[at[x as usize] as usize] = y;
+        at[x as usize] += 1;
+        met[at[y as usize] as usize] = x;
+        at[y as usize] += 1;
+    }
+    drop(at);
+    // first meetings kept in order, with how often each edge was met
+    let mut lo = vec![0u32; wn + 1];
+    let mut la: Vec<u32> = Vec::with_capacity(met.len() / 2 + wn);
+    let mut uses: Vec<u32> = Vec::new();
+    let (mut border, mut ragged) = (vec![0u8; wn], vec![0u8; wn]);
+    for w in 0..wn {
+        let first = la.len();
+        uses.clear();
+        for &o in &met[start[w] as usize..start[w + 1] as usize] {
+            match la[first..].iter().position(|&q| q == o) {
+                Some(j) => uses[j] += 1,
+                None => {
+                    la.push(o);
+                    uses.push(1);
+                }
+            }
+        }
+        for (j, &c) in uses.iter().enumerate() {
+            if c != 2 {
+                let o = la[first + j] as usize;
+                ragged[w] = 1;
+                ragged[o] = 1;
+                if c == 1 {
+                    border[w] = 1;
+                    border[o] = 1;
+                }
+            }
+        }
+        lo[w + 1] = la.len() as u32;
+    }
+    (lo, la, border, ragged)
+}
+
+/// `neighbours` as it was first written (lists and an edge map), the reference.
+#[cfg(test)]
+fn neighbours_lists(all_tris: &[u32], wn: usize) -> (Vec<Vec<u32>>, Vec<u8>, Vec<u8>) {
+    let mut lists: Vec<Vec<u32>> = vec![Vec::new(); wn];
+    let mut edges: HashMap<(u32, u32), u32> = HashMap::new();
+    let mut i = 0;
+    while i + 2 < all_tris.len() {
+        for k in 0..3 {
+            let (x, y) = (all_tris[i + k], all_tris[i + (k + 1) % 3]);
+            if x == y {
+                continue;
+            }
+            if !lists[x as usize].contains(&y) {
+                lists[x as usize].push(y);
+            }
+            if !lists[y as usize].contains(&x) {
+                lists[y as usize].push(x);
+            }
+            *edges.entry((x.min(y), x.max(y))).or_insert(0) += 1;
+        }
+        i += 3;
+    }
+    let mut border = vec![0u8; wn];
+    let mut ragged = vec![0u8; wn];
+    for (&(x, y), &c) in &edges {
+        if c == 2 {
+            continue;
+        }
+        ragged[x as usize] = 1;
+        ragged[y as usize] = 1;
+        if c == 1 {
+            border[x as usize] = 1;
+            border[y as usize] = 1;
+        }
+    }
+    (lists, border, ragged)
+}
+
 impl SkinFix {
     pub fn new() -> Self {
         SkinFix {
@@ -206,45 +466,15 @@ impl SkinFix {
         let wn = rep.len();
         self.count = wn;
 
-        // neighbours and edge use over the whole mesh
-        let mut lists: Vec<Vec<u32>> = vec![Vec::new(); wn];
-        let mut edges: QuickMap<(u32, u32), u32> = QuickMap::with_capacity_and_hasher(all_tris.len(), Default::default());
-        let mut i = 0;
-        while i + 2 < all_tris.len() {
-            for k in 0..3 {
-                let (x, y) = (all_tris[i + k], all_tris[i + (k + 1) % 3]);
-                if x == y {
-                    continue;
-                }
-                if !lists[x as usize].contains(&y) {
-                    lists[x as usize].push(y);
-                }
-                if !lists[y as usize].contains(&x) {
-                    lists[y as usize].push(x);
-                }
-                *edges.entry((x.min(y), x.max(y))).or_insert(0) += 1;
-            }
-            i += 3;
-        }
-        // one triangle: open border; more than two: a fin stuck onto a surface
-        let mut border = vec![0u8; wn];
-        let mut ragged = vec![0u8; wn];
-        for (&(x, y), &c) in &edges {
-            if c == 2 {
-                continue;
-            }
-            ragged[x as usize] = 1;
-            ragged[y as usize] = 1;
-            if c == 1 {
-                border[x as usize] = 1;
-                border[y as usize] = 1;
-            }
-        }
+        // neighbours and edge use over the whole mesh: each vertex's neighbours in the order they are first met
+        // going through the triangles; an edge's use is how often its other end is met
+        let (lo, la, border, ragged) = neighbours(&all_tris, wn);
+        let lists = |w: usize| &la[lo[w] as usize..lo[w + 1] as usize];
         // one ring around those is unreliable too
         let mut loose = ragged.clone();
         for w in 0..wn {
             if ragged[w] != 0 {
-                for &o in &lists[w] {
+                for &o in lists(w) {
                     loose[o as usize] = 1;
                 }
             }
@@ -264,7 +494,7 @@ impl SkinFix {
             while h < members.len() {
                 let w = members[h] as usize;
                 borders += border[w] as usize;
-                for &o in &lists[w] {
+                for &o in lists(w) {
                     if visited[o as usize] == 0 {
                         visited[o as usize] = 1;
                         members.push(o);
@@ -284,7 +514,7 @@ impl SkinFix {
         let mut nbr = Vec::new();
         for w in 0..wn {
             if solid[w] != 0 {
-                for &o in &lists[w] {
+                for &o in lists(w) {
                     if solid[o as usize] != 0 {
                         nbr.push(o);
                     }
@@ -420,52 +650,10 @@ impl SkinFix {
     }
 
     /// Every vertex that is not smoothed follows the nearest solid vertex, fading out with distance.
+    /// The nearest is the one a scan of the 27 grid cells (side `reach`) around the vertex finds first, cells in
+    /// x, y, z order and vertices in index order within a cell; a k-d tree finds the same one, ties included.
     fn link_followers(&mut self, mesh: &SkinMesh, reach: f64) {
-        let wn = self.count;
-        let p = &mesh.positions;
-        let cell = reach;
-        let key = |v: [f32; 3]| ((v[0] as f64 / cell).floor() as i64, (v[1] as f64 / cell).floor() as i64, (v[2] as f64 / cell).floor() as i64);
-        let mut grid: QuickMap<(i64, i64, i64), Vec<u32>> = QuickMap::default();
-        for w in 0..wn {
-            if self.solid[w] != 0 {
-                grid.entry(key(p[self.rep[w] as usize])).or_default().push(w as u32);
-            }
-        }
-        let mut follow = vec![-1i32; wn];
-        let mut follow_weight = vec![0f32; wn];
-        for w in 0..wn {
-            if self.solid[w] != 0 {
-                continue;
-            }
-            let v = p[self.rep[w] as usize];
-            let (x, y, z) = (v[0] as f64, v[1] as f64, v[2] as f64);
-            let (cx, cy, cz) = key(v);
-            let (mut best, mut best_d) = (-1i32, reach * reach);
-            for dx in -1..=1 {
-                for dy in -1..=1 {
-                    for dz in -1..=1 {
-                        let Some(list) = grid.get(&(cx + dx, cy + dy, cz + dz)) else { continue };
-                        for &o in list {
-                            let q = p[self.rep[o as usize] as usize];
-                            let (ex, ey, ez) = (q[0] as f64 - x, q[1] as f64 - y, q[2] as f64 - z);
-                            let d = ex * ex + ey * ey + ez * ez;
-                            if d < best_d {
-                                best_d = d;
-                                best = o as i32;
-                            }
-                        }
-                    }
-                }
-            }
-            if best < 0 {
-                continue;
-            }
-            follow[w] = best;
-            let t = ((best_d.sqrt() / reach - 0.5) * 2.0).clamp(0.0, 1.0); // full strength up to half the reach
-            follow_weight[w] = (1.0 - t * t * (3.0 - 2.0 * t)) as f32;
-        }
-        self.follow = follow;
-        self.follow_weight = follow_weight;
+        (self.follow, self.follow_weight) = followers(&mesh.positions, &self.rep[..self.count], &self.solid, reach);
     }
 
     /// Surface normal + tangent at every solid vertex of `self.s` (into n / t / ok).
@@ -649,3 +837,84 @@ impl SkinFix {
 }
 
 const IDENT: [f32; 16] = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The k-d tree picks the very vertex the cell scan picks, ties and cell edges included.
+    #[test]
+    fn followers_match_the_scan() {
+        let mut seed = 0x2545_f491_4f6c_dd1du64;
+        let mut rnd = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed >> 11) as f64 / (1u64 << 53) as f64
+        };
+        let mut checked = 0;
+        for case in 0..60 {
+            let n = [50, 400, 3000, 20000][case % 4];
+            // a coarse lattice makes many vertices exactly as far as each other, and some sit on cell edges
+            let lattice = case % 3 != 2;
+            let reach = [0.05, 0.1, 0.25, 0.0625][case % 4];
+            let mut p: Vec<[f32; 3]> = (0..n)
+                .map(|_| {
+                    let mut c = || if lattice { ((rnd() * 40.0).floor() / 40.0) as f32 } else { rnd() as f32 };
+                    [c(), c() * 2.0, c() * 0.5]
+                })
+                .collect();
+            if case % 5 == 0 {
+                p[3] = [f32::NAN, 0.5, 0.5];
+                p[7] = [0.5, f32::INFINITY, 0.5];
+            }
+            let rep: Vec<u32> = (0..n as u32).collect();
+            let solid: Vec<u8> = (0..n).map(|_| (rnd() < [0.5, 0.9, 0.1][case % 3]) as u8).collect();
+            let (a, aw) = followers(&p, &rep, &solid, reach);
+            let (b, bw) = followers_scan(&p, &rep, &solid, reach);
+            assert_eq!(a, b, "case {case}");
+            assert_eq!(aw.iter().map(|x| x.to_bits()).collect::<Vec<_>>(), bw.iter().map(|x| x.to_bits()).collect::<Vec<_>>(), "case {case}");
+            checked += a.iter().filter(|&&x| x >= 0).count();
+        }
+        assert!(checked > 10000, "only {checked} followers compared");
+    }
+
+    /// The neighbour lists and edge flags are the ones the lists and edge map gave, order included.
+    #[test]
+    fn neighbours_match_the_lists() {
+        let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+        let mut rnd = move |n: u32| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % n as u64) as u32
+        };
+        for case in 0..40 {
+            let wn = [5usize, 60, 900, 12000][case % 4];
+            // a grid of quads (shared edges), plus random and degenerate triangles, fins and a stray index tail
+            let side = (wn as f64).sqrt() as u32;
+            let mut tris = Vec::new();
+            for y in 0..side.saturating_sub(1) {
+                for x in 0..side - 1 {
+                    let v = y * side + x;
+                    tris.extend([v, v + 1, v + side, v + 1, v + side + 1, v + side]);
+                }
+            }
+            for _ in 0..wn / 3 + case {
+                let a = rnd(wn as u32);
+                let b = if rnd(7) == 0 { a } else { rnd(wn as u32) };
+                tris.extend([a, b, rnd(wn as u32)]);
+            }
+            for _ in 0..case % 3 {
+                tris.push(rnd(wn as u32));
+            }
+            let (lo, la, border, ragged) = neighbours(&tris, wn);
+            let (lists, b2, r2) = neighbours_lists(&tris, wn);
+            for w in 0..wn {
+                assert_eq!(&la[lo[w] as usize..lo[w + 1] as usize], &lists[w][..], "case {case} vertex {w}");
+            }
+            assert_eq!(border, b2, "case {case}");
+            assert_eq!(ragged, r2, "case {case}");
+        }
+    }
+}
