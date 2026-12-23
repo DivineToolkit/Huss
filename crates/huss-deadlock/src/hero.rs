@@ -146,6 +146,18 @@ fn read_png(dir: &Path, uri: &str, linear: bool) -> Result<Option<Image>, String
 /// Converts a decoded hero. `dir` holds the .glb's PNG textures; `mesh_visible` is one flag per glTF mesh
 /// (deadlock.js defaultMeshes), `constraints` the model's bone constraints (deadlock.js boneConstraints).
 pub fn convert(buf: &[u8], dir: &Path, hero: &str, label: &str, mesh_visible: Option<&[bool]>, constraints: Option<&[ConstraintDef]>) -> Result<Hero, String> {
+    convert_with_sources(buf, dir, hero, label, mesh_visible, constraints).map(|(h, _)| h)
+}
+
+/// [`convert`], plus the PNG (file name, linear) each of the model's images was read from, in image order.
+fn convert_with_sources(
+    buf: &[u8],
+    dir: &Path,
+    hero: &str,
+    label: &str,
+    mesh_visible: Option<&[bool]>,
+    constraints: Option<&[ConstraintDef]>,
+) -> Result<(Hero, Vec<(String, bool)>), String> {
     let g = glb::parse(buf)?;
     let json = &g.json;
     let empty = vec![];
@@ -439,17 +451,33 @@ pub fn convert(buf: &[u8], dir: &Path, hero: &str, label: &str, mesh_visible: Op
     }
 
     let mut warnings = Vec::new();
+    // every PNG the parts ask for, decoded side by side first (the same requests, in the same order, as below)
+    let mut wanted: Vec<(String, bool)> = Vec::new();
+    for s in &subs {
+        let ml = s.mat.to_lowercase();
+        let mp = maps_lc.get(&ml);
+        for (uri, linear) in [(colour_lc.get(&ml), false), (mp.and_then(|m| m.normal.as_ref()), true), (mp.and_then(|m| m.orm.as_ref()), true)] {
+            if let Some(uri) = uri {
+                if !wanted.iter().any(|(u, l)| u == uri && *l == linear) {
+                    wanted.push((uri.clone(), linear));
+                }
+            }
+        }
+    }
+    let mut decoded: HashMap<(String, bool), Result<Option<Image>, String>> = read_pngs(dir, &wanted).into_iter().zip(wanted.iter().cloned()).map(|(r, k)| (k, r)).collect();
     let mut images: Vec<Image> = Vec::new();
+    let mut sources: Vec<(String, bool)> = Vec::new();
     let mut image_cache: HashMap<(String, bool), Option<(u32, bool)>> = HashMap::new();
     let mut image = |uri: Option<&String>, linear: bool, warnings: &mut Vec<String>| -> Option<(u32, bool)> {
         let uri = uri?;
         if let Some(&c) = image_cache.get(&(uri.clone(), linear)) {
             return c;
         }
-        let got = match read_png(dir, uri, linear) {
+        let got = match decoded.remove(&(uri.clone(), linear)).unwrap_or_else(|| read_png(dir, uri, linear)) {
             Ok(Some(img)) => {
                 let a = img.has_alpha;
                 images.push(img);
+                sources.push((uri.clone(), linear));
                 Some((images.len() as u32 - 1, a))
             }
             Ok(None) => None,
@@ -635,7 +663,28 @@ pub fn convert(buf: &[u8], dir: &Path, hero: &str, label: &str, mesh_visible: Op
     for note in model.repair_normals() {
         warnings.push(format!("normals {note}"));
     }
-    Ok(Hero { model, clips, warnings })
+    Ok((Hero { model, clips, warnings }, sources))
+}
+
+/// Reads PNGs next to the .glb side by side (results in the order asked).
+fn read_pngs(dir: &Path, wanted: &[(String, bool)]) -> Vec<Result<Option<Image>, String>> {
+    let threads = std::thread::available_parallelism().map_or(4, |n| n.get()).clamp(1, 8);
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let mut out: Vec<Option<Result<Option<Image>, String>>> = (0..wanted.len()).map(|_| None).collect();
+    let slots: Vec<std::sync::Mutex<&mut Option<Result<Option<Image>, String>>>> = out.iter_mut().map(std::sync::Mutex::new).collect();
+    std::thread::scope(|sc| {
+        for _ in 0..threads.min(wanted.len()) {
+            sc.spawn(|| {
+                loop {
+                    let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    let Some((uri, linear)) = wanted.get(i) else { break };
+                    **slots[i].lock().unwrap() = Some(read_png(dir, uri, *linear));
+                }
+            });
+        }
+    });
+    drop(slots);
+    out.into_iter().map(|r| r.unwrap_or(Ok(None))).collect()
 }
 
 /// decodeURIComponent for image URIs (a bad escape is left as it is).
@@ -659,9 +708,148 @@ fn percent_decode(s: &str) -> String {
 }
 
 /// Loads a cached hero: the .glb file plus its folder's textures.
+///
+/// The conversion (reading the .glb's tens of MB of JSON, every clip) is kept beside the .glb as `<hero>.hcache`:
+/// the model without its pixels, the clips and the notes, zstd-packed. The next open reads that and only decodes the
+/// PNGs. It is used only while the .glb, the PNGs and the conversion inputs are exactly what it was made from.
 pub fn load(glb: &Path, hero: &str, label: &str, mesh_visible: Option<&[bool]>, constraints: Option<&[ConstraintDef]>) -> Result<Hero, String> {
+    let dir = glb.parent().unwrap_or(Path::new("."));
+    let cache = glb.with_extension("hcache");
+    let key = cache_key(glb, hero, label, mesh_visible, constraints);
+    if let Some(key) = &key {
+        if let Some(h) = cache::read(&cache, key, dir) {
+            return Ok(h);
+        }
+    }
     let buf = std::fs::read(glb).map_err(|e| format!("Could not read the decoded {label} ({e})"))?;
-    convert(&buf, glb.parent().unwrap_or(Path::new(".")), hero, label, mesh_visible, constraints)
+    let (h, sources) = convert_with_sources(&buf, dir, hero, label, mesh_visible, constraints)?;
+    if let Some(key) = key {
+        // written off the opening path: the hero is shown while this is saved
+        let model = Model { images: Vec::new(), ..h.model.clone() };
+        let (clips, warnings, dir) = (h.clips.clone(), h.warnings.clone(), dir.to_path_buf());
+        std::thread::spawn(move || cache::write(&cache, &key, &dir, &model, &clips, &warnings, &sources));
+    }
+    Ok(h)
+}
+
+/// Makes sure `load` will find the hero's conversion kept (converting it now if not), without holding the result:
+/// for the other heroes of an opened skin, ahead of time.
+pub fn ensure_cached(glb: &Path, hero: &str, label: &str, mesh_visible: Option<&[bool]>, constraints: Option<&[ConstraintDef]>) {
+    let Some(key) = cache_key(glb, hero, label, mesh_visible, constraints) else { return };
+    let path = glb.with_extension("hcache");
+    if cache::has(&path, &key) {
+        return;
+    }
+    let dir = glb.parent().unwrap_or(Path::new("."));
+    let Ok(buf) = std::fs::read(glb) else { return };
+    if let Ok((h, sources)) = convert_with_sources(&buf, dir, hero, label, mesh_visible, constraints) {
+        let model = Model { images: Vec::new(), ..h.model };
+        cache::write(&path, &key, dir, &model, &h.clips, &h.warnings, &sources);
+    }
+}
+
+/// What a converted hero depends on besides its PNGs (checked one by one): the .glb's size and time, the names and
+/// the cached mesh flags and constraints, this format and the app's version (a new build converts once again).
+fn cache_key(glb: &Path, hero: &str, label: &str, mesh_visible: Option<&[bool]>, constraints: Option<&[ConstraintDef]>) -> Option<String> {
+    use sha1::{Digest, Sha1};
+    let meta = std::fs::metadata(glb).ok()?;
+    let text = format!(
+        "{}|{}|{}|{}|{hero}|{label}|{}|{}",
+        cache::VERSION,
+        env!("CARGO_PKG_VERSION"),
+        meta.len(),
+        crate::skin::mtime_ms(&meta),
+        serde_json::to_string(&mesh_visible).ok()?,
+        serde_json::to_string(&constraints).ok()?
+    );
+    Some(Sha1::digest(text.as_bytes()).iter().map(|b| format!("{b:02x}")).collect())
+}
+
+mod cache {
+    use super::*;
+    use std::io::Write;
+
+    /// Bumped whenever the conversion's output changes (the model and clip packs carry their own versions too).
+    pub const VERSION: u32 = 1;
+    const MAGIC: &[u8; 4] = b"HUSH";
+
+    fn put(out: &mut Vec<u8>, b: &[u8]) {
+        out.extend_from_slice(&(b.len() as u32).to_le_bytes());
+        out.extend_from_slice(b);
+    }
+
+    fn take<'a>(b: &'a [u8], p: &mut usize) -> Option<&'a [u8]> {
+        let n = u32::from_le_bytes(b.get(*p..*p + 4)?.try_into().ok()?) as usize;
+        let s = b.get(*p + 4..*p + 4 + n)?;
+        *p += 4 + n;
+        Some(s)
+    }
+
+    /// A PNG's size and time, so a changed file is noticed.
+    fn stamp(dir: &Path, uri: &str) -> String {
+        std::fs::metadata(dir.join(uri)).map(|m| format!("{}|{}", m.len(), crate::skin::mtime_ms(&m))).unwrap_or_default()
+    }
+
+    pub fn write(path: &Path, key: &str, dir: &Path, model: &Model, clips: &[Clip], warnings: &[String], sources: &[(String, bool)]) {
+        let mut body = Vec::new();
+        put(&mut body, &huss_core::pack::pack(model));
+        put(&mut body, &huss_core::pack::pack_clips(clips));
+        put(&mut body, serde_json::to_string(warnings).unwrap_or_default().as_bytes());
+        let src: Vec<(&str, bool, String)> = sources.iter().map(|(u, l)| (u.as_str(), *l, stamp(dir, u))).collect();
+        put(&mut body, serde_json::to_string(&src).unwrap_or_default().as_bytes());
+        let Ok(packed) = zstd::bulk::compress(&body, 3) else { return };
+        let mut out = Vec::with_capacity(packed.len() + 64);
+        out.extend_from_slice(MAGIC);
+        put(&mut out, key.as_bytes());
+        out.extend_from_slice(&(body.len() as u64).to_le_bytes());
+        out.extend_from_slice(&packed);
+        // a name of its own: two writers (the background and an open) never share one file
+        static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let tmp = path.with_extension(format!("hcache.{}-{}.part", std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+        let ok = std::fs::File::create(&tmp).and_then(|mut f| f.write_all(&out)).is_ok();
+        if !ok || std::fs::rename(&tmp, path).is_err() {
+            let _ = std::fs::remove_file(&tmp);
+        }
+    }
+
+    /// Whether the file holds a conversion for `key` (its PNGs are checked when it is read).
+    pub fn has(path: &Path, key: &str) -> bool {
+        use std::io::Read;
+        let mut head = vec![0u8; 8 + key.len()];
+        std::fs::File::open(path).and_then(|mut f| f.read_exact(&mut head)).is_ok()
+            && &head[0..4] == MAGIC
+            && u32::from_le_bytes(head[4..8].try_into().unwrap()) as usize == key.len()
+            && &head[8..] == key.as_bytes()
+    }
+
+    pub fn read(path: &Path, key: &str, dir: &Path) -> Option<Hero> {
+        let b = std::fs::read(path).ok()?;
+        if b.get(0..4)? != MAGIC {
+            return None;
+        }
+        let mut p = 4;
+        if take(&b, &mut p)? != key.as_bytes() {
+            return None;
+        }
+        let len = u64::from_le_bytes(b.get(p..p + 8)?.try_into().ok()?) as usize;
+        let body = zstd::bulk::decompress(b.get(p + 8..)?, len).ok()?;
+        let mut q = 0;
+        let mut model = huss_core::pack::unpack(take(&body, &mut q)?).ok()?;
+        let clips = huss_core::pack::unpack_clips(take(&body, &mut q)?).ok()?;
+        let warnings: Vec<String> = serde_json::from_slice(take(&body, &mut q)?).ok()?;
+        let src: Vec<(String, bool, String)> = serde_json::from_slice(take(&body, &mut q)?).ok()?;
+        if src.iter().any(|(u, _, st)| stamp(dir, u) != *st) {
+            return None;
+        }
+        let wanted: Vec<(String, bool)> = src.into_iter().map(|(u, l, _)| (u, l)).collect();
+        let mut images = Vec::with_capacity(wanted.len());
+        for r in read_pngs(dir, &wanted) {
+            // every image the conversion kept read back as it did then
+            images.push(r.ok()??);
+        }
+        model.images = images;
+        Some(Hero { model, clips, warnings })
+    }
 }
 
 #[cfg(test)]
