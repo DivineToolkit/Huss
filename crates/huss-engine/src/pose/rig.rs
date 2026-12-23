@@ -329,24 +329,26 @@ impl Rig {
             })
             .collect();
         if skinned {
-            for v in 0..nv {
-                for k in 0..4 {
-                    if mesh.weights[v][k] > 0.0 {
-                        deform_bones.insert(mesh.joints[v][k] as usize);
-                    }
-                }
-            }
-            for p in &mut parts {
-                let mut set = BTreeSet::new();
-                let end = nv.min((p.start_vertex + p.vertex_count) as usize);
-                for v in (p.start_vertex as usize)..end {
+            // the bones each vertex range leans on, ascending (a flag per bone: a tree set per vertex weight was slow)
+            let used = |range: std::ops::Range<usize>| -> Vec<usize> {
+                let mut on: Vec<bool> = Vec::new();
+                for v in range {
                     for k in 0..4 {
                         if mesh.weights[v][k] > 0.0 {
-                            set.insert(mesh.joints[v][k] as usize);
+                            let j = mesh.joints[v][k] as usize;
+                            if j >= on.len() {
+                                on.resize(j + 1, false);
+                            }
+                            on[j] = true;
                         }
                     }
                 }
-                p.bones = set.into_iter().collect();
+                on.iter().enumerate().filter(|x| *x.1).map(|x| x.0).collect()
+            };
+            deform_bones.extend(used(0..nv));
+            for p in &mut parts {
+                let end = nv.min((p.start_vertex + p.vertex_count) as usize);
+                p.bones = used((p.start_vertex as usize).min(end)..end);
             }
         }
 

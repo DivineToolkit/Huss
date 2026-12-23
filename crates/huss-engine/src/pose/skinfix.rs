@@ -7,6 +7,7 @@
 //! arithmetic f64 like JS numbers.
 
 use std::collections::HashMap;
+use std::hash::{BuildHasherDefault, Hasher};
 
 use glam::Mat4;
 
@@ -19,6 +20,33 @@ const SOLID_MIN_VERTS: usize = 300;
 const SOLID_MAX_BORDER: f64 = 0.5;
 /// A correction larger than this share of the height is discarded as a glitch.
 const MAX_SHIFT: f64 = 0.06;
+
+/// A quick hash for the build's integer keys (the default one is slow in wasm); the maps are only looked up, never
+/// walked in an order that matters, so the result is the same.
+#[derive(Default)]
+struct Quick(u64);
+
+impl Hasher for Quick {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.write_u64(b as u64);
+        }
+    }
+    fn write_u32(&mut self, x: u32) {
+        self.write_u64(x as u64);
+    }
+    fn write_i64(&mut self, x: i64) {
+        self.write_u64(x as u64);
+    }
+    fn write_u64(&mut self, x: u64) {
+        self.0 = (self.0.rotate_left(5) ^ x).wrapping_mul(0x517c_c1b7_2722_0a95);
+    }
+}
+
+type QuickMap<K, V> = HashMap<K, V, BuildHasherDefault<Quick>>;
 
 #[derive(Debug, Clone)]
 pub struct SkinFix {
@@ -154,7 +182,7 @@ impl SkinFix {
 
         // vertices are duplicated along texture seams: weld them by position so seams cannot open
         let mut weld = vec![-1i32; n];
-        let mut seen: HashMap<(i64, i64, i64), i32> = HashMap::new();
+        let mut seen: QuickMap<(i64, i64, i64), i32> = QuickMap::default();
         let mut rep: Vec<u32> = Vec::new();
         let mut all_tris: Vec<u32> = Vec::new();
         for &(start, count) in ranges {
@@ -180,7 +208,7 @@ impl SkinFix {
 
         // neighbours and edge use over the whole mesh
         let mut lists: Vec<Vec<u32>> = vec![Vec::new(); wn];
-        let mut edges: HashMap<(u32, u32), u32> = HashMap::new();
+        let mut edges: QuickMap<(u32, u32), u32> = QuickMap::with_capacity_and_hasher(all_tris.len(), Default::default());
         let mut i = 0;
         while i + 2 < all_tris.len() {
             for k in 0..3 {
@@ -397,7 +425,7 @@ impl SkinFix {
         let p = &mesh.positions;
         let cell = reach;
         let key = |v: [f32; 3]| ((v[0] as f64 / cell).floor() as i64, (v[1] as f64 / cell).floor() as i64, (v[2] as f64 / cell).floor() as i64);
-        let mut grid: HashMap<(i64, i64, i64), Vec<u32>> = HashMap::new();
+        let mut grid: QuickMap<(i64, i64, i64), Vec<u32>> = QuickMap::default();
         for w in 0..wn {
             if self.solid[w] != 0 {
                 grid.entry(key(p[self.rep[w] as usize])).or_default().push(w as u32);
