@@ -158,6 +158,61 @@ pub struct Prepared {
     replay_looks: std::sync::Mutex<std::collections::HashMap<usize, Vec<ini::Toggle>>>,
 }
 
+/// What the player should know when `inis` name files (`filename =` in their resources) that the mod does not hold:
+/// an upload that is not complete, or an add-on for another mod.
+fn missing_files(source: &Source, inis: &[&String]) -> Option<String> {
+    let (mut named, mut buffers, mut textures) = (0usize, Vec::new(), Vec::new());
+    for ini in inis {
+        let Ok(bytes) = source.read(ini) else { continue };
+        let text = String::from_utf8_lossy(&bytes);
+        let dir = ini.rfind('/').map_or("", |i| &ini[..i]);
+        let mut in_resource = false;
+        for line in text.lines().map(str::trim) {
+            if line.starts_with('[') {
+                in_resource = line.to_lowercase().starts_with("[resource");
+                continue;
+            }
+            let Some((k, v)) = line.split_once('=') else { continue };
+            if !in_resource || line.starts_with(';') || !k.trim().eq_ignore_ascii_case("filename") {
+                continue;
+            }
+            let v = v.trim().trim_matches('"').replace('\\', "/");
+            if v.is_empty() {
+                continue;
+            }
+            named += 1;
+            if source.find(&source::join(dir, &v)).or_else(|| source.find(&v)).is_some() {
+                continue;
+            }
+            let file = last(&v).to_string();
+            match file.rsplit_once('.').map(|x| x.1.to_lowercase()).as_deref() {
+                Some("buf" | "ib" | "vb") => buffers.push(file),
+                Some("dds" | "png" | "jpg" | "jpeg" | "tga") => textures.push(file),
+                _ => {}
+            }
+        }
+    }
+    let list = |v: &[String]| {
+        let mut s = v.iter().take(3).cloned().collect::<Vec<_>>().join(", ");
+        if v.len() > 3 {
+            s += &format!(" and {} more", v.len() - 3);
+        }
+        s
+    };
+    if !buffers.is_empty() {
+        let n = buffers.len() + textures.len();
+        return Some(format!(
+            "This mod is missing {n} of the {named} files its ini names ({}). The upload may be incomplete, or it is an add-on for another mod. Parts that need those files don't show.",
+            list(&[buffers, textures].concat())
+        ));
+    }
+    if !textures.is_empty() {
+        let n = textures.len();
+        return Some(format!("{n} {} the mod's ini names {} not in it ({}), so some parts show without {}.", if n == 1 { "texture" } else { "textures" }, if n == 1 { "is" } else { "are" }, list(&textures), if n == 1 { "it" } else { "them" }));
+    }
+    None
+}
+
 fn last(rel: &str) -> &str {
     rel.rsplit('/').next().unwrap_or(rel)
 }
@@ -590,6 +645,21 @@ impl Prepared {
     /// The same, with some of the mod's toggles switched (`var` -> value, see `looks`).
     pub fn load_look(&self, id: usize, step: Option<Box<dyn Fn(&str) + Send>>, look: &std::collections::HashMap<String, f64>) -> Result<mesh::Loaded, String> {
         let e = self.models.get(id).ok_or("That model is not in the skin.")?;
+        let inis: Vec<&String> = match &e.kind {
+            Kind::Mod(ini) => vec![ini],
+            Kind::Pack { inis, .. } => inis.iter().collect(),
+            _ => Vec::new(),
+        };
+        let lacking = missing_files(&self.source, &inis);
+        let mut l = self.load_look_as_is(id, step, look)?;
+        if let Some(n) = lacking {
+            l.warnings.insert(0, n);
+        }
+        Ok(l)
+    }
+
+    fn load_look_as_is(&self, id: usize, step: Option<Box<dyn Fn(&str) + Send>>, look: &std::collections::HashMap<String, f64>) -> Result<mesh::Loaded, String> {
+        let e = self.models.get(id).ok_or("That model is not in the skin.")?;
         // XXMI itself first; the ini reader when it cannot
         let step = if replay::enabled() && matches!(e.kind, Kind::Mod(_) | Kind::Pack { .. }) {
             let shared: Option<std::sync::Arc<dyn Fn(&str) + Send + Sync>> = step.map(|f| {
@@ -777,6 +847,20 @@ mod tests {
         let dir = scratch("tex2", &[("a/Glow.dds", b"DDS"), ("a/x.ini.bak", b"")]);
         assert!(prepare(&dir).err().unwrap().contains("only textures"));
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn files_the_ini_names_but_the_mod_lacks_are_told() {
+        let ini = b"[ResourceBodyIB]\nfilename = Body.ib\n[ResourceBodyDiffuse]\nfilename = ../Tex/Body.dds\n[ResourceHairIB]\nfilename = Hair.ib\n[TextureOverrideX]\n; filename = gone.ib\n";
+        let dir = scratch("lack", &[("M/Mod.ini", ini), ("M/Body.ib", b"x")]);
+        let src = Source::open(&dir).unwrap();
+        let ini = "M/Mod.ini".to_string();
+        let n = missing_files(&src, &[&ini]).unwrap();
+        assert!(n.starts_with("This mod is missing 2 of the 3 files") && n.contains("Hair.ib, Body.dds"), "{n}");
+        let dir2 = scratch("lack2", &[("M/Mod.ini", b"[ResourceBodyIB]\nfilename = Body.ib\n[ResourceT]\nfilename = T.dds\n"), ("M/Body.ib", b"x")]);
+        assert_eq!(missing_files(&Source::open(&dir2).unwrap(), &[&ini]).as_deref(), Some("1 texture the mod's ini names is not in it (T.dds), so some parts show without it."));
+        let dir3 = scratch("lack3", &[("M/Mod.ini", b"[ResourceBodyIB]\nfilename = Body.ib\n"), ("M/Body.ib", b"x")]);
+        assert_eq!(missing_files(&Source::open(&dir3).unwrap(), &[&ini]), None);
     }
 
     #[test]
