@@ -38,6 +38,9 @@ fn main() {
                 let t = Instant::now();
                 let packed = huss_core::pack::pack(&l.model);
                 println!("  model: {} images {} MB, packed {} MB in {} ms, {} vertices", l.model.images.len(), px >> 20, packed.len() >> 20, t.elapsed().as_millis(), l.model.positions.len());
+                for w in l.warnings.iter().filter(|w| !w.starts_with("replay")).take(3) {
+                    println!("  note: {w}");
+                }
             }
             Err(e) => println!("  open failed: {e}"),
         }

@@ -264,7 +264,8 @@ impl Mod {
         // a mod that only swaps some of the agent's textures (`hash` = a game texture's) is the agent's too: XXMI puts
         // its pictures on the game's own draws
         let textures_hit = || {
-            crate::library::index().agents.get(&agent).is_some_and(|a| a.components.iter().flat_map(|c| c.textures.iter().flat_map(|t| t.values())).any(|h| mod_hashes.contains(&h.to_lowercase())))
+            table.textures.values().flat_map(|t| [&t.hash, &t.hash_half]).flatten().any(|h| mod_hashes.contains(&h.to_lowercase()))
+                || crate::library::index().agents.get(&agent).is_some_and(|a| a.components.iter().flat_map(|c| c.textures.iter().flat_map(|t| t.values())).any(|h| mod_hashes.contains(&h.to_lowercase())))
         };
         if !table.comps.iter().any(|c| hits(c) > 0) && !textures_hit() {
             return Err(format!("none of the mod's hashes are {agent}'s in this game version"));
