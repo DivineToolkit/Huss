@@ -118,7 +118,10 @@ impl Ini {
         // the modder's word for it: a comment in the section ("; sleeves" after the key lines too), but not one at
         // its end right above another key's header, which is about that key ("; Hold U to scroll forward")
         let is_key = |i: usize| self.sections.get(i).is_some_and(|n| n.name.to_lowercase().starts_with("key") && self.get(&n.name, "key").is_some());
-        let said = if is_key(si + 1) { &s.lines[..body_len(&s.lines)] } else { &s.lines[..] };
+        // a heading between dividers ("; ====", "; Frame update", "; ====") is about what comes after too
+        let divider = |l: &Line| matches!(l, Line::Comment(c) if c.len() >= 3 && c.chars().all(|ch| "=-*#~_ ".contains(ch)));
+        let tail = &s.lines[body_len(&s.lines)..];
+        let said = if is_key(si + 1) || tail.iter().any(divider) { &s.lines[..body_len(&s.lines)] } else { &s.lines[..] };
         if let Some(c) = said.iter().find_map(|l| match l {
             Line::Comment(c) => object_name(c).filter(|c| c.len() < 32),
             _ => None,
@@ -1130,6 +1133,8 @@ mod tests {
         assert_eq!(ini.key_label("KeySwapTail"), "Swap Tail");
         // and not the key after's either: a heading over the keys ("; Keys for Toggles") reads the same
         assert_eq!(ini.key_label("KeyHoldForward"), "Hold Forward");
+        let ini = Ini::parse("[KeyAccBows]\nkey = 8\n$acc_bows = 1,0\n; =====\n; Frame update\n; =====\n[Present]\nrun = CommandListUpdate\n");
+        assert_eq!(ini.key_label("KeyAccBows"), "Acc Bows");
     }
 
     #[test]

@@ -503,8 +503,9 @@ impl Mod {
                         xxmi::link_libs(&sandbox, &self.libs)?;
                     }
                     let t = Instant::now();
-                    s.call(serde_json::json!({ "op": "open", "scene": self.scene, "reload": true }), Duration::from_secs(240))?;
+                    let r = s.call(serde_json::json!({ "op": "open", "scene": self.scene, "reload": true }), Duration::from_secs(240))?;
                     t_open = t.elapsed().as_millis();
+                    note(&format!("{}: opened in {t_open} ms, XXMI reading the mod {} ms", self.name, r["reload_ms"].as_u64().unwrap_or(0)));
                     s.set_open(Some((self.key.clone(), Vec::new())));
                     (Vec::new(), presses.to_vec())
                 }

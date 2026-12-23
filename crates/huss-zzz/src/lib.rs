@@ -185,10 +185,14 @@ fn missing_files(source: &Source, inis: &[&String]) -> Option<String> {
                 continue;
             }
             let file = last(&v).to_string();
-            match file.rsplit_once('.').map(|x| x.1.to_lowercase()).as_deref() {
-                Some("buf" | "ib" | "vb") => buffers.push(file),
-                Some("dds" | "png" | "jpg" | "jpeg" | "tga") => textures.push(file),
-                _ => {}
+            let list = match file.rsplit_once('.').map(|x| x.1.to_lowercase()).as_deref() {
+                Some("buf" | "ib" | "vb") => &mut buffers,
+                // XXMI Tools names normal maps it often does not export, and the game draws fine without them
+                Some("dds" | "png" | "jpg" | "jpeg" | "tga") if !file.to_lowercase().contains("normalmap") => &mut textures,
+                _ => continue,
+            };
+            if !list.contains(&file) {
+                list.push(file);
             }
         }
     }
@@ -206,7 +210,8 @@ fn missing_files(source: &Source, inis: &[&String]) -> Option<String> {
             list(&[buffers, textures].concat())
         ));
     }
-    if !textures.is_empty() {
+    // a texture or two of many (a face variant left out) is no news; a good share is
+    if !textures.is_empty() && textures.len() * 4 >= named {
         let n = textures.len();
         return Some(format!("{n} {} the mod's ini names {} not in it ({}), so some parts show without {}.", if n == 1 { "texture" } else { "textures" }, if n == 1 { "is" } else { "are" }, list(&textures), if n == 1 { "it" } else { "them" }));
     }
