@@ -303,6 +303,11 @@ impl Cine {
 
     // ------------------------------------------------------------ model
 
+    /// The room reflections built ahead of time (scene.rs `set_env_data`).
+    pub fn set_env_data(&mut self, data: &[u8]) -> bool {
+        self.scene.set_env_data(&self.device, &self.queue, data)
+    }
+
     /// Uploads a model. Its bind-pose bounds become the subject until the pose sets one.
     pub fn set_model(&mut self, m: &Model) {
         self.scene.set_model(&self.device, &self.queue, m);

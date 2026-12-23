@@ -223,13 +223,44 @@ fn srgb_lut() -> &'static [f32; 256] {
     L.get_or_init(|| std::array::from_fn(|i| huss_core::settings::srgb_to_linear(i as f32 / 255.0)))
 }
 
-fn linear_to_srgb8(c: f32) -> u8 {
+fn linear_to_srgb8_exact(c: f32) -> u8 {
     let s = if c <= 0.0031308 {
         c * 12.92
     } else {
         1.055 * c.powf(1.0 / 2.4) - 0.055
     };
     (s * 255.0 + 0.5).clamp(0.0, 255.0) as u8
+}
+
+/// For each byte k (1..=255), the smallest non-negative float that `linear_to_srgb8_exact` turns into k or more.
+/// The function only grows with c, so these steps give exactly its answers without a powf per texel (mip
+/// building was most of a model's upload time).
+fn srgb8_steps() -> &'static [f32; 255] {
+    static T: std::sync::OnceLock<[f32; 255]> = std::sync::OnceLock::new();
+    T.get_or_init(|| {
+        std::array::from_fn(|i| {
+            let k = i as u8 + 1;
+            // bisect over the bit patterns of non-negative floats (ordered like the floats themselves)
+            let (mut lo, mut hi) = (0u32, 2.0f32.to_bits());
+            while lo < hi {
+                let mid = lo + (hi - lo) / 2;
+                if linear_to_srgb8_exact(f32::from_bits(mid)) >= k {
+                    hi = mid;
+                } else {
+                    lo = mid + 1;
+                }
+            }
+            f32::from_bits(lo)
+        })
+    })
+}
+
+/// `linear_to_srgb8_exact` for the non-negative values mips() averages.
+fn linear_to_srgb8(c: f32) -> u8 {
+    if !(0.0..=2.0).contains(&c) {
+        return linear_to_srgb8_exact(c);
+    }
+    srgb8_steps().partition_point(|&t| t <= c) as u8
 }
 
 /// Box-filtered mip chain, largest first. sRGB colour is averaged in linear light (as WebGL's
@@ -340,13 +371,24 @@ fn pixel(
     )
 }
 
-fn upload_env(
-    device: &wgpu::Device,
-    queue: &wgpu::Queue,
-    levels: Option<&[envmap::Cube]>,
-) -> wgpu::TextureView {
-    let size = levels.map_or(1, |l| l[0].size as u32);
-    let count = levels.map_or(1, |l| l.len() as u32);
+/// The room reflections as uploaded: every level's six faces as RGBA16F texels, largest level first.
+pub fn env_data(levels: &[envmap::Cube]) -> Vec<u8> {
+    let data: Vec<u16> = levels
+        .iter()
+        .flat_map(|c| c.data.iter())
+        .flat_map(|p| [envmap::f16(p[0]), envmap::f16(p[1]), envmap::f16(p[2]), 0x3c00])
+        .collect();
+    bytemuck::cast_slice(&data).to_vec()
+}
+
+/// Bytes of `env_data` for the room's levels (to check data handed in from outside).
+pub fn env_data_len() -> usize {
+    (0..envmap::LEVELS).map(|l| (envmap::SIZE >> l).max(1).pow(2) * 6 * 8).sum()
+}
+
+fn upload_env(device: &wgpu::Device, queue: &wgpu::Queue, data: Option<&[u8]>) -> wgpu::TextureView {
+    let size = if data.is_some() { envmap::SIZE as u32 } else { 1 };
+    let count = if data.is_some() { envmap::LEVELS as u32 } else { 1 };
     let tex = device.create_texture(&wgpu::TextureDescriptor {
         label: Some("room environment"),
         size: wgpu::Extent3d {
@@ -362,21 +404,13 @@ fn upload_env(
         view_formats: &[],
         texture_binding_view_dimension: Some(wgpu::TextureViewDimension::Cube),
     });
-    if let Some(levels) = levels {
-        for (lod, c) in levels.iter().enumerate() {
-            let n = c.size;
-            let data: Vec<u16> = c
-                .data
-                .iter()
-                .flat_map(|p| {
-                    [
-                        envmap::f16(p[0]),
-                        envmap::f16(p[1]),
-                        envmap::f16(p[2]),
-                        0x3c00,
-                    ]
-                })
-                .collect();
+    if let Some(all) = data {
+        let mut at = 0usize;
+        for lod in 0..envmap::LEVELS {
+            let n = (envmap::SIZE >> lod).max(1);
+            let len = n * n * 6 * 8;
+            let data = &all[at..at + len];
+            at += len;
             queue.write_texture(
                 wgpu::TexelCopyTextureInfo {
                     texture: &tex,
@@ -384,7 +418,7 @@ fn upload_env(
                     origin: wgpu::Origin3d::ZERO,
                     aspect: wgpu::TextureAspect::All,
                 },
-                bytemuck::cast_slice(&data),
+                data,
                 wgpu::TexelCopyBufferLayout {
                     offset: 0,
                     bytes_per_row: Some(n as u32 * 8),
@@ -711,15 +745,25 @@ impl Scene {
         self.rebuild_frame_binds(device);
     }
 
-    /// Builds the room reflections (once) for lit models.
+    /// Builds the room reflections (once) for lit models, unless `set_env_data` already gave them.
     fn ensure_env(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
         if self.env_ready {
             return;
         }
-        let levels = envmap::build();
-        self.env = upload_env(device, queue, Some(&levels));
+        let data = env_data(&envmap::build());
+        self.set_env_data(device, queue, &data);
+    }
+
+    /// The room reflections built ahead of time (`env_data(&envmap::build())`, made elsewhere or kept from an earlier
+    /// run), so the first lit model does not build them. False when they are already there or the data is not theirs.
+    pub fn set_env_data(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, data: &[u8]) -> bool {
+        if self.env_ready || data.len() != env_data_len() {
+            return false;
+        }
+        self.env = upload_env(device, queue, Some(data));
         self.env_ready = true;
         self.rebuild_frame_binds(device);
+        true
     }
 
     /// Mip count of the room reflections when the model uses them (0: no env map).
@@ -1443,4 +1487,30 @@ fn frame_binds(
         })
     };
     (make(maps.0, maps.1, rim), make(dummy.0, dummy.1, dummy.0))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The step table answers exactly like the powf formula: around every step, and across [0, 1.01] in strides
+    /// (HUSS_SRGB_EXHAUSTIVE=1 checks every float in that range).
+    #[test]
+    fn srgb8_steps_match_formula() {
+        for &t in srgb8_steps().iter() {
+            let b = t.to_bits();
+            for d in -3i64..=3 {
+                let c = f32::from_bits((b as i64 + d).max(0) as u32);
+                assert_eq!(linear_to_srgb8(c), linear_to_srgb8_exact(c), "at {c}");
+            }
+        }
+        let end = 1.01f32.to_bits();
+        let stride = if std::env::var("HUSS_SRGB_EXHAUSTIVE").is_ok() { 1 } else { 9973 };
+        let mut b = 0u32;
+        while b <= end {
+            let c = f32::from_bits(b);
+            assert_eq!(linear_to_srgb8(c), linear_to_srgb8_exact(c), "at {c}");
+            b += stride;
+        }
+    }
 }

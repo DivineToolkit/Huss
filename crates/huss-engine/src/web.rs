@@ -20,6 +20,13 @@ pub fn start() {
     console_error_panic_hook::set_once();
 }
 
+/// The room reflections lit models use, as `Engine.setEnvData` takes them. Pure CPU work (about a second), so a
+/// Web Worker can make it while the page stays responsive.
+#[wasm_bindgen(js_name = envData)]
+pub fn env_data() -> Vec<u8> {
+    crate::scene::env_data(&crate::envmap::build())
+}
+
 #[wasm_bindgen]
 pub struct Engine {
     pub(crate) gpu: Gpu,
@@ -143,6 +150,13 @@ impl Engine {
     // ------------------------------------------------------------ model and pose
 
     /// Takes a packed model from the backend's `load_model`. Returns `{ name, vertices, triangles, bones, parts: [{ name, visible, effect }] }`.
+    /// Room reflections from `envData()` (made in a worker, or kept from an earlier run). False when they were
+    /// already built or the bytes are not the right size.
+    #[wasm_bindgen(js_name = setEnvData)]
+    pub fn set_env_data(&mut self, data: &[u8]) -> bool {
+        self.cine.borrow_mut().set_env_data(data)
+    }
+
     #[wasm_bindgen(js_name = setModel)]
     pub fn set_model(&mut self, data: &[u8]) -> Result<JsValue, JsError> {
         let m = huss_core::pack::unpack(data).map_err(|e| JsError::new(&e))?;
