@@ -203,11 +203,19 @@ pub fn build(dir: &Path, inp: &Inputs, name: &str, step: Option<Box<dyn Fn(&str)
         }
         let vb1 = d.vb.get(1).copied().flatten();
         let vb2 = d.vb.get(2).copied().flatten();
+        // the game's own mesh of a renderer the rig does not list (the weapon, from its SeparateMesh copy): the rig
+        // cannot skin it (its bones hang off the hands, far from the body in the bind pose), so it is left out as the
+        // ini reader leaves it; a mod's mesh drawn there is kept
+        if game(d) && !mod_tex(d) && comp.is_some_and(|c| !c.copies.is_empty() && !c.copies.iter().any(|i| i.rig)) {
+            continue;
+        }
         // the game's own face: the rig gives it; its colour map when the mod swaps it
         if face && game(d) {
             if let Some(&(_, t)) = d.ps.iter().find(|p| p.0 == 3)
                 && cap.textures.get(t).is_some_and(|x| x.table.is_none())
                 && b.face_tex.is_none()
+                // the face's own colour map is its first submesh's (others: eyes, brows, shadow)
+                && td.sub == 0
             {
                 b.face_tex = image(&mut b, t, false, true, false);
             }

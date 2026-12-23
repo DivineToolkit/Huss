@@ -253,6 +253,8 @@ struct Capture {
     tex_ix: HashMap<usize, usize>,
     table_tex: HashMap<usize, usize>,
     scene_bufs: std::collections::HashSet<usize>,
+    /// The host's stand-in texture for empty slots (not the game's, not the mod's: left out).
+    dummy: usize,
     /// Where texture files go, and those already read back since the scene opened (texture -> file).
     tex_dir: std::path::PathBuf,
     known: HashMap<usize, (String, D3D11_TEXTURE2D_DESC)>,
@@ -347,6 +349,9 @@ impl Capture {
         let key = res.as_raw() as usize;
         if let Some(&i) = self.tex_ix.get(&key) {
             return Some(i);
+        }
+        if key == self.dummy {
+            return None;
         }
         let t: ID3D11Texture2D = res.cast().ok()?;
         let mut d = D3D11_TEXTURE2D_DESC::default();
@@ -1034,7 +1039,7 @@ impl Host {
         let before = REAL_DRAWS.load(Ordering::Relaxed);
         CAP.with(|c| {
             *c.borrow_mut() = Some(Capture {
-                out: out.into(), draws: Vec::new(), buffers: Vec::new(), buf_ix: HashMap::new(), textures: Vec::new(), tex_ix: HashMap::new(), table_tex, scene_bufs,
+                out: out.into(), draws: Vec::new(), buffers: Vec::new(), buf_ix: HashMap::new(), textures: Vec::new(), tex_ix: HashMap::new(), table_tex, scene_bufs, dummy: unsafe { self.dummy.GetResource() }.map(|r| r.as_raw() as usize).unwrap_or(0),
                 tex_dir: if tex_dir.is_empty() { std::path::Path::new(out).join("tex") } else { tex_dir.into() }, known: std::mem::take(&mut self.known_tex),
                 pending_buf: Vec::new(), pending_tex: Vec::new(), errors: Vec::new(),
             })

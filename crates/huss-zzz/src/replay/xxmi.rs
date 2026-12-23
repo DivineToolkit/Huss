@@ -185,6 +185,7 @@ pub fn sandbox(helper_exe: &Path, step: &dyn Fn(&str)) -> Result<PathBuf, String
         return Ok(dir);
     }
     step("Setting up XXMI for the mod preview (once)");
+    super::note(&format!("setting up the sandbox from {}", src.display()));
     // a helper running from the old sandbox holds its files
     super::helper::stop();
     // a helper left running from before holds its files

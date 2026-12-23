@@ -87,8 +87,9 @@ fn wait(r: &mut Running, timeout: Duration) -> Result<Value, String> {
 pub fn with<T>(sandbox: &Path, f: impl FnOnce(&mut Session) -> Result<T, String>) -> Result<T, String> {
     let mut g = HELPER.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(r) = g.as_mut()
-        && r.child.try_wait().ok().flatten().is_some()
+        && let Some(st) = r.child.try_wait().ok().flatten()
     {
+        super::note(&format!("the helper had stopped ({st})"));
         *g = None;
     }
     if g.is_none() {
