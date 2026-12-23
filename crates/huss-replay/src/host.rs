@@ -170,14 +170,19 @@ unsafe fn make_proxy(real: usize) -> Result<usize, String> {
     Ok(obj.as_ptr() as usize)
 }
 
+/// Where 3DMigoto's HackerContext keeps the real immediate context (after its vtable and the real device).
+const ORIG_CTX_OFFSET: usize = 0x10;
+
 /// Points XXMI's pass-through context (a field of its context object that holds an object answering as an
-/// ID3D11DeviceContext that is not XXMI's own) at a proxy that watches its draws.
-unsafe fn hook_real_context(hacker_ctx: *mut c_void, xxmi: HMODULE) -> Result<(), String> {
+/// ID3D11DeviceContext that is not XXMI's own: 3DMigoto's `mOrigContext1` at 0x10, else found by looking) at a proxy
+/// that watches its draws. Returns the field's offset.
+unsafe fn hook_real_context(hacker_ctx: *mut c_void, xxmi: HMODULE) -> Result<usize, String> {
     let (lo, hi) = unsafe { module_range(xxmi) };
-    for i in 1..32usize {
+    let order = std::iter::once(ORIG_CTX_OFFSET / 8).chain((1..32usize).filter(|i| *i != ORIG_CTX_OFFSET / 8));
+    for i in order {
         let field = hacker_ctx as usize + i * 8;
         if !readable(field, 8) {
-            break;
+            continue;
         }
         let p = unsafe { *(field as *const usize) };
         if p == hacker_ctx as usize || !readable(p, 8) {
@@ -198,9 +203,18 @@ unsafe fn hook_real_context(hacker_ctx: *mut c_void, xxmi: HMODULE) -> Result<()
         REAL_CTX.store(p, Ordering::SeqCst);
         let proxy = unsafe { make_proxy(p)? };
         unsafe { *(field as *mut usize) = proxy };
-        return Ok(());
+        return Ok(i * 8);
     }
     Err("could not find the real context under XXMI".into())
+}
+
+/// The real immediate context (not the proxy): state set on it is not seen by XXMI.
+fn real_context() -> Option<ID3D11DeviceContext> {
+    let p = REAL_CTX.load(Ordering::SeqCst) as *mut c_void;
+    if p.is_null() {
+        return None;
+    }
+    unsafe { ID3D11DeviceContext::from_raw_borrowed(&p) }.cloned()
 }
 
 // ---------------------------------------------------------------- capture
@@ -495,6 +509,11 @@ struct SceneDraw {
     color: bool,
     /// (pixel shader slot, scene texture index)
     slots: Vec<(u32, usize)>,
+    /// The game's VS and PS bytecode for its material: bound through XXMI so it sees the game's shaders.
+    #[serde(default)]
+    vs: Option<String>,
+    #[serde(default)]
+    ps: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -504,10 +523,16 @@ struct SceneTex {
     height: u32,
     mips: u32,
     dxgi: u32,
-    /// The game's own texel bytes (full mip chain), when known: the texture is created with them, so its hash is the
-    /// game's. Without them it is created with its exact desc and no content.
+    /// The game's own texel bytes (full mip chain; `.z`: zlib), when known: the texture is created with them, so its
+    /// hash is the game's. Without them it is created with its exact desc and no content.
     #[serde(default)]
     raw: Option<String>,
+    /// The game creates it empty and fills it afterwards (RGB24): no data, its hash is the desc alone.
+    #[serde(default)]
+    empty: bool,
+    /// The game's half texture quality: mip 0 dropped.
+    #[serde(default)]
+    half: bool,
 }
 
 #[derive(Deserialize)]
@@ -519,10 +544,6 @@ struct SceneFile {
     /// posed replays.
     #[serde(default)]
     bones: Option<serde_json::Value>,
-    /// Hook (not used yet): the game's shader bytecode per family ({"standard": {"vs": file, "ps": file}}), so
-    /// `[ShaderOverride]` sections and ShaderRegex patches see the game's shaders.
-    #[serde(default)]
-    shaders: Option<serde_json::Value>,
 }
 
 struct Comp {
@@ -544,6 +565,9 @@ struct DrawI {
     count: u32,
     color: bool,
     srv: Vec<(u32, ID3D11ShaderResourceView)>,
+    /// The game's VS and PS (made through XXMI's device), bound through XXMI before the host's own go on the real
+    /// context.
+    game: Option<(ID3D11VertexShader, ID3D11PixelShader)>,
 }
 struct Scene {
     comps: Vec<Comp>,
@@ -553,6 +577,9 @@ struct Scene {
     /// The scene's own buffers (by pointer).
     own: std::collections::HashSet<usize>,
     framing: [f32; 16],
+    /// Textures made with the game's texels, game shaders bound.
+    texels: usize,
+    game_shaders: usize,
 }
 
 fn read(path: &str) -> Result<Vec<u8>, String> {
@@ -582,29 +609,56 @@ unsafe fn dyn_buffer(dev: &ID3D11Device, ctx: &ID3D11DeviceContext, data: &[u8])
     }
 }
 
-/// A game texture with its exact desc: with the game's bytes when the scene has them, else no content.
-unsafe fn game_texture(dev: &ID3D11Device, t: &SceneTex) -> Result<(ID3D11Texture2D, ID3D11ShaderResourceView), String> {
+/// The game's texel files, read (and unpacked) once while the scenes that open use them.
+type Texels = HashMap<String, std::sync::Arc<Vec<u8>>>;
+
+fn read_texels(cache: &mut Texels, path: &str) -> Result<std::sync::Arc<Vec<u8>>, String> {
+    if let Some(b) = cache.get(path) {
+        return Ok(b.clone());
+    }
+    let bytes = read(path)?;
+    let bytes = if path.ends_with(".z") {
+        use std::io::Read;
+        let mut out = Vec::with_capacity(bytes.len() * 3);
+        flate2::read::ZlibDecoder::new(&bytes[..]).read_to_end(&mut out).map_err(|e| format!("{path}: {e}"))?;
+        out
+    } else {
+        bytes
+    };
+    let b = std::sync::Arc::new(bytes);
+    cache.insert(path.to_string(), b.clone());
+    Ok(b)
+}
+
+/// A game texture with its exact desc, as the game creates it: with the game's bytes when the scene has them (from mip
+/// 1 at half quality), else no content.
+unsafe fn game_texture(dev: &ID3D11Device, t: &SceneTex, texels: &mut Texels) -> Result<(ID3D11Texture2D, ID3D11ShaderResourceView), String> {
+    let skip = u32::from(t.half && t.mips > 1);
+    let (bpb, blk) = fmt_info(t.dxgi);
+    let size_of = |m: u32| -> (u32, usize) {
+        let (mw, mh) = ((t.width >> m).max(1), (t.height >> m).max(1));
+        let (pitch, rows) = if blk == 4 { (mw.div_ceil(4) * bpb, mh.div_ceil(4)) } else { (mw * bpb, mh) };
+        (pitch, (pitch * rows) as usize)
+    };
     let desc = D3D11_TEXTURE2D_DESC {
-        Width: t.width, Height: t.height, MipLevels: t.mips.max(1), ArraySize: 1, Format: DXGI_FORMAT(t.dxgi as i32),
+        Width: (t.width >> skip).max(1), Height: (t.height >> skip).max(1), MipLevels: t.mips.max(1) - skip, ArraySize: 1, Format: DXGI_FORMAT(t.dxgi as i32),
         SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 }, Usage: D3D11_USAGE_DEFAULT,
         BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32, CPUAccessFlags: 0, MiscFlags: 0,
     };
     let raw = match &t.raw {
-        Some(p) => Some(read(p)?),
-        None => None,
+        Some(p) if !t.empty => Some(read_texels(texels, p)?),
+        _ => None,
     };
     let mut subs = Vec::new();
     if let Some(r) = &raw {
-        let (bpb, blk) = fmt_info(t.dxgi);
-        let mut off = 0usize;
-        for m in 0..desc.MipLevels {
-            let (mw, mh) = ((t.width >> m).max(1), (t.height >> m).max(1));
-            let (pitch, rows) = if blk == 4 { (mw.div_ceil(4) * bpb, mh.div_ceil(4)) } else { (mw * bpb, mh) };
-            if off + (pitch * rows) as usize > r.len() {
+        let mut off = if skip == 1 { size_of(0).1 } else { 0 };
+        for m in skip..t.mips.max(1) {
+            let (pitch, n) = size_of(m);
+            if off + n > r.len() {
                 return Err(format!("{}: raw texture cut short at mip {m}", t.name));
             }
             subs.push(D3D11_SUBRESOURCE_DATA { pSysMem: r[off..].as_ptr() as _, SysMemPitch: pitch, SysMemSlicePitch: 0 });
-            off += (pitch * rows) as usize;
+            off += n;
         }
     }
     let mut tex = None;
@@ -628,7 +682,44 @@ unsafe fn plain_texture(dev: &ID3D11Device, size: u32) -> ID3D11ShaderResourceVi
     }
 }
 
-unsafe fn load_scene(dev: &ID3D11Device, ctx: &ID3D11DeviceContext, t: &SceneFile) -> Result<Scene, String> {
+/// The game's VS/PS of the scene, made through XXMI's device (it hashes them and runs its ShaderRegex on them, as when
+/// the game makes them), once per file.
+#[derive(Default)]
+struct GameShaders {
+    vs: HashMap<String, Option<ID3D11VertexShader>>,
+    ps: HashMap<String, Option<ID3D11PixelShader>>,
+    errors: Vec<String>,
+}
+
+impl GameShaders {
+    unsafe fn get(&mut self, dev: &ID3D11Device, vs: &str, ps: &str) -> Option<(ID3D11VertexShader, ID3D11PixelShader)> {
+        if !self.vs.contains_key(vs) {
+            let v = read(vs).and_then(|b| {
+                let mut s = None;
+                unsafe { dev.CreateVertexShader(&b, None, Some(&mut s)) }.map_err(|e| format!("{vs}: {e}"))?;
+                s.ok_or_else(|| format!("{vs}: no shader"))
+            });
+            if let Err(e) = &v {
+                self.errors.push(e.clone());
+            }
+            self.vs.insert(vs.to_string(), v.ok());
+        }
+        if !self.ps.contains_key(ps) {
+            let v = read(ps).and_then(|b| {
+                let mut s = None;
+                unsafe { dev.CreatePixelShader(&b, None, Some(&mut s)) }.map_err(|e| format!("{ps}: {e}"))?;
+                s.ok_or_else(|| format!("{ps}: no shader"))
+            });
+            if let Err(e) = &v {
+                self.errors.push(e.clone());
+            }
+            self.ps.insert(ps.to_string(), v.ok());
+        }
+        Some((self.vs[vs].clone()?, self.ps[ps].clone()?))
+    }
+}
+
+unsafe fn load_scene(dev: &ID3D11Device, ctx: &ID3D11DeviceContext, t: &SceneFile, texels: &mut Texels, game_shaders: bool) -> Result<(Scene, Vec<String>), String> {
     let mut comps = Vec::new();
     let mut positions: Vec<Vec<u8>> = Vec::new();
     for c in &t.comps {
@@ -656,20 +747,37 @@ unsafe fn load_scene(dev: &ID3D11Device, ctx: &ID3D11DeviceContext, t: &SceneFil
     }
     let mut views = Vec::new();
     let mut table_tex = HashMap::new();
+    // only the files this scene uses stay unpacked
+    let mut used: Texels = HashMap::new();
     for (i, tx) in t.textures.iter().enumerate() {
-        let (tex, v) = unsafe { game_texture(dev, tx)? };
+        let (tex, v) = unsafe { game_texture(dev, tx, texels)? };
+        if let Some(p) = &tx.raw
+            && let Some(b) = texels.get(p)
+        {
+            used.insert(p.clone(), b.clone());
+        }
         table_tex.insert(tex.as_raw() as usize, i);
         views.push(v);
     }
-    let draws = t
+    *texels = used;
+    let texel_count = t.textures.iter().filter(|x| x.raw.is_some() || x.empty).count();
+    let mut gs = GameShaders::default();
+    let draws: Vec<DrawI> = t
         .draws
         .iter()
-        .map(|d| DrawI { comp: d.comp, first: d.first, count: d.count, color: d.color, srv: d.slots.iter().filter_map(|(s, ti)| views.get(*ti).map(|v| (*s, v.clone()))).collect() })
+        .map(|d| {
+            let game = match (&d.vs, &d.ps) {
+                (Some(vs), Some(ps)) if game_shaders && d.color => unsafe { gs.get(dev, vs, ps) },
+                _ => None,
+            };
+            DrawI { comp: d.comp, first: d.first, count: d.count, color: d.color, srv: d.slots.iter().filter_map(|(s, ti)| views.get(*ti).map(|v| (*s, v.clone()))).collect(), game }
+        })
         .collect();
+    let game_count = draws.iter().filter(|d| d.game.is_some()).count();
     let own = comps.iter().flat_map(|c: &Comp| [&c.pos, &c.tex, &c.blend, &c.ib, &c.draw, &c.draw_prev]).map(|b| b.as_raw() as usize).collect();
     // framed on what is drawn with colour (helper and effect meshes can sit far off)
     let coloured: Vec<Vec<u8>> = positions.into_iter().enumerate().filter(|(i, _)| t.draws.iter().any(|d| d.comp == *i && d.color)).map(|(_, p)| p).collect();
-    Ok(Scene { comps, draws, table_tex, own, framing: framing(&coloured) })
+    Ok((Scene { comps, draws, table_tex, own, framing: framing(&coloured), texels: texel_count, game_shaders: game_count }, gs.errors))
 }
 
 /// A camera for debug pictures, from the scene's own vertices: up = the longest robust extent.
@@ -742,6 +850,28 @@ unsafe fn compile(entry: PCSTR, target: PCSTR) -> Vec<u8> {
     unsafe { std::slice::from_raw_parts(c.GetBufferPointer() as *const u8, c.GetBufferSize()).to_vec() }
 }
 
+/// The real context, checked (an immediate D3D11 context whose device is not XXMI's), and the host's display shaders
+/// made on its device. Bound there they are invisible to XXMI, which keeps seeing the game's VS/PS bound through it.
+/// (Never ShaderFixes: 3DMigoto leaves replaced shaders out of ShaderRegex, so ZZMI's and RabbitFX's patches would
+/// not attach.)
+unsafe fn real_shaders(xxmi_dev: &ID3D11Device, vs_bc: &[u8], ps_bc: &[u8]) -> Result<(ID3D11DeviceContext, ID3D11VertexShader, ID3D11PixelShader), String> {
+    unsafe {
+        let real = real_context().ok_or("no real context")?;
+        if real.GetType() != D3D11_DEVICE_CONTEXT_IMMEDIATE {
+            return Err("the real context is not an immediate context".into());
+        }
+        let rdev = real.GetDevice().map_err(|e| format!("real device: {e}"))?;
+        if rdev.as_raw() == xxmi_dev.as_raw() {
+            return Err("the context found answers with XXMI's device".into());
+        }
+        let mut vs = None;
+        rdev.CreateVertexShader(vs_bc, None, Some(&mut vs)).map_err(|e| format!("display VS: {e}"))?;
+        let mut ps = None;
+        rdev.CreatePixelShader(ps_bc, None, Some(&mut ps)).map_err(|e| format!("display PS: {e}"))?;
+        Ok((real, vs.ok_or("display VS")?, ps.ok_or("display PS")?))
+    }
+}
+
 fn elem(name: PCSTR, idx: u32, fmt: DXGI_FORMAT, slot: u32, off: u32) -> D3D11_INPUT_ELEMENT_DESC {
     D3D11_INPUT_ELEMENT_DESC { SemanticName: name, SemanticIndex: idx, Format: fmt, InputSlot: slot, AlignedByteOffset: off, InputSlotClass: D3D11_INPUT_PER_VERTEX_DATA, InstanceDataStepRate: 0 }
 }
@@ -781,6 +911,11 @@ struct Host {
     frames: u64,
     /// Mod textures read back since the scene opened (XXMI keeps them until its inis are read again).
     known_tex: HashMap<usize, (String, D3D11_TEXTURE2D_DESC)>,
+    /// The game's texels of the open scene, unpacked (a reopen of the same agent reads none again).
+    texels: Texels,
+    /// The real context and the host's own shaders made on the real device: bound there after a draw's game VS/PS
+    /// went through XXMI, so the GPU runs them while XXMI sees the game's (None: game shaders are not bound).
+    real: Option<(ID3D11DeviceContext, ID3D11VertexShader, ID3D11PixelShader)>,
 }
 
 impl Host {
@@ -824,10 +959,13 @@ impl Host {
             let (mut psc, mut pdev, mut pctx) = (std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut());
             let mut got = D3D_FEATURE_LEVEL_11_0;
             create(std::ptr::null_mut(), D3D_DRIVER_TYPE_HARDWARE, HMODULE::default(), 0, fl.as_ptr(), 1, D3D11_SDK_VERSION, &scd, &mut psc, &mut pdev, &mut got, &mut pctx).ok().map_err(|e| format!("device through XXMI: {e}"))?;
-            hook_real_context(pctx, module)?;
+            let at = hook_real_context(pctx, module)?;
             let sc = IDXGISwapChain::from_raw(psc);
             let dev = ID3D11Device::from_raw(pdev);
             let ctx = ID3D11DeviceContext::from_raw(pctx);
+            if at != ORIG_CTX_OFFSET {
+                eprintln!("XXMI's real context is at +0x{at:x}, not +0x{ORIG_CTX_OFFSET:x} (its context layout changed): checking it before game shaders use it");
+            }
 
             let vs_skin_bc = compile(s!("vs_skin"), s!("vs_5_0"));
             let vs_color_bc = compile(s!("vs_color"), s!("vs_5_0"));
@@ -887,12 +1025,20 @@ impl Host {
             let mut cb = None;
             dev.CreateBuffer(&cbd, None, Some(&mut cb)).map_err(|e| e.to_string())?;
             let vp = D3D11_VIEWPORT { TopLeftX: 0.0, TopLeftY: 0.0, Width: size as f32, Height: size as f32, MinDepth: 0.0, MaxDepth: 1.0 };
+            let real = match real_shaders(&dev, &vs_color_bc, &ps_color_bc) {
+                Ok(r) => Some(r),
+                Err(e) => {
+                    eprintln!("game shaders off: {e}");
+                    None
+                }
+            };
             let h = Host {
                 t0, sc, dev, ctx, vs_skin: vs_skin.unwrap(), gs_so: gs_so.unwrap(), vs_color: vs_color.unwrap(), vs_color_bc, ps_color: ps_color.unwrap(),
                 skin_layout: skin_layout.unwrap(), color_layouts: HashMap::new(), dummy, samp: samp.unwrap(), rt_tex, rt_desc, rtv: rtv.unwrap(),
                 dsv: dsv.unwrap(), dss: dss.unwrap(), dss_nowrite: dss_nowrite.unwrap(), rs: rs.unwrap(), bs_off: bs_off.unwrap(), cb: cb.unwrap(), vp, scene: None, frames: 0, known_tex: HashMap::new(),
+                texels: HashMap::new(), real,
             };
-            h.log("XXMI loaded, device created through it");
+            h.log(&format!("XXMI loaded, device created through it; real context at +0x{at:x}, game shaders {}", if h.real.is_some() { "on" } else { "off" }));
             Ok(h)
         }
     }
@@ -955,9 +1101,21 @@ impl Host {
                     let strides = [40u32, c.tex_stride, c.blend_stride, 40];
                     ctx.IASetVertexBuffers(0, 4, Some(vbs.as_ptr()), Some(strides.as_ptr()), Some([0u32; 4].as_ptr()));
                     ctx.IASetIndexBuffer(&c.ib, c.ib_fmt, 0);
-                    ctx.VSSetShader(&self.vs_color, None);
+                    match (&d.game, &self.real) {
+                        // XXMI sees the game's VS/PS (its ShaderOverride, ShaderRegex and `ps ==` filters act on
+                        // them); the GPU runs the host's, set on the real context behind XXMI
+                        (Some((gvs, gps)), Some((rc, dvs, dps))) => {
+                            ctx.VSSetShader(gvs, None);
+                            ctx.PSSetShader(gps, None);
+                            rc.VSSetShader(dvs, None);
+                            rc.PSSetShader(dps, None);
+                        }
+                        _ => {
+                            ctx.VSSetShader(&self.vs_color, None);
+                            ctx.PSSetShader(&self.ps_color, None);
+                        }
+                    }
                     ctx.VSSetConstantBuffers(13, Some(&[Some(self.cb.clone())]));
-                    ctx.PSSetShader(&self.ps_color, None);
                     ctx.PSSetConstantBuffers(13, Some(&[Some(self.cb.clone())]));
                     ctx.PSSetSamplers(0, Some(&[Some(self.samp.clone())]));
                     ctx.RSSetState(&self.rs);
@@ -1009,14 +1167,25 @@ impl Host {
                 self.frame(&[])?;
             }
             t_reload = t.elapsed().as_millis();
-            self.scene = Some(load_scene(&self.dev, &self.ctx, &sf)?);
+            let (scene, errors) = load_scene(&self.dev, &self.ctx, &sf, &mut self.texels, self.real.is_some())?;
+            for e in &errors {
+                self.log(&format!("game shader: {e}"));
+            }
+            self.scene = Some(scene);
             for _ in 0..2 {
                 self.frame(&[])?;
             }
         }
-        let notes: Vec<&str> = [sf.bones.is_some().then_some("bone palette given but not used yet"), sf.shaders.is_some().then_some("game shaders given but not used yet")].into_iter().flatten().collect();
-        self.log(&format!("opened {scene} ({} comps, {} draws, {} textures) in {} ms", sf.comps.len(), sf.draws.len(), sf.textures.len(), t.elapsed().as_millis()));
-        Ok(serde_json::json!({ "ms": t.elapsed().as_millis() as u64, "reload_ms": t_reload as u64, "notes": notes }))
+        let notes: Vec<&str> = [sf.bones.is_some().then_some("bone palette given but not used yet")].into_iter().flatten().collect();
+        let (texels, game_shaders) = self.scene.as_ref().map_or((0, 0), |s| (s.texels, s.game_shaders));
+        self.log(&format!(
+            "opened {scene} ({} comps, {} draws, {} textures, {texels} with the game's texels, {game_shaders} draws with game shaders) in {} ms",
+            sf.comps.len(),
+            sf.draws.len(),
+            sf.textures.len(),
+            t.elapsed().as_millis()
+        ));
+        Ok(serde_json::json!({ "ms": t.elapsed().as_millis() as u64, "reload_ms": t_reload as u64, "notes": notes, "texels": texels, "game_shaders": game_shaders }))
     }
 
     unsafe fn keys(&mut self, presses: &[Vec<u8>]) -> Result<serde_json::Value, String> {

@@ -7,6 +7,7 @@
 //! `HUSS_ZZZ_REPLAY=0` turns it off.
 
 pub mod capture;
+pub mod gamefiles;
 pub mod helper;
 pub mod keys;
 mod libs;
@@ -280,7 +281,20 @@ impl Mod {
                 }
             }
         }
-        let mut picked: Vec<usize> = best.values().filter(|(k, i)| !table.comps[*i].optional || k.0 > 0).map(|(_, i)| *i).collect();
+        // an optional renderer (an alternative outfit) only when the mod draws over its index buffer, or retextures it
+        // while drawing over none of the base renderers: a hook on one of its vertex buffers alone detects that outfit
+        // (`$skin = 2` to hide the mod's hair under it), and a retexture of it next to a base mesh replacement is for
+        // players wearing it; the game never draws the outfit and the base renderers together
+        let drawn = drawn_over(&texts);
+        let base_drawn = table.comps.iter().any(|c| !c.optional && drawn.contains(&c.hash.ib));
+        let mut picked: Vec<usize> = best
+            .values()
+            .filter(|(_, i)| {
+                let c = &table.comps[*i];
+                !c.optional || drawn.contains(&c.hash.ib) || (!base_drawn && mod_hashes.contains(&c.hash.ib))
+            })
+            .map(|(_, i)| *i)
+            .collect();
         picked.sort();
         // an outfit part's pictures are read when a mod first draws it
         let lacking: Vec<String> = table
@@ -297,7 +311,7 @@ impl Mod {
             table::ensure_textures(&agent, &table_dir, &lacking, step)?;
             Table::load(&table_dir).ok_or("draw table unreadable")?
         };
-        let (scene, scene_draws, scene_textures) = write_scene(&table, &table_dir, &picked)?;
+        let (scene, scene_draws, scene_textures) = write_scene(&table, &table_dir, &picked, &mod_hashes)?;
         let inis: Vec<keys::ModIni> = texts.iter().map(|(rel, text)| keys::ModIni::new(rel, text)).collect();
         let toggles = keys::toggles(&inis);
         let names = capture::object_names(&inis);
@@ -558,8 +572,35 @@ fn mod_textures(out: &Path) -> Vec<std::sync::Arc<huss_core::model::Image>> {
 }
 
 /// The helper's scene for these comps of the table: returns its file, and the table draw and texture of each of its
-/// draws and textures.
-fn write_scene(table: &Table, dir: &Path, comps: &[usize]) -> Result<(PathBuf, Vec<usize>, Vec<String>), String> {
+/// draws and textures. A texture is made at the game's half quality when the mod names only that hash of it.
+/// The hashes of the sections that draw over what the game hashes (skip it, swap its index buffer or draw their own).
+fn drawn_over(texts: &[(String, String)]) -> HashSet<String> {
+    let mut out = HashSet::new();
+    for (_, text) in texts {
+        let (mut hash, mut draws) = (None::<String>, false);
+        let mut flush = |hash: &mut Option<String>, draws: &mut bool| {
+            if let (Some(h), true) = (hash.take(), *draws) {
+                out.insert(h);
+            }
+            *draws = false;
+        };
+        for l in text.lines() {
+            let l = l.trim().to_lowercase();
+            if l.starts_with('[') {
+                flush(&mut hash, &mut draws);
+            } else if let Some(h) = l.strip_prefix("hash").and_then(|r| r.trim_start().strip_prefix('=')) {
+                hash = Some(h.trim().to_string());
+            } else if let Some((k, v)) = l.split_once('=') {
+                let (k, v) = (k.trim(), v.trim());
+                draws |= k == "ib" || k == "handling" && v == "skip" || k.starts_with("drawindexed") || k == "draw";
+            }
+        }
+        flush(&mut hash, &mut draws);
+    }
+    out
+}
+
+fn write_scene(table: &Table, dir: &Path, comps: &[usize], mod_hashes: &HashSet<String>) -> Result<(PathBuf, Vec<usize>, Vec<String>), String> {
     let idx: HashMap<&str, usize> = comps.iter().enumerate().map(|(n, &i)| (table.comps[i].name.as_str(), n)).collect();
     let draws: Vec<usize> = (0..table.draws.len()).filter(|&i| idx.contains_key(table.draws[i].comp.as_str())).collect();
     let mut texn: Vec<String> = draws.iter().flat_map(|&i| table.draws[i].slots.values().cloned()).collect();
@@ -579,11 +620,13 @@ fn write_scene(table: &Table, dir: &Path, comps: &[usize]) -> Result<(PathBuf, V
         "draws": draws.iter().map(|&i| {
             let d = &table.draws[i];
             serde_json::json!({ "comp": idx[d.comp.as_str()], "first": d.first, "count": d.count, "color": d.family.is_some(),
-                "slots": d.slots.iter().map(|(s, n)| (*s, tix[n.as_str()])).collect::<Vec<_>>() })
+                "slots": d.slots.iter().map(|(s, n)| (*s, tix[n.as_str()])).collect::<Vec<_>>(),
+                "vs": d.vs.as_deref().map(gamefiles::shader_file), "ps": d.ps.as_deref().map(gamefiles::shader_file) })
         }).collect::<Vec<_>>(),
         "textures": texn.iter().map(|n| {
             let t = &table.textures[n];
-            serde_json::json!({ "name": n, "width": t.width, "height": t.height, "mips": t.mips, "dxgi": t.dxgi, "raw": t.raw.as_ref().map(|r| dir.join(r)) })
+            let half = t.hash_half.as_ref().is_some_and(|h| mod_hashes.contains(h)) && !t.hash.as_ref().is_some_and(|h| mod_hashes.contains(h));
+            t.scene_json(n, dir, half)
         }).collect::<Vec<_>>(),
     });
     let text = serde_json::to_vec(&sc).map_err(|e| e.to_string())?;
@@ -673,6 +716,13 @@ pub fn warm() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn drawn_over_needs_a_draw_not_a_retexture() {
+        let ini = "[TextureOverrideBody]\nhash = 31c1e79c\nhandling = skip\n[TextureOverrideSkin]\nhash = 8e773566\nrun = CommandList\\ZZMI\\SetTextures\n[TextureOverrideHair]\nhash = 72b8995f\nib = ResourceHairIB\n";
+        let d = drawn_over(&[("a.ini".to_string(), ini.to_string())]);
+        assert!(d.contains("31c1e79c") && d.contains("72b8995f") && !d.contains("8e773566"));
+    }
 
     #[test]
     fn exclusions_leave_out_only_the_other_models() {
