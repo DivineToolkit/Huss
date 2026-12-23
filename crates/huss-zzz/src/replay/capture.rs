@@ -1,0 +1,361 @@
+//! What XXMI drew, read back by the helper (`capture.json`, the buffers and the mod's textures), made into a model.
+//!
+//! Each draw is taken as the game's shader would see it: vertex buffer 0 the skinned positions and normals (the
+//! skinning pass runs in the bind pose, so Huss poses the model itself), 1 the texture coordinates in the game's
+//! layout for that renderer, 2 the skinning; pixel shader slots 3..6 the colour, normal, light and material map.
+//! Draws with colour writes off (shadow helpers) are left out, and so is the game's own face (the game rig gives it,
+//! with its face shading); a face texture the mod swaps is kept as the face's.
+
+use super::table::{Comp, Draw as TableDraw, Table};
+use crate::mesh::{Blend, Builder, Loaded, Maps};
+use huss_core::model::Image;
+use serde::Deserialize;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+
+#[derive(Deserialize)]
+struct CapDraw {
+    host_draw: i32,
+    indexed: bool,
+    count: u32,
+    start: u32,
+    base: i32,
+    vb: Vec<Option<(usize, u32, u32)>>,
+    ib: Option<(usize, u32, u32)>,
+    ps: Vec<(u32, usize)>,
+    color: bool,
+}
+
+#[derive(Deserialize)]
+struct CapBuffer {
+    file: String,
+    #[serde(default)]
+    scene: bool,
+}
+
+#[derive(Deserialize)]
+struct CapTexture {
+    table: Option<usize>,
+    file: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct CaptureFile {
+    draws: Vec<CapDraw>,
+    buffers: Vec<CapBuffer>,
+    textures: Vec<CapTexture>,
+    #[serde(default)]
+    tex_dir: Option<PathBuf>,
+    #[serde(default)]
+    errors: Vec<String>,
+}
+
+/// What the model is built from besides the capture.
+pub struct Inputs<'a> {
+    pub table: &'a Table,
+    pub table_dir: &'a Path,
+    /// Scene draw index (the helper's `host_draw`) -> table draw index.
+    pub scene_draws: &'a [usize],
+    /// Scene texture index -> table texture name.
+    pub scene_textures: &'a [String],
+    /// The mod's object names by (index count, first index) of its `drawindexed` lines.
+    pub names: &'a HashMap<(u32, u32), String>,
+    pub agent: &'a str,
+}
+
+fn f16(h: u16) -> f32 {
+    super::table::half_to_f32(h)
+}
+
+fn f32_at(b: &[u8], o: usize) -> f32 {
+    f32::from_le_bytes(b[o..o + 4].try_into().unwrap())
+}
+
+/// Where TEXCOORD0 and COLOR sit in a texcoord buffer of `stride` bytes for this renderer: (uv offset, half floats),
+/// colour offset. The game's layout when the stride matches it (or matches it with halves widened to floats, as the
+/// game's meshes with blendshapes have them).
+fn uv_layout(comp: Option<&Comp>, stride: u32) -> ((u32, bool), Option<u32>) {
+    if let Some(c) = comp {
+        let find = |widen: bool| {
+            let mut off = 0u32;
+            let mut uv = None;
+            let mut col = None;
+            for (name, _, fmt, dim) in &c.layout {
+                let size = match fmt.as_str() {
+                    "unorm8" | "snorm8" => *dim,
+                    "f16" if !widen => 2 * dim,
+                    _ => 4 * dim,
+                };
+                if name == "TEXCOORD0" || (uv.is_none() && name.starts_with("TEXCOORD") && !c.layout.iter().any(|l| l.0 == "TEXCOORD0")) {
+                    uv = Some((off, fmt == "f16" && !widen));
+                }
+                if name == "COLOR" && fmt == "unorm8" {
+                    col = Some(off);
+                }
+                off += size;
+            }
+            (off.div_ceil(4) * 4 == stride || off == stride).then_some((uv, col))
+        };
+        // the table's own offsets when the stride is the table's
+        if c.tex_stride == stride {
+            let uv = c.layout.iter().find(|l| l.0 == "TEXCOORD0").or_else(|| c.layout.iter().find(|l| l.0.starts_with("TEXCOORD"))).map(|l| (l.1, l.2 == "f16"));
+            let col = c.layout.iter().find(|l| l.0 == "COLOR" && l.2 == "unorm8").map(|l| l.1);
+            if let Some(uv) = uv {
+                return (uv, col);
+            }
+        }
+        for widen in [false, true] {
+            if let Some((Some(uv), col)) = find(widen) {
+                return (uv, col);
+            }
+        }
+    }
+    // a ZZMI texcoord buffer: colour bytes, then halves
+    if stride >= 8 { ((4, true), Some(0)) } else { ((0, true), None) }
+}
+
+/// Builds the model of the draws in `dir/capture.json`.
+pub fn build(dir: &Path, inp: &Inputs, name: &str, step: Option<Box<dyn Fn(&str) + Send>>) -> Result<Loaded, String> {
+    let cap: CaptureFile = serde_json::from_slice(&std::fs::read(dir.join("capture.json")).map_err(|e| format!("capture: {e}"))?).map_err(|e| format!("capture: {e}"))?;
+    let tex_dir = cap.tex_dir.clone().unwrap_or_else(|| dir.join("tex"));
+    let mut b = Builder::new(name);
+    b.step = step;
+    b.agent = Some(inp.agent.to_string());
+    for e in &cap.errors {
+        b.warnings.push(format!("replay: {e}"));
+    }
+    let mut bufs: HashMap<usize, Vec<u8>> = HashMap::new();
+    let mut buf = |i: usize| -> Option<Vec<u8>> {
+        if let Some(v) = bufs.get(&i) {
+            return Some(v.clone());
+        }
+        let v = std::fs::read(dir.join(&cap.buffers.get(i)?.file)).ok()?;
+        bufs.insert(i, v.clone());
+        Some(v)
+    };
+    // (capture texture, as a data map) -> image
+    let mut images: HashMap<(usize, bool), Option<u32>> = HashMap::new();
+    let mut image = |b: &mut Builder, t: usize, map: bool, alpha: bool, normal: bool| -> Option<u32> {
+        if let Some(&i) = images.get(&(t, map)) {
+            return i;
+        }
+        let ct = cap.textures.get(t)?;
+        let read: Result<Image, String> = match (ct.table, &ct.file) {
+            (Some(ti), _) => {
+                let n = inp.scene_textures.get(ti).map_or("?", |n| n.as_str());
+                match inp.table.textures.get(n).and_then(|x| x.png.as_ref()) {
+                    // the game's pictures run bottom-up against the mods'
+                    Some(p) => crate::material::read_png(&inp.table_dir.join(p), true),
+                    None => Err(format!("{n}: no picture of it was read from the game")),
+                }
+            }
+            (None, Some(f)) => std::fs::read(tex_dir.join(f)).map_err(|e| format!("{f}: {e}")).and_then(|bytes| crate::dds::decode(&bytes, true)),
+            _ => Err("texture not read back".into()),
+        };
+        let got = match read {
+            Ok(mut img) => {
+                if map {
+                    img.linear = true;
+                    // a two-channel normal map (BC5) has no blue: the game's blue is a shading bias, none here
+                    if normal && img.rgba.chunks_exact(4).all(|p| p[2] == 0) {
+                        for p in img.rgba.chunks_exact_mut(4) {
+                            p[2] = 128;
+                        }
+                    }
+                } else {
+                    img = crate::texcache::colour(&img, alpha);
+                }
+                Some(b.push_image(img))
+            }
+            Err(e) => {
+                b.warnings.push(format!("replay texture: {e}"));
+                None
+            }
+        };
+        images.insert((t, map), got);
+        got
+    };
+    // a draw of the game's own mesh (the scene's buffers), not of one the mod made
+    let scene_buf = |i: usize| cap.buffers.get(i).is_some_and(|b| b.scene);
+    let game = |d: &CapDraw| d.ib.is_none_or(|ib| scene_buf(ib.0)) && d.vb.get(1).copied().flatten().is_none_or(|v| scene_buf(v.0));
+    let mod_tex = |d: &CapDraw| d.ps.iter().any(|p| cap.textures.get(p.1).is_some_and(|t| t.table.is_none()));
+    if cap.buffers.iter().any(|b| b.scene) && !cap.draws.iter().any(|d| d.color && (!game(d) || mod_tex(d))) {
+        return Err("XXMI drew nothing of the mod (none of its overrides matched the game's draws)".into());
+    }
+    let comps: HashMap<&str, &Comp> = inp.table.comps.iter().map(|c| (c.name.as_str(), c)).collect();
+    // vertex buffers read once per set: (vb0, offset, vb1, vb2) -> (first vertex, count)
+    let mut sets: HashMap<(usize, u32, Option<usize>, Option<usize>), Option<(u32, u32)>> = HashMap::new();
+    let mut used_names: HashMap<String, u32> = HashMap::new();
+    let total = cap.draws.len();
+    for (n, d) in cap.draws.iter().enumerate() {
+        if n % 8 == 0 {
+            b.say(&format!("Building the model ({n} of {total} draws)"));
+        }
+        if !d.color || d.count < 3 {
+            continue;
+        }
+        let Some(td): Option<&TableDraw> = usize::try_from(d.host_draw).ok().and_then(|h| inp.scene_draws.get(h)).and_then(|&i| inp.table.draws.get(i)) else { continue };
+        let comp = comps.get(td.comp.as_str()).copied();
+        let face = td.family.as_deref() == Some("face");
+        let Some(Some((vb0, stride0, off0))) = d.vb.first().copied() else { continue };
+        if stride0 < 24 {
+            continue;
+        }
+        let vb1 = d.vb.get(1).copied().flatten();
+        let vb2 = d.vb.get(2).copied().flatten();
+        // the game's own face: the rig gives it; its colour map when the mod swaps it
+        if face && game(d) {
+            if let Some(&(_, t)) = d.ps.iter().find(|p| p.0 == 3)
+                && cap.textures.get(t).is_some_and(|x| x.table.is_none())
+                && b.face_tex.is_none()
+            {
+                b.face_tex = image(&mut b, t, false, true, false);
+            }
+            continue;
+        }
+        let key = (vb0, off0, vb1.map(|v| v.0), vb2.map(|v| v.0));
+        let set = match sets.get(&key) {
+            Some(s) => *s,
+            None => {
+                let s = (|| {
+                    let p = buf(vb0)?;
+                    let mut count = (p.len().saturating_sub(off0 as usize)) / stride0 as usize;
+                    let tb = vb1.and_then(|(i, s, o)| Some((buf(i)?, s, o)));
+                    let bb = vb2.and_then(|(i, s, o)| Some((buf(i)?, s, o)));
+                    if let Some((t, s, o)) = &tb {
+                        count = count.min(t.len().saturating_sub(*o as usize) / (*s).max(1) as usize);
+                    }
+                    if count == 0 {
+                        return None;
+                    }
+                    let at = |i: usize| off0 as usize + i * stride0 as usize;
+                    let pos: Vec<[f32; 3]> = (0..count).map(|i| [f32_at(&p, at(i)), f32_at(&p, at(i) + 4), f32_at(&p, at(i) + 8)]).collect();
+                    let nrm: Vec<[f32; 3]> = (0..count).map(|i| [f32_at(&p, at(i) + 12), f32_at(&p, at(i) + 16), f32_at(&p, at(i) + 20)]).collect();
+                    let (uv, col) = match &tb {
+                        Some((t, s, o)) => {
+                            let ((uo, half), co) = uv_layout(comp, *s);
+                            let base = |i: usize| *o as usize + i * *s as usize;
+                            let uv: Vec<[f32; 2]> = (0..count)
+                                .map(|i| {
+                                    let q = base(i) + uo as usize;
+                                    if half {
+                                        [f16(u16::from_le_bytes([t[q], t[q + 1]])), f16(u16::from_le_bytes([t[q + 2], t[q + 3]]))]
+                                    } else if q + 8 <= t.len() {
+                                        [f32_at(t, q), f32_at(t, q + 4)]
+                                    } else {
+                                        [0.0, 0.0]
+                                    }
+                                })
+                                .collect();
+                            let col: Option<Vec<[u8; 4]>> = co.map(|c| (0..count).map(|i| {
+                                let q = base(i) + c as usize;
+                                [t[q], t[q + 1], t[q + 2], t[q + 3]]
+                            }).collect());
+                            (uv, col)
+                        }
+                        None => (vec![[0.0, 0.0]; count], None),
+                    };
+                    let blend: Option<Vec<Blend>> = bb.and_then(|(bytes, s, o)| crate::mesh::read_blend(bytes.get(o as usize..)?, s as usize, count));
+                    let first = b.vertices(&pos, &nrm, &uv, blend.as_deref());
+                    if let Some(col) = col {
+                        b.model.colors[first as usize..first as usize + count].copy_from_slice(&col);
+                    }
+                    Some((first, count as u32))
+                })();
+                sets.insert(key, s);
+                s
+            }
+        };
+        let Some((first, vcount)) = set else { continue };
+        let idx: Vec<u32> = if d.indexed {
+            let Some((ib, fmt, ioff)) = d.ib else { continue };
+            let Some(ibytes) = buf(ib) else { continue };
+            let wide = fmt == 42; // R32_UINT, else R16_UINT
+            let w = if wide { 4 } else { 2 };
+            let s = ioff as usize + d.start as usize * w;
+            let e = s + d.count as usize * w;
+            if e > ibytes.len() {
+                b.warnings.push(format!("replay: a draw reads past its index buffer ({} > {})", e, ibytes.len()));
+                continue;
+            }
+            ibytes[s..e]
+                .chunks_exact(w)
+                .map(|c| (if wide { u32::from_le_bytes(c.try_into().unwrap()) } else { u16::from_le_bytes(c.try_into().unwrap()) as u32 } as i64 + d.base as i64).max(0) as u32)
+                .collect()
+        } else {
+            (d.start..d.start + d.count).collect()
+        };
+        let slot = |s: u32| d.ps.iter().find(|p| p.0 == s).map(|p| p.1);
+        let texture = slot(3).and_then(|t| image(&mut b, t, false, false, false));
+        let maps = Maps {
+            normal: slot(4).and_then(|t| image(&mut b, t, true, true, true)),
+            light: slot(5).and_then(|t| image(&mut b, t, true, true, false)),
+            material: slot(6).and_then(|t| image(&mut b, t, true, true, false)),
+        };
+        // named as the modder named the object it draws, else after the game's renderer
+        let base_name = inp.names.get(&(d.count, d.start)).cloned().unwrap_or_else(|| comp.map_or(td.comp.clone(), |c| c.group.clone()));
+        let k = used_names.entry(base_name.clone()).or_insert(0);
+        *k += 1;
+        let pname = if *k == 1 { base_name } else { format!("{base_name} {k}") };
+        if b.part(pname, &idx, first, vcount, texture, maps) {
+            let pi = b.model.parts.len() - 1;
+            b.part_first.insert(pi, td.first);
+        }
+    }
+    if b.model.parts.is_empty() {
+        return Err("XXMI drew nothing of the character".into());
+    }
+    b.finish()
+}
+
+/// The object names a mod's inis give its draws: the `; Name` comment XXMI Tools writes above each `drawindexed`,
+/// by (index count, first index).
+pub fn object_names(inis: &[super::keys::ModIni]) -> HashMap<(u32, u32), String> {
+    let mut out = HashMap::new();
+    for m in inis {
+        for s in m.ini.sections.iter().filter(|s| s.name.to_lowercase().starts_with("textureoverride")) {
+            let mut last: Option<String> = None;
+            for l in &s.lines {
+                match l {
+                    crate::ini::Line::Comment(c) => last = crate::ini::object_name(c),
+                    crate::ini::Line::Set(k, v) if k.trim().eq_ignore_ascii_case("drawindexed") => {
+                        let n: Vec<u32> = v.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+                        if let (Some(name), [count, first, ..]) = (last.take(), n.as_slice()) {
+                            out.entry((*count, *first)).or_insert(name);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn texcoord_layouts() {
+        let c = Comp {
+            name: "A".into(),
+            group: "A".into(),
+            asset: "A".into(),
+            vertices: 3,
+            dynamic: false,
+            tex_stride: 32,
+            blend_stride: 32,
+            layout: vec![("COLOR".into(), 0, "unorm8".into(), 4), ("TEXCOORD0".into(), 4, "f16".into(), 2), ("TEXCOORD1".into(), 8, "f32".into(), 2), ("TEXCOORD2".into(), 16, "f16".into(), 2), ("TEXCOORD3".into(), 20, "f16".into(), 2), ("TEXCOORD4".into(), 24, "f16".into(), 2), ("TEXCOORD5".into(), 28, "f16".into(), 2)],
+            ib32: false,
+            hash: Default::default(),
+            copies: Vec::new(),
+            default: true,
+            optional: false,
+        };
+        assert_eq!(uv_layout(Some(&c), 32), ((4, true), Some(0)));
+        // the same channels with halves widened
+        assert_eq!(uv_layout(Some(&c), 52), ((4, false), Some(0)));
+        assert_eq!(uv_layout(None, 20), ((4, true), Some(0)));
+    }
+}

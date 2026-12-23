@@ -1,0 +1,654 @@
+//! A mod's looks for the replay: which of its keys to press, and how often, so XXMI shows each look. Nothing per mod.
+//!
+//! The toggle rule (spike S2):
+//! - a `[Key*]` section (not `hold`, not a mouse button) whose effect (its own `$var` assignments, and those of the
+//!   command lists it reaches through `run =`, followed through) changes a variable away from its `global` value,
+//!   where that variable is tested in an `if` / `elif` of a `[TextureOverride*]` section (falling back to variables
+//!   tested in other sections);
+//! - when the key has a `condition =` that the starting state fails (`$menu == 1`), the key that makes it true (the
+//!   mod's menu) is pressed first, and again afterwards, so the picture shows the mod's starting UI state. The
+//!   starting state is the `global` values plus constant assignments made in `[TextureOverride*]` sections (true as
+//!   soon as the character is drawn);
+//! - ranked by the fewest such presses, then file order; one toggle per key.
+//!
+//! A look is reached by pressing: the keys are simulated (cycle, toggle and activate keys, 3DMigoto's smart cycles,
+//! command lists with `if` / `else`) to know each key's values and how many presses reach one.
+
+use crate::ini::{self, Ini, Line, Toggle};
+use std::collections::{HashMap, HashSet};
+
+/// One ini of the mod as XXMI loads it.
+pub struct ModIni {
+    /// Where it is in the mod.
+    pub rel: String,
+    pub ini: Ini,
+    /// Its namespace, lower case (`namespace =`, else its path in the sandbox's Mods folder, as XXMI names it).
+    pub ns: String,
+}
+
+impl ModIni {
+    pub fn new(rel: &str, text: &str) -> ModIni {
+        let ns = crate::mesh::ini_namespace(text).unwrap_or_else(|| format!("mods\\huss\\{rel}")).to_lowercase().replace('/', "\\");
+        ModIni { rel: rel.to_string(), ini: Ini::parse(text), ns }
+    }
+}
+
+/// The key a toggle presses: its virtual keys (with modifiers) and the presses that open its gate first.
+#[derive(Debug, Clone, PartialEq)]
+pub struct KeyPress {
+    pub ini: usize,
+    pub section: String,
+    pub vks: Vec<u8>,
+    pub pre: Vec<Vec<u8>>,
+}
+
+/// A look the mod can switch: the toggle shown (its `var` unique among the mod's) and the key that switches it.
+#[derive(Debug, Clone)]
+pub struct KeyToggle {
+    pub toggle: Toggle,
+    /// The variable as the simulation names it (`<namespace>\<var>`).
+    pub global_var: String,
+    pub key: KeyPress,
+}
+
+fn vk_of(tok: &str) -> Option<u8> {
+    let t = tok.trim().to_lowercase();
+    let t = t.strip_prefix("vk_").unwrap_or(&t);
+    let named: &[(&str, u8)] = &[
+        ("lbutton", 1), ("rbutton", 2), ("mbutton", 4), ("xbutton1", 5), ("xbutton2", 6), ("back", 8), ("backspace", 8), ("tab", 9), ("clear", 12),
+        ("return", 13), ("enter", 13), ("shift", 16), ("control", 17), ("ctrl", 17), ("menu", 18), ("alt", 18), ("pause", 19), ("capital", 20),
+        ("capslock", 20), ("escape", 27), ("esc", 27), ("space", 32), ("prior", 33), ("next", 34), ("pgup", 33), ("pgdn", 34), ("page_up", 33),
+        ("page_down", 34), ("pageup", 33), ("pagedown", 34), ("end", 35), ("home", 36), ("left", 37), ("up", 38), ("right", 39), ("down", 40),
+        ("insert", 45), ("ins", 45), ("delete", 46), ("del", 46), ("multiply", 106), ("add", 107), ("separator", 108), ("subtract", 109),
+        ("decimal", 110), ("divide", 111), ("lshift", 160), ("rshift", 161), ("lcontrol", 162), ("rcontrol", 163), ("lctrl", 162),
+        ("rctrl", 163), ("lmenu", 164), ("rmenu", 165), ("lalt", 164), ("ralt", 165), ("oem_1", 0xBA), ("oem_plus", 0xBB),
+        ("oem_comma", 0xBC), ("oem_minus", 0xBD), ("oem_period", 0xBE), ("oem_2", 0xBF), ("oem_3", 0xC0), ("oem_4", 0xDB), ("oem_5", 0xDC),
+        ("oem_6", 0xDD), ("oem_7", 0xDE), ("oem_102", 0xE2),
+    ];
+    if let Some((_, v)) = named.iter().find(|(n, _)| *n == t) {
+        return Some(*v);
+    }
+    if let Some(n) = t.strip_prefix("numpad").and_then(|n| n.parse::<u8>().ok()).filter(|n| *n <= 9) {
+        return Some(0x60 + n);
+    }
+    if let Some(n) = t.strip_prefix('f').and_then(|n| n.parse::<u8>().ok()).filter(|n| (1..=24).contains(n)) {
+        return Some(0x6F + n);
+    }
+    if let Some(h) = t.strip_prefix("0x") {
+        return u8::from_str_radix(h, 16).ok();
+    }
+    let mut c = t.chars();
+    match (c.next(), c.next()) {
+        (Some(ch), None) if ch.is_ascii_alphanumeric() => Some(ch.to_ascii_uppercase() as u8),
+        _ => None,
+    }
+}
+
+/// A `key =` value's keys: its key and modifiers (`no_*` and controller buttons dropped). None when one is unknown.
+pub fn parse_keys(v: &str) -> Option<Vec<u8>> {
+    let toks: Vec<&str> = v.split_whitespace().filter(|t| !t.to_lowercase().starts_with("no_") && !t.to_lowercase().starts_with("xb_")).collect();
+    if toks.is_empty() {
+        return None;
+    }
+    toks.iter().map(|t| vk_of(t)).collect()
+}
+
+fn num(s: &str) -> Option<f64> {
+    s.trim().parse().ok()
+}
+
+/// A variable named in ini `ns`: `$x` -> `ns\x`, `$\other\x` -> `other\x`.
+fn global(ns: &str, v: &str) -> String {
+    let v = v.trim().trim_start_matches('$').to_lowercase();
+    match v.strip_prefix('\\') {
+        Some(rest) => rest.to_string(),
+        None => format!("{ns}\\{v}"),
+    }
+}
+
+/// The assigned variable of a `key` (`$x`, `global persist $x`), when it is one.
+fn assigned(k: &str) -> Option<String> {
+    k.trim().to_lowercase().split_whitespace().last().filter(|w| w.starts_with('$')).map(str::to_string)
+}
+
+fn is_run(k: &str) -> bool {
+    let k = k.trim().to_lowercase();
+    k == "run" || k.ends_with(" run")
+}
+
+/// The section a `run =` names: the ini's own first, then `\ns\Name` / `CommandList\ns\Name` of another.
+fn find_section<'a>(inis: &'a [ModIni], i: usize, name: &str) -> Option<(usize, &'a [Line])> {
+    let n = name.trim();
+    if let Some(s) = inis[i].ini.section(n) {
+        return Some((i, &s.lines));
+    }
+    let low = n.to_lowercase();
+    for (j, m) in inis.iter().enumerate() {
+        for s in &m.ini.sections {
+            let sl = s.name.to_lowercase();
+            let kind = ["commandlist", "customshader"].iter().find(|k| sl.starts_with(**k));
+            let a = format!("\\{}\\{sl}", m.ns);
+            let b = kind.map(|k| format!("{k}\\{}\\{}", m.ns, &sl[k.len()..]));
+            if low == a || b.is_some_and(|b| low == b) {
+                return Some((j, &s.lines));
+            }
+        }
+    }
+    None
+}
+
+struct Key {
+    ini: usize,
+    section: String,
+    vks: Vec<u8>,
+    kind: String,
+    condition: Option<String>,
+    wrap: bool,
+    smart: bool,
+    /// (global var, values as written)
+    sets: Vec<(String, Vec<String>)>,
+    runs: Vec<String>,
+}
+
+/// The state the simulation keeps: variables by global name, cycle positions and toggles' saved values per key.
+#[derive(Clone, Default)]
+struct Sim {
+    vars: HashMap<String, f64>,
+    cycle: HashMap<usize, i32>,
+    toggled: HashMap<usize, Vec<(String, f64)>>,
+}
+
+impl Sim {
+    /// The variables as ini `ns` sees them (its own by plain name, every one as `\ns\x`).
+    fn view(&self, ns: &str) -> HashMap<String, f64> {
+        let mut m = HashMap::with_capacity(self.vars.len() * 2);
+        let pre = format!("{ns}\\");
+        for (k, v) in &self.vars {
+            if let Some(own) = k.strip_prefix(&pre) {
+                m.insert(own.to_string(), *v);
+            }
+            m.insert(format!("\\{k}"), *v);
+        }
+        m
+    }
+
+    fn eval(&self, ns: &str, expr: &str) -> Option<f64> {
+        ini::value(expr, &self.view(ns))
+    }
+
+    fn get(&self, var: &str) -> f64 {
+        self.vars.get(var).copied().unwrap_or(0.0)
+    }
+
+    /// Runs a command list's lines (assignments, `if` blocks, `run =`).
+    fn run(&mut self, inis: &[ModIni], i: usize, lines: &[Line], depth: u32) {
+        if depth > 8 {
+            return;
+        }
+        let ns = inis[i].ns.clone();
+        // per open block: (this branch runs, some branch of it ran)
+        let mut stack: Vec<(bool, bool)> = Vec::new();
+        let on = |st: &[(bool, bool)]| st.iter().all(|x| x.0);
+        for l in lines {
+            match l {
+                Line::If(c) => {
+                    let t = on(&stack) && self.eval(&ns, c).is_some_and(|v| v != 0.0);
+                    stack.push((t, t));
+                }
+                Line::ElseIf(c) => {
+                    if let Some(top) = stack.pop() {
+                        let t = on(&stack) && !top.1 && self.eval(&ns, c).is_some_and(|v| v != 0.0);
+                        stack.push((t, top.1 || t));
+                    }
+                }
+                Line::Else => {
+                    if let Some(top) = stack.pop() {
+                        let t = on(&stack) && !top.1;
+                        stack.push((t, true));
+                    }
+                }
+                Line::EndIf => {
+                    stack.pop();
+                }
+                Line::Set(k, v) if on(&stack) => {
+                    if let Some(var) = assigned(k) {
+                        if let Some(x) = self.eval(&ns, v) {
+                            self.vars.insert(global(&ns, &var), x);
+                        }
+                    } else if is_run(k)
+                        && let Some((j, ls)) = find_section(inis, i, v)
+                    {
+                        self.run(inis, j, ls, depth + 1);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// One press of `keys[k]`, as XXMI handles it.
+    fn press(&mut self, inis: &[ModIni], keys: &[Key], k: usize) {
+        let key = &keys[k];
+        let ns = inis[key.ini].ns.clone();
+        if let Some(c) = &key.condition
+            && self.eval(&ns, c) == Some(0.0)
+        {
+            return;
+        }
+        let apply = |sim: &mut Sim, i: usize| {
+            for (var, vals) in &key.sets {
+                if let Some(x) = vals.get(i.min(vals.len().saturating_sub(1))).and_then(|v| sim.eval(&ns, v)) {
+                    sim.vars.insert(var.clone(), x);
+                }
+            }
+        };
+        match key.kind.as_str() {
+            "cycle" => {
+                let n = key.sets.iter().map(|s| s.1.len()).max().unwrap_or(0);
+                if n > 0 {
+                    let mut cur = *self.cycle.get(&k).unwrap_or(&-1);
+                    // a smart cycle first finds the preset the variables now match
+                    let matches = |sim: &Sim, i: usize| {
+                        key.sets.iter().filter(|s| s.1.len() > i).all(|(var, vals)| sim.eval(&ns, &vals[i]).is_some_and(|x| (sim.get(var) - x).abs() < 1e-9))
+                    };
+                    if key.smart
+                        && !(cur >= 0 && matches(self, cur as usize))
+                        && let Some(i) = (0..n).find(|&i| matches(self, i))
+                    {
+                        cur = i as i32;
+                    }
+                    cur = if cur < 0 {
+                        0
+                    } else if key.wrap {
+                        (cur + 1) % n as i32
+                    } else {
+                        (cur + 1).min(n as i32 - 1)
+                    };
+                    self.cycle.insert(k, cur);
+                    apply(self, cur as usize);
+                }
+            }
+            "toggle" => {
+                if let Some(saved) = self.toggled.remove(&k) {
+                    for (var, v) in saved {
+                        self.vars.insert(var, v);
+                    }
+                    return;
+                }
+                let saved = key.sets.iter().map(|(var, _)| (var.clone(), self.get(var))).collect();
+                self.toggled.insert(k, saved);
+                apply(self, 0);
+            }
+            _ => apply(self, 0),
+        }
+        for r in &key.runs {
+            if let Some((j, ls)) = find_section(inis, key.ini, r) {
+                self.run(inis, j, ls, 1);
+            }
+        }
+    }
+}
+
+/// Every assignment some lines make, `run =` followed: (global var, value when a plain number).
+fn effects(inis: &[ModIni], i: usize, lines: &[Line], seen: &mut HashSet<String>, out: &mut HashMap<String, Vec<Option<f64>>>) {
+    let ns = &inis[i].ns;
+    for l in lines {
+        let Line::Set(k, v) = l else { continue };
+        if let Some(var) = assigned(k) {
+            out.entry(global(ns, &var)).or_default().extend(v.split(',').map(num));
+        } else if is_run(k)
+            && seen.insert(v.trim().to_lowercase())
+            && let Some((j, ls)) = find_section(inis, i, v)
+        {
+            effects(inis, j, ls, seen, out);
+        }
+    }
+}
+
+/// What a key sets, its command lists followed.
+fn key_effects(inis: &[ModIni], key: &Key) -> HashMap<String, Vec<Option<f64>>> {
+    let mut eff: HashMap<String, Vec<Option<f64>>> = HashMap::new();
+    for (var, vals) in &key.sets {
+        eff.entry(var.clone()).or_default().extend(vals.iter().map(|v| num(v)));
+    }
+    let mut seen = HashSet::new();
+    for r in &key.runs {
+        if seen.insert(r.trim().to_lowercase())
+            && let Some((j, ls)) = find_section(inis, key.ini, r)
+        {
+            effects(inis, j, ls, &mut seen, &mut eff);
+        }
+    }
+    eff
+}
+
+/// The `global` values of every ini (`[Constants]`, and `global $x = 1` written elsewhere).
+fn globals(inis: &[ModIni]) -> Sim {
+    let mut sim = Sim::default();
+    for m in inis {
+        for s in &m.ini.sections {
+            for l in &s.lines {
+                if let Line::Set(k, v) = l
+                    && let Some(var) = assigned(k)
+                    && (s.name.eq_ignore_ascii_case("constants") || k.trim().to_lowercase().starts_with("global"))
+                {
+                    sim.vars.entry(global(&m.ns, &var)).or_insert(num(v).unwrap_or(0.0));
+                }
+            }
+        }
+    }
+    sim
+}
+
+/// The starting state: the `global` values, then constant assignments in [TextureOverride*] sections.
+fn start_state(inis: &[ModIni]) -> Sim {
+    let mut sim = globals(inis);
+    for (i, m) in inis.iter().enumerate() {
+        for s in m.ini.sections.iter().filter(|s| s.name.to_lowercase().starts_with("textureoverride")) {
+            let mut eff = HashMap::new();
+            effects(inis, i, &s.lines, &mut HashSet::new(), &mut eff);
+            for (var, vals) in eff {
+                if let [Some(x)] = vals[..] {
+                    sim.vars.insert(var, x);
+                }
+            }
+        }
+    }
+    sim
+}
+
+fn keys_of(inis: &[ModIni]) -> Vec<Key> {
+    let mut out = Vec::new();
+    for (i, m) in inis.iter().enumerate() {
+        for s in &m.ini.sections {
+            if !s.name.to_lowercase().starts_with("key") {
+                continue;
+            }
+            let mut kv: HashMap<String, String> = HashMap::new();
+            let mut sets = Vec::new();
+            let mut runs = Vec::new();
+            for l in &s.lines {
+                let Line::Set(k, v) = l else { continue };
+                let kl = k.trim().to_lowercase();
+                if kl.starts_with('$') {
+                    sets.push((global(&m.ns, &kl), v.split(',').map(|x| x.trim().to_string()).collect::<Vec<_>>()));
+                } else if kl == "run" {
+                    runs.push(v.trim().to_string());
+                } else {
+                    kv.entry(kl).or_insert_with(|| v.clone());
+                }
+            }
+            let kind = kv.get("type").map(|t| t.trim().to_lowercase()).unwrap_or_else(|| "activate".into());
+            if kind == "hold" {
+                continue;
+            }
+            let Some(vks) = kv.get("key").and_then(|k| parse_keys(k)) else { continue };
+            if vks.iter().any(|v| matches!(v, 1 | 2 | 4 | 5 | 6)) {
+                continue;
+            }
+            let flag = |k: &str, d: bool| kv.get(k).map_or(d, |v| !matches!(v.trim().to_lowercase().as_str(), "0" | "false" | "no"));
+            out.push(Key { ini: i, section: s.name.clone(), vks, kind, condition: kv.get("condition").cloned(), wrap: flag("wrap", true), smart: flag("smart", true), sets, runs });
+        }
+    }
+    out
+}
+
+/// The `$v == N` / `$v != N` clauses of a condition joined by `&&`: (global var, ==, N). None when it has others.
+fn clauses(ns: &str, cond: &str) -> Option<Vec<(String, bool, f64)>> {
+    if cond.contains("||") {
+        return None;
+    }
+    cond.split("&&")
+        .map(|c| {
+            let c = c.trim().trim_start_matches('(').trim_end_matches(')').trim();
+            let (l, eq, r) = if let Some((l, r)) = c.split_once("==") {
+                (l, true, r)
+            } else if let Some((l, r)) = c.split_once("!=") {
+                (l, false, r)
+            } else {
+                return None;
+            };
+            let l = l.trim();
+            if !l.starts_with('$') {
+                return None;
+            }
+            Some((global(ns, l), eq, num(r)?))
+        })
+        .collect()
+}
+
+/// The keys to press first so `keys[k]`'s condition holds from `st` (each opener's own gate opened before it).
+/// None when out of reach.
+fn openers(inis: &[ModIni], keys: &[Key], effs: &[HashMap<String, Vec<Option<f64>>>], k: usize, st: &Sim, depth: u32) -> Option<Vec<usize>> {
+    let key = &keys[k];
+    let Some(cond) = &key.condition else { return Some(Vec::new()) };
+    let ns = &inis[key.ini].ns;
+    if st.eval(ns, cond).is_some_and(|v| v != 0.0) {
+        return Some(Vec::new());
+    }
+    if depth > 2 {
+        return None;
+    }
+    let mut st = st.clone();
+    let mut need = Vec::new();
+    for (var, eq, n) in clauses(ns, cond)? {
+        if ((st.get(&var) - n).abs() < 1e-9) == eq {
+            continue;
+        }
+        if !eq {
+            return None;
+        }
+        let mut got = None;
+        for j in (0..keys.len()).filter(|&j| j != k) {
+            if effs[j].get(&var).is_some_and(|v| v.iter().flatten().any(|x| (x - n).abs() < 1e-9))
+                && let Some(mut sub) = openers(inis, keys, effs, j, &st, depth + 1)
+            {
+                sub.push(j);
+                got = Some(sub);
+                break;
+            }
+        }
+        need.extend(got?);
+        st.vars.insert(var, n);
+    }
+    Some(need)
+}
+
+/// The toggles of a mod's inis (`inis`, as XXMI loads them), in rank order, each with the key that switches it.
+pub fn toggles(inis: &[ModIni]) -> Vec<KeyToggle> {
+    let keys = keys_of(inis);
+    let start = start_state(inis);
+    let init = globals(inis);
+    // variables tested in an if of a [TextureOverride*] section, and of any other section
+    let (mut tested_to, mut tested_other) = (HashSet::new(), HashSet::new());
+    for m in inis {
+        for s in &m.ini.sections {
+            let to = s.name.to_lowercase().starts_with("textureoverride");
+            for l in &s.lines {
+                if let Line::If(c) | Line::ElseIf(c) = l {
+                    for w in c.split(|ch: char| !(ch.is_alphanumeric() || ch == '_' || ch == '$' || ch == '\\' || ch == '.')).filter(|w| w.starts_with('$')) {
+                        (if to { &mut tested_to } else { &mut tested_other }).insert(global(&m.ns, w));
+                    }
+                }
+            }
+        }
+    }
+    let effs: Vec<_> = keys.iter().map(|k| key_effects(inis, k)).collect();
+    // the variables each key moves away from their global value (a key that only puts them back is a reset)
+    let changed: Vec<Vec<String>> = effs
+        .iter()
+        .map(|eff| {
+            let mut v: Vec<String> = eff.iter().filter(|(var, vals)| vals.iter().any(|x| x.is_none_or(|x| (x - init.get(var)).abs() > 1e-9))).map(|(v, _)| v.clone()).collect();
+            v.sort();
+            v
+        })
+        .collect();
+    let mut picked: Vec<(usize, Vec<usize>, Vec<String>)> = Vec::new();
+    for pool in [&tested_to, &tested_other] {
+        let mut cands: Vec<(usize, usize, Vec<usize>)> = Vec::new();
+        for (k, ch) in changed.iter().enumerate() {
+            if ch.iter().any(|v| pool.contains(v))
+                && let Some(pre) = openers(inis, &keys, &effs, k, &start, 0)
+            {
+                cands.push((pre.len(), k, pre));
+            }
+        }
+        cands.sort_by_key(|c| (c.0, c.1));
+        let mut seen: HashSet<Vec<u8>> = HashSet::new();
+        for (_, k, pre) in cands {
+            if seen.insert(keys[k].vks.clone()) {
+                // its own variables first, then those of its command lists
+                let mut vars: Vec<String> = keys[k].sets.iter().map(|s| s.0.clone()).filter(|v| changed[k].contains(v)).collect();
+                vars.extend(changed[k].iter().filter(|v| !vars.contains(v)).cloned().collect::<Vec<_>>());
+                vars.retain(|v| pool.contains(v));
+                picked.push((k, pre, vars));
+            }
+        }
+        if !picked.is_empty() {
+            break;
+        }
+    }
+    let mut out: Vec<KeyToggle> = Vec::new();
+    for (k, pre, vars) in picked {
+        // the values a variable goes through as the key is pressed again and again from the start
+        let mut best: Option<(String, Vec<f64>)> = None;
+        for var in &vars {
+            let mut sim = start.clone();
+            let mut vals = vec![sim.get(var)];
+            for _ in 0..24 {
+                for &p in &pre {
+                    sim.press(inis, &keys, p);
+                }
+                sim.press(inis, &keys, k);
+                for &p in pre.iter().rev() {
+                    sim.press(inis, &keys, p);
+                }
+                let x = sim.get(var);
+                if !vals.iter().any(|v| (v - x).abs() < 1e-9) {
+                    vals.push(x);
+                }
+            }
+            if vals.len() > 1 && best.as_ref().is_none_or(|b| vals.len() > b.1.len()) {
+                best = Some((var.clone(), vals));
+            }
+        }
+        let Some((gvar, values)) = best else { continue };
+        if out.iter().any(|t| t.global_var == gvar) {
+            continue;
+        }
+        let key = &keys[k];
+        // named by the ini the variable lives in
+        let (host, local) = match inis.iter().filter(|x| gvar.starts_with(&format!("{}\\", x.ns))).max_by_key(|x| x.ns.len()) {
+            Some(x) => (&x.ini, gvar[x.ns.len() + 1..].to_string()),
+            None => (&inis[key.ini].ini, gvar.rsplit('\\').next().unwrap_or(&gvar).to_string()),
+        };
+        let start_v = start.get(&gvar);
+        let t = Toggle { var: local, label: inis[key.ini].ini.key_label(&key.section), start: start_v, values, names: Vec::new() };
+        let Some(mut t) = host.name_toggles(vec![t]).pop() else { continue };
+        t.start = start_v;
+        out.push(KeyToggle {
+            toggle: t,
+            global_var: gvar,
+            key: KeyPress { ini: key.ini, section: key.section.clone(), vks: key.vks.clone(), pre: pre.iter().map(|&p| keys[p].vks.clone()).collect() },
+        });
+    }
+    // a variable name two inis share is told apart by its ini
+    let names: Vec<String> = out.iter().map(|t| t.toggle.var.clone()).collect();
+    for t in out.iter_mut() {
+        if names.iter().filter(|n| **n == t.toggle.var).count() > 1 {
+            t.toggle.var = format!("{}@{}", t.toggle.var, t.key.ini);
+        }
+    }
+    out
+}
+
+/// The presses that take the mod from its start to `look` (toggle var -> value), each a set of keys held together.
+/// Toggles not in `look` stay as they start. Returns the presses and the labels of toggles it could not reach.
+pub fn presses_for(inis: &[ModIni], toggles: &[KeyToggle], look: &HashMap<String, f64>) -> (Vec<Vec<u8>>, Vec<String>) {
+    let keys = keys_of(inis);
+    let mut sim = start_state(inis);
+    let mut out = Vec::new();
+    let mut missed = Vec::new();
+    for t in toggles {
+        let Some(&want) = look.get(&t.toggle.var) else { continue };
+        let Some(k) = keys.iter().position(|k| k.ini == t.key.ini && k.section == t.key.section) else { continue };
+        let pre: Vec<usize> = t.key.pre.iter().filter_map(|vks| keys.iter().position(|k| &k.vks == vks)).collect();
+        let mut n = 0;
+        while (sim.get(&t.global_var) - want).abs() > 1e-9 && n < 32 {
+            for &p in &pre {
+                sim.press(inis, &keys, p);
+                out.push(keys[p].vks.clone());
+            }
+            sim.press(inis, &keys, k);
+            out.push(keys[k].vks.clone());
+            for &p in pre.iter().rev() {
+                sim.press(inis, &keys, p);
+                out.push(keys[p].vks.clone());
+            }
+            n += 1;
+        }
+        if (sim.get(&t.global_var) - want).abs() > 1e-9 {
+            missed.push(t.toggle.label.clone());
+        }
+    }
+    (out, missed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mods(files: &[(&str, &str)]) -> Vec<ModIni> {
+        files.iter().map(|(r, t)| ModIni::new(r, t)).collect()
+    }
+
+    #[test]
+    fn cycle_key_values_and_presses() {
+        let ini = "[Constants]\nglobal persist $swap = 0\n[KeySwap]\nkey = VK_UP\ntype = cycle\n$swap = 0,1,2\n\
+                   [TextureOverrideBody]\nhash = 12345678\nif $swap == 0\n; Jacket (12)\ndrawindexed = 3,0,0\nelif $swap == 1\n; Coat (12)\ndrawindexed = 3,3,0\nendif\n";
+        let m = mods(&[("Mod/a.ini", ini)]);
+        let t = toggles(&m);
+        assert_eq!(t.len(), 1);
+        assert_eq!(t[0].toggle.var, "swap");
+        assert_eq!(t[0].toggle.values, vec![0.0, 1.0, 2.0]);
+        assert_eq!(t[0].key.vks, vec![38]);
+        let look: HashMap<String, f64> = [("swap".to_string(), 2.0)].into();
+        let (p, missed) = presses_for(&m, &t, &look);
+        assert_eq!(p, vec![vec![38], vec![38]]);
+        assert!(missed.is_empty());
+    }
+
+    #[test]
+    fn gated_key_opens_its_menu_first() {
+        // options only work while the mod's menu is open, and set their variable in a command list
+        let ini = "[Constants]\nglobal $menu = 0\nglobal $hair = 0\n[KeyMenu]\nkey = H\ntype = cycle\n$menu = 1,0\n\
+                   [KeyHair]\nkey = 5\ncondition = $menu == 1\nrun = CommandListNextHair\n\
+                   [CommandListNextHair]\n$hair = $hair + 1\nif $hair > 2\n$hair = 0\nendif\n\
+                   [TextureOverrideHair]\nhash = 0badf00d\nif $hair == 1\nib = null\nendif\n";
+        let m = mods(&[("Eclipse/e.ini", ini)]);
+        let t = toggles(&m);
+        assert_eq!(t.len(), 1, "{:?}", t.iter().map(|x| &x.key.section).collect::<Vec<_>>());
+        assert_eq!(t[0].key.vks, vec![b'5']);
+        assert_eq!(t[0].key.pre, vec![vec![b'H']]);
+        assert_eq!(t[0].toggle.values, vec![0.0, 1.0, 2.0]);
+        let look: HashMap<String, f64> = [("hair".to_string(), 1.0)].into();
+        let (p, _) = presses_for(&m, &t, &look);
+        assert_eq!(p, vec![vec![b'H'], vec![b'5'], vec![b'H']]);
+    }
+
+    #[test]
+    fn reset_keys_and_untested_vars_are_not_toggles() {
+        let ini = "[Constants]\nglobal $a = 0\nglobal $help = 0\n[KeyA]\nkey = 1\ntype = cycle\n$a = 0,1\n\
+                   [KeyReset]\nkey = 0\n$a = 0\n[KeyHelp]\nkey = F1\ntype = toggle\n$help = 1\n\
+                   [TextureOverrideX]\nhash = 11111111\nif $a == 1\nib = null\nendif\n[Present]\nif $help == 1\nrun = CustomShaderHelp\nendif\n";
+        let t = toggles(&mods(&[("m.ini", ini)]));
+        assert_eq!(t.iter().map(|x| x.key.section.as_str()).collect::<Vec<_>>(), vec!["KeyA"]);
+    }
+
+    #[test]
+    fn keys_with_modifiers() {
+        assert_eq!(parse_keys("no_ctrl no_shift alt VK_K"), Some(vec![18, b'K']));
+        assert_eq!(parse_keys("VK_NUMPAD3"), Some(vec![0x63]));
+        assert_eq!(parse_keys("bogus_key"), None);
+    }
+}

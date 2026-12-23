@@ -104,7 +104,7 @@ impl Builder {
     }
 
     /// Adds one vertex buffer's vertices (game space); returns the first one's index.
-    fn vertices(&mut self, pos: &[[f32; 3]], nrm: &[[f32; 3]], uv: &[[f32; 2]], blend: Option<&[Blend]>) -> u32 {
+    pub(crate) fn vertices(&mut self, pos: &[[f32; 3]], nrm: &[[f32; 3]], uv: &[[f32; 2]], blend: Option<&[Blend]>) -> u32 {
         let at = self.model.positions.len() as u32;
         self.model.positions.extend(pos.iter().map(|&p| to_huss(p, ZZZ_SCALE)));
         self.model.normals.extend(nrm.iter().map(|&n| to_huss(n, 1.0)));
@@ -219,7 +219,7 @@ impl Builder {
     }
 
     /// One drawn part: `idx` are indices into the vertices that start at `first` (`count` of them).
-    fn part(&mut self, name: String, idx: &[u32], first: u32, count: u32, texture: Option<u32>, maps: Maps) -> bool {
+    pub(crate) fn part(&mut self, name: String, idx: &[u32], first: u32, count: u32, texture: Option<u32>, maps: Maps) -> bool {
         if let Some(bad) = idx.iter().find(|&&i| i >= count) {
             self.warnings.push(format!("{name}: index {bad} is past its {count} vertices; left out"));
             return false;
@@ -250,7 +250,7 @@ impl Builder {
         true
     }
 
-    fn finish(mut self) -> Result<Loaded, String> {
+    pub(crate) fn finish(mut self) -> Result<Loaded, String> {
         // the textures decoded ahead are in the model by now (the cache of decoded textures keeps some for next time)
         self.pre = HashMap::new();
         // a mod whose own model was left out (its buffers not found) would show the game's character with holes

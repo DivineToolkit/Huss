@@ -151,6 +151,10 @@ pub struct Prepared {
     pub source: Source,
     /// The agent the mod's names point at (its file, folder and ini names), for a mod whose hashes do not tell.
     pub hint: Option<String>,
+    /// Models made ready for the replay, by (model, pack slots picked); None: the replay cannot take it.
+    replays: std::sync::Mutex<std::collections::HashMap<(usize, Vec<usize>), Option<std::sync::Arc<replay::Mod>>>>,
+    /// The toggles of models the replay loaded last (their keys), shown in place of the ini reader's.
+    replay_looks: std::sync::Mutex<std::collections::HashMap<usize, Vec<ini::Toggle>>>,
 }
 
 fn last(rel: &str) -> &str {
@@ -459,7 +463,7 @@ pub fn prepare(path: &Path) -> Result<Prepared, String> {
     if models.is_empty() {
         return Err("No ZZZ model was found in there. Open a mod made with XXMI Tools (its folder, .zip or .ini), or a character dump folder.".into());
     }
-    Ok(Prepared { root: path.to_string_lossy().into_owned(), name, models, source, hint })
+    Ok(Prepared { root: path.to_string_lossy().into_owned(), name, models, source, hint, replays: Default::default(), replay_looks: Default::default() })
 }
 
 impl Prepared {
@@ -480,6 +484,11 @@ impl Prepared {
 
     /// The looks model `id` can switch between: its ini's toggles (none for a dump).
     pub fn looks(&self, id: usize) -> Vec<ini::Toggle> {
+        if let Some(t) = self.replay_looks.lock().unwrap_or_else(|e| e.into_inner()).get(&id) {
+            let mut out = self.slot_looks(id);
+            out.extend(t.iter().cloned());
+            return out;
+        }
         match self.models.get(id).map(|e| &e.kind) {
             Some(Kind::Mod(rel)) => {
                 let Ok(text) = self.source.read(rel) else { return Vec::new() };
@@ -501,9 +510,99 @@ impl Prepared {
         }
     }
 
+    /// A pack's choices between inis that draw the same part.
+    fn slot_looks(&self, id: usize) -> Vec<ini::Toggle> {
+        match self.models.get(id).map(|e| &e.kind) {
+            Some(Kind::Pack { slots, .. }) => slots
+                .iter()
+                .enumerate()
+                .map(|(n, s)| ini::Toggle { var: format!("__slot{n}"), label: s.label.clone(), start: 0.0, values: (0..s.options.len()).map(|v| v as f64).collect(), names: s.names.clone() })
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// The pack option each slot shows (the first to start with).
+    fn slot_picks(slots: &[Slot], look: &std::collections::HashMap<String, f64>) -> Vec<usize> {
+        slots.iter().enumerate().map(|(n, s)| look.get(&format!("__slot{n}")).map_or(0, |v| (*v as usize).min(s.options.len().saturating_sub(1)))).collect()
+    }
+
+    /// Model `id` by the replay (XXMI itself runs the mod), when it can take it.
+    fn replayed(&self, id: usize, step: &Option<std::sync::Arc<dyn Fn(&str) + Send + Sync>>, look: &std::collections::HashMap<String, f64>) -> Result<mesh::Loaded, String> {
+        let e = self.models.get(id).ok_or("no such model")?;
+        let (want, picks): (Vec<String>, Vec<usize>) = match &e.kind {
+            Kind::Mod(ini) => (vec![ini.clone()], Vec::new()),
+            Kind::Pack { inis, slots } => {
+                let picks = Self::slot_picks(slots, look);
+                let keep = |i: usize| slots.iter().zip(&picks).all(|(s, &p)| s.options.iter().position(|&o| o == i).is_none_or(|x| x == p));
+                (inis.iter().enumerate().filter(|(i, _)| keep(*i)).map(|(_, f)| f.clone()).collect(), picks)
+            }
+            _ => return Err("not a mod with a model".into()),
+        };
+        let say = |s: &str| {
+            if let Some(f) = step {
+                f(s)
+            }
+        };
+        let key = (id, picks);
+        let cached = self.replays.lock().unwrap_or_else(|e| e.into_inner()).get(&key).cloned();
+        let m = match cached {
+            Some(Some(m)) => m,
+            Some(None) => return Err("the replay cannot take this model".into()),
+            None => {
+                // every other model's inis are left out of what XXMI loads
+                let unwanted: Vec<String> = self
+                    .models
+                    .iter()
+                    .flat_map(|m| match &m.kind {
+                        Kind::Mod(i) => vec![i.clone()],
+                        Kind::Pack { inis, .. } => inis.clone(),
+                        _ => Vec::new(),
+                    })
+                    .filter(|f| !want.contains(f))
+                    .collect();
+                let own = name_hint_in(&e.label, &self.source, &want.iter().collect::<Vec<_>>()).or_else(|| self.hint.clone());
+                let root = Path::new(&self.root);
+                let root = if self.root.to_lowercase().ends_with(".ini") { root.parent().unwrap_or(root) } else { root };
+                match replay::Mod::prepare(root, &self.source, &want, &unwanted, own.as_deref(), &e.label, &say) {
+                    Ok(m) => {
+                        let m = std::sync::Arc::new(m);
+                        self.replays.lock().unwrap_or_else(|e| e.into_inner()).insert(key, Some(m.clone()));
+                        m
+                    }
+                    Err(err) => {
+                        self.replays.lock().unwrap_or_else(|e| e.into_inner()).insert(key, None);
+                        return Err(err);
+                    }
+                }
+            }
+        };
+        let st = step.clone();
+        let l = m.load(look, st.map(|f| Box::new(move |s: &str| f(s)) as Box<dyn Fn(&str) + Send>))?;
+        self.replay_looks.lock().unwrap_or_else(|e| e.into_inner()).insert(id, m.toggles.iter().map(|t| t.toggle.clone()).collect());
+        Ok(l)
+    }
+
     /// The same, with some of the mod's toggles switched (`var` -> value, see `looks`).
     pub fn load_look(&self, id: usize, step: Option<Box<dyn Fn(&str) + Send>>, look: &std::collections::HashMap<String, f64>) -> Result<mesh::Loaded, String> {
         let e = self.models.get(id).ok_or("That model is not in the skin.")?;
+        // XXMI itself first; the ini reader when it cannot
+        let step = if replay::enabled() && matches!(e.kind, Kind::Mod(_) | Kind::Pack { .. }) {
+            let shared: Option<std::sync::Arc<dyn Fn(&str) + Send + Sync>> = step.map(|f| {
+                let f = std::sync::Mutex::new(f);
+                std::sync::Arc::new(move |s: &str| (f.lock().unwrap_or_else(|e| e.into_inner()))(s)) as std::sync::Arc<dyn Fn(&str) + Send + Sync>
+            });
+            match self.replayed(id, &shared, look) {
+                Ok(l) => return Ok(l),
+                Err(err) => {
+                    replay::note(&format!("{}: ini reader used ({err})", e.label));
+                    self.replay_looks.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
+                }
+            }
+            shared.map(|f| Box::new(move |s: &str| f(s)) as Box<dyn Fn(&str) + Send>)
+        } else {
+            step
+        };
         match &e.kind {
             Kind::Mod(ini) => {
                 // its own names first: a bundle may hold mods for several characters

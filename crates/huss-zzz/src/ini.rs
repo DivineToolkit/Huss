@@ -94,26 +94,29 @@ impl Ini {
                 if let Some(&s0) = start.get(&var) {
                     vals.insert(0, s0);
                 }
-                // what the key does, when the modder wrote it in the section (";sleeves"), else its name
-                let label = s
-                    .lines
-                    .iter()
-                    .find_map(|l| match l {
-                        Line::Comment(c) => object_name(c).filter(|c| c.len() < 32),
-                        _ => None,
-                    })
-                    .unwrap_or_else(|| pretty(s.name.get(3..).unwrap_or(&s.name)));
+                let label = key_label(s);
                 match out.iter_mut().find(|t| t.var == var) {
                     Some(t) => t.values.extend(vals),
-                    None => out.push(Toggle { var, label, start: 0.0, values: vals, names: Vec::new() }),
+                    None => out.push(Toggle { var, label, start: f64::NAN, values: vals, names: Vec::new() }),
                 }
             }
         }
         // only those an `if` tests where the model is drawn, each value once, in order: a test in [Present] or in a
         // command list only a key runs (a help menu) changes nothing on the character
+        let conds = self.drawn_conds();
+        out.retain(|t| conds.iter().any(|c| c.2.to_lowercase().contains(&format!("${}", t.var))));
+        self.name_toggles(out)
+    }
+
+    /// What a [Key...] section does, for its toggle's label.
+    pub fn key_label(&self, section: &str) -> String {
+        self.section(section).map(key_label).unwrap_or_else(|| pretty(section))
+    }
+
+    /// The `if` / `elif` conditions of the sections that can change the model: (section, line, condition).
+    fn drawn_conds(&self) -> Vec<(usize, usize, &str)> {
         let drawn = self.model_sections();
-        let conds: Vec<(usize, usize, &str)> = self
-            .sections
+        self.sections
             .iter()
             .enumerate()
             .filter(|(si, _)| drawn[*si])
@@ -121,12 +124,19 @@ impl Ini {
                 Line::If(c) | Line::ElseIf(c) => Some((si, li, c.as_str())),
                 _ => None,
             }))
-            .collect();
-        out.retain(|t| conds.iter().any(|c| c.2.to_lowercase().contains(&format!("${}", t.var))));
+            .collect()
+    }
+
+    /// Names toggles the way the modder wrote them: each value's name from the comment in its branch (or a
+    /// `huss-look:` note), the notes above the variable or in its key section, an on/off key that names only what it
+    /// turns on; values sorted, each once; toggles with one value left out; labels tidied.
+    pub fn name_toggles(&self, mut out: Vec<Toggle>) -> Vec<Toggle> {
+        let start = self.constants();
+        let conds = self.drawn_conds();
         for t in &mut out {
             t.values.sort_by(f64::total_cmp);
             t.values.dedup();
-            t.start = start.get(&t.var).copied().unwrap_or(t.values.first().copied().unwrap_or(0.0));
+            t.start = start.get(&t.var).copied().unwrap_or(if t.values.contains(&t.start) { t.start } else { t.values.first().copied().unwrap_or(0.0) });
             t.names = t
                 .values
                 .iter()
@@ -307,6 +317,29 @@ impl Ini {
         let start = self.constants();
         set.into_iter().filter(|(n, v)| v.len() == 1 && v[0] != 0.0 && reset.contains(n) && start.get(n).is_none_or(|&s| s == 0.0)).map(|(n, v)| (n, v[0])).collect()
     }
+}
+
+/// What a key does, when the modder wrote it in the section (";sleeves"), else its name.
+fn key_label(s: &Section) -> String {
+    s.lines
+        .iter()
+        .find_map(|l| match l {
+            Line::Comment(c) => object_name(c).filter(|c| c.len() < 32),
+            _ => None,
+        })
+        .unwrap_or_else(|| {
+            let n = s.name.trim_start_matches('_');
+            let n = n.split_once('_').filter(|(d, _)| d.chars().all(|c| c.is_ascii_digit())).map_or(n, |x| x.1);
+            pretty(n.get(3..).unwrap_or(n))
+        })
+}
+
+/// Works out an expression's value (`$x + 1`, `$a == 2`): None when it names something only the game knows.
+pub fn value(expr: &str, vars: &HashMap<String, f64>) -> Option<f64> {
+    let toks = tokens(expr)?;
+    let mut p = Parser { toks: &toks, at: 0, vars };
+    let v = p.or()?;
+    (p.at == toks.len()).then_some(v)
 }
 
 /// Works out an `if` condition. Numbers, `$vars`, `== != < > <= >=`, `&& ||`, `!`, `+ - * /` and brackets.
