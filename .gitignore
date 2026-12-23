@@ -16,3 +16,4 @@ design/
 target/
 ui/pkg/
 src-tauri/gen/
+src-tauri/binaries/

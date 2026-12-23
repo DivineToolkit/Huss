@@ -322,6 +322,7 @@ fn main() {
                 // no ffmpeg left running, nothing unsaved, and a downloaded update goes in now
                 app.state::<encoder::EncoderState>().stop_all();
                 live::shutdown(app);
+                huss_zzz::replay::helper::stop();
                 app.state::<settings_store::Store>().flush();
                 updater::install_on_quit(app);
             }

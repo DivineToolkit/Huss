@@ -43,6 +43,8 @@ pub fn set_inactive(app: &tauri::AppHandle) {
 /// Opens a mod folder, zip or ini (or a dump folder): (root, name, model labels).
 pub async fn open(app: &tauri::AppHandle, path: String) -> Result<(String, String, Vec<String>), String> {
     let prep = tauri::async_runtime::spawn_blocking(move || huss_zzz::prepare(std::path::Path::new(&path))).await.map_err(|e| e.to_string())??;
+    // the ZZZ replay helper (XXMI in a hidden process) starts while the page shows the mod's name
+    huss_zzz::replay::warm();
     let out = (prep.root.clone(), prep.name.clone(), prep.models.iter().map(|m| m.label.clone()).collect());
     let st = app.state::<ZzzState>();
     *st.skin.lock().unwrap() = Some(prep);
