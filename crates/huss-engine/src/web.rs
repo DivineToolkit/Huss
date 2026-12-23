@@ -157,6 +157,11 @@ impl Engine {
         self.cine.borrow_mut().set_env_data(data)
     }
 
+    /// Builds the `step`th usual pipeline ahead of time (call with 0, 1, 2... while idle, until it returns false).
+    pub fn prewarm(&mut self, step: usize) -> bool {
+        self.cine.borrow_mut().prewarm(step)
+    }
+
     #[wasm_bindgen(js_name = setModel)]
     pub fn set_model(&mut self, data: &[u8]) -> Result<JsValue, JsError> {
         let m = huss_core::pack::unpack(data).map_err(|e| JsError::new(&e))?;

@@ -41,6 +41,7 @@ async function boot() {
     canvas.width = 640; canvas.height = 360;
     ctx.engine = await Engine.create(canvas);
     prepareEnv(ctx.engine); // in the background: the first Deadlock hero then opens without building them
+    prewarmPipelines(ctx.engine);
     const i = ctx.engine.info();
     $('st-gpu').textContent = `GPU: ${i.adapter || '(name hidden)'}${i.float32Blendable ? '' : ' · half-float'}${i.bc ? '' : ' · no BC'}`;
   } catch (e) {
@@ -95,6 +96,18 @@ async function boot() {
   }
   if (auto) openSkin(auto);
   ready();
+}
+
+/** The usual render pipelines, built one at a time while the window is idle after start-up: their shaders compile
+ *  then instead of during the first skin's first frames (about half a second). */
+function prewarmPipelines(engine) {
+  let step = 0;
+  const next = () => {
+    let more = false;
+    try { more = engine.prewarm(step++); } catch (e) { console.warn('prewarm', e); }
+    if (more) setTimeout(() => requestIdleCallback(next, { timeout: 500 }), 16);
+  };
+  requestIdleCallback(next, { timeout: 1000 });
 }
 
 /* ------------------------------------------------------------ status bar: After Effects, template, ffmpeg */

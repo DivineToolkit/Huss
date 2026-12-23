@@ -1248,6 +1248,29 @@ impl Scene {
         pass.set_bind_group(1, &m.model_bind, &[]);
     }
 
+    /// Builds the `step`th of the pipelines models usually need ahead of time (start-up, while nothing is open), so
+    /// the first model's first frames do not wait for their shaders to compile. False once every one is built.
+    pub fn prewarm(&mut self, device: &wgpu::Device, step: usize) -> bool {
+        // (kind, two-sided, blend, msaa): the picture view and stills draw at 4x, accumulated stills at 1x
+        let mut list: Vec<(u8, bool, u8, u32)> = Vec::new();
+        for msaa in [4u32, 1] {
+            list.push((3, false, 1, msaa));
+            for ds in [false, true] {
+                for blend in 0..=1u8 {
+                    list.push((0, ds, blend, msaa));
+                }
+            }
+        }
+        for ds in [false, true] {
+            for kind in [1u8, 2, 7] {
+                list.push((kind, ds, 0, 1));
+            }
+        }
+        let Some(&(k, ds, b, s)) = list.get(step) else { return false };
+        self.pipeline(device, k, ds, b, s);
+        step + 1 < list.len()
+    }
+
     /// Makes sure every pipeline a sample needs exists (pipelines are built lazily, before the passes borrow them).
     pub fn prepare_pipelines(&mut self, device: &wgpu::Device, msaa: u32) {
         let mut wanted = vec![(3u8, false, 1u8, msaa)];

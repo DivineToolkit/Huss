@@ -303,6 +303,11 @@ impl Cine {
 
     // ------------------------------------------------------------ model
 
+    /// One more of the usual pipelines built ahead of time (scene.rs `prewarm`); false when all are.
+    pub fn prewarm(&mut self, step: usize) -> bool {
+        self.scene.prewarm(&self.device, step)
+    }
+
     /// The room reflections built ahead of time (scene.rs `set_env_data`).
     pub fn set_env_data(&mut self, data: &[u8]) -> bool {
         self.scene.set_env_data(&self.device, &self.queue, data)
