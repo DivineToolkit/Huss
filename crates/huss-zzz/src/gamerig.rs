@@ -1522,6 +1522,7 @@ fn par_map<T: Send>(n: usize, min: usize, f: impl Fn(usize) -> T + Sync) -> Vec<
 /// Puts the mod on the game's skeleton (each palette slot voted to a bone), adds the face, and returns the clips.
 pub(crate) fn apply(b: &mut crate::mesh::Builder, dir: &Path) -> Result<Vec<Clip>, String> {
     b.say("Reading the game rig");
+    crate::cachetrim::touch(dir);
     let rig = load_dir(dir)?;
     let grid = Grid::new(&rig);
     let n = b.model.positions.len();
