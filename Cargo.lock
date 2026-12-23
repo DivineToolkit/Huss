@@ -2112,6 +2112,7 @@ dependencies = [
 name = "huss-replay"
 version = "2.0.4"
 dependencies = [
+ "flate2",
  "png",
  "serde",
  "serde_json",

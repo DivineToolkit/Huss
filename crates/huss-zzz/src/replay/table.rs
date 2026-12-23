@@ -104,6 +104,14 @@ pub struct Draw {
     pub family: Option<String>,
     /// slot -> texture name.
     pub slots: BTreeMap<u32, String>,
+    /// The game's VS and PS for its material (3DMigoto hashes; the bytecode is in `gamefiles::shader_file`).
+    #[serde(default)]
+    pub vs: Option<String>,
+    #[serde(default)]
+    pub ps: Option<String>,
+    /// The material's exact keyword variant (else its shader's base variant).
+    #[serde(default)]
+    pub shader_exact: bool,
 }
 
 /// A texture the game binds, with its exact D3D11 desc.
@@ -118,10 +126,27 @@ pub struct Tex {
     pub dxgi: u32,
     /// Its picture (`tex/<name>.png`, top row first like a mod's), when it was read.
     pub png: Option<String>,
-    /// Hook for the game's raw texel bytes (full mip chain in `dxgi`, as the game uploads them): with them the replay
-    /// creates the texture with its real content, so texture-hash overrides match. Not filled yet.
+    /// The game's texels (full mip chain in `dxgi`, as the game uploads them; `.z`: zlib), relative to the table: the
+    /// replay creates the texture with them, so texture-hash overrides match (see `gamefiles`).
     #[serde(default)]
     pub raw: Option<String>,
+    /// XXMI's hash of the texture as the game creates it, and with the game's half texture quality (mip 0 dropped).
+    #[serde(default)]
+    pub hash: Option<String>,
+    #[serde(default)]
+    pub hash_half: Option<String>,
+    /// Created with no data and filled afterwards (RGB24): its hash is the desc alone.
+    #[serde(default)]
+    pub empty: bool,
+}
+
+impl Tex {
+    /// The texture as the replay helper creates it: at half quality when `half` (and it has mips to drop).
+    pub fn scene_json(&self, name: &str, dir: &Path, half: bool) -> serde_json::Value {
+        let half = half && self.mips > 1 && self.hash_half.is_some();
+        serde_json::json!({ "name": name, "width": self.width, "height": self.height, "mips": self.mips, "dxgi": self.dxgi,
+            "raw": self.raw.as_ref().map(|r| dir.join(r)), "empty": self.empty, "half": half })
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -133,6 +158,9 @@ pub struct Table {
     pub textures: BTreeMap<String, Tex>,
     /// Renderers left out, with why (unskinned interleaved meshes and the like).
     pub skipped: Vec<(String, String)>,
+    /// Which `gamefiles::EXTRAS_VERSION` added the game's texels and shaders (0: none yet).
+    #[serde(default)]
+    pub extras: u32,
 }
 
 impl Table {
@@ -272,6 +300,9 @@ fn dxgi_of(ufmt: i32) -> Option<(u32, u32)> {
         26 => (80, 80),
         27 => (83, 83),
         3 | 4 => (28, 29),
+        // crunched DXT1 / DXT5: the game unpacks them to BC1 / BC3
+        28 => (71, 72),
+        29 => (77, 78),
         5 => (87, 91),
         17 => (10, 10),
         20 => (2, 2),
@@ -339,11 +370,47 @@ pub fn can_build(agent: &str) -> bool {
 /// The agent's table, built (once) from the game files when it is not there. Returns its folder.
 pub fn ensure(agent: &str, step: &dyn Fn(&str)) -> Result<PathBuf, String> {
     let dir = table_dir(agent);
-    if Table::load(&dir).is_some() {
+    if let Some(t) = Table::load(&dir) {
+        if t.extras < super::gamefiles::EXTRAS_VERSION && can_build(agent) {
+            // a table from before the game's texels and shaders were read: those only
+            if let Err(e) = add_extras(agent, &dir, t, step) {
+                super::note(&format!("{agent}: the game's textures and shaders were not read: {e}"));
+            }
+        }
         return Ok(dir);
     }
     build(agent, &dir, step)?;
     Ok(dir)
+}
+
+/// The game files the table reads, staged into `inp`.
+fn stage_agent(agent: &str, inp: &Path) -> Result<PathBuf, String> {
+    let e: &Entry = extract::entry(agent).ok_or_else(|| format!("Huss does not know where {agent} is in the game files yet."))?;
+    let blocks = extract::game_blocks().ok_or("Zenless Zone Zero is not installed where Huss can find it.")?;
+    let mut files: BTreeSet<&str> = e.model.iter().map(|s| s.as_str()).collect();
+    files.extend(e.meshes.values().map(|v| v.split_once('|').map_or(v.as_str(), |(f, _)| f)));
+    files.extend(e.material_files.iter().map(|s| s.as_str()));
+    files.extend(e.materials.keys().map(|s| s.as_str()));
+    files.extend(e.textures.values().map(|(_, b)| b.as_str()));
+    // the files this install has (an older index may name one the game no longer ships)
+    files.retain(|f| blocks.join(format!("{f}.blk")).is_file());
+    extract::stage(&blocks, &files, inp)?;
+    Ok(blocks)
+}
+
+/// Adds the game's texels and shaders to a table built without them.
+fn add_extras(agent: &str, dir: &Path, mut table: Table, step: &dyn Fn(&str)) -> Result<(), String> {
+    let t0 = std::time::Instant::now();
+    step(&format!("Reading {agent}'s textures and shaders from the game (once)"));
+    let work = replay_dir().join("work").join(format!("{agent}-extras"));
+    let _ = std::fs::remove_dir_all(&work);
+    let inp = work.join("in");
+    let r = stage_agent(agent, &inp).and_then(|blocks| super::gamefiles::compute(&table, dir, &inp, &work, &blocks));
+    let _ = std::fs::remove_dir_all(&work);
+    r?.apply(&mut table);
+    std::fs::write(dir.join("table.json"), serde_json::to_vec_pretty(&table).map_err(|e| e.to_string())?).map_err(|e| format!("{}: {e}", dir.display()))?;
+    super::note(&format!("{agent}: the game's textures and shaders read in {} ms", t0.elapsed().as_millis()));
+    Ok(())
 }
 
 /// One copy of a renderer's mesh in the game (zzz_mesh_copies.json).
@@ -409,20 +476,12 @@ fn alt(names: impl IntoIterator<Item = impl AsRef<str>>) -> String {
 pub fn build(agent: &str, dir: &Path, step: &dyn Fn(&str)) -> Result<(), String> {
     let t0 = std::time::Instant::now();
     let e: &Entry = extract::entry(agent).ok_or_else(|| format!("Huss does not know where {agent} is in the game files yet."))?;
-    let blocks = extract::game_blocks().ok_or("Zenless Zone Zero is not installed where Huss can find it.")?;
     let exe = extract::tool(step)?;
     step(&format!("Reading what the game draws for {agent} (once)"));
     let work = replay_dir().join("work").join(agent);
     let _ = std::fs::remove_dir_all(&work);
     let inp = work.join("in");
-    let mut files: BTreeSet<&str> = e.model.iter().map(|s| s.as_str()).collect();
-    files.extend(e.meshes.values().map(|v| v.split_once('|').map_or(v.as_str(), |(f, _)| f)));
-    files.extend(e.material_files.iter().map(|s| s.as_str()));
-    files.extend(e.materials.keys().map(|s| s.as_str()));
-    files.extend(e.textures.values().map(|(_, b)| b.as_str()));
-    // the files this install has (an older index may name one the game no longer ships)
-    files.retain(|f| blocks.join(format!("{f}.blk")).is_file());
-    extract::stage(&blocks, &files, &inp)?;
+    let blocks = stage_agent(agent, &inp)?;
     // renderer -> its mesh asset (weapons and optional renderers: named as their renderer)
     let mut assets: BTreeMap<String, String> = e.meshes.iter().map(|(r, v)| (r.clone(), v.split_once('|').map_or(r.clone(), |(_, a)| a.to_string()))).collect();
     let rig_blk: BTreeMap<&str, &str> = e.meshes.iter().map(|(r, v)| (r.as_str(), v.split_once('|').map_or(v.as_str(), |(f, _)| f))).collect();
@@ -542,7 +601,7 @@ pub fn build(agent: &str, dir: &Path, step: &dyn Fn(&str)) -> Result<(), String>
     let bin = dir.join("bin");
     let _ = std::fs::remove_dir_all(dir);
     std::fs::create_dir_all(&bin).map_err(|e| format!("{}: {e}", bin.display()))?;
-    let mut table = Table { version: TABLE_VERSION, agent: agent.to_string(), comps: Vec::new(), draws: Vec::new(), textures: BTreeMap::new(), skipped: Vec::new() };
+    let mut table = Table { version: TABLE_VERSION, agent: agent.to_string(), comps: Vec::new(), draws: Vec::new(), textures: BTreeMap::new(), skipped: Vec::new(), extras: 0 };
     let mut seen: HashMap<(String, Vec<String>), usize> = HashMap::new();
     // texture -> drawn by a comp that is not optional
     let mut need_tex: BTreeMap<String, bool> = BTreeMap::new();
@@ -671,7 +730,7 @@ pub fn build(agent: &str, dir: &Path, step: &dyn Fn(&str)) -> Result<(), String>
                     family = None;
                 }
             }
-            table.draws.push(Draw { comp: cname.clone(), sub: si as u32, first: first_byte / esz, count: *count, material: mname, family: family.map(String::from), slots });
+            table.draws.push(Draw { comp: cname.clone(), sub: si as u32, first: first_byte / esz, count: *count, material: mname, family: family.map(String::from), slots, vs: None, ps: None, shader_exact: false });
         }
     }
     // the default copy of each renderer, and which renderers are optional
@@ -694,7 +753,7 @@ pub fn build(agent: &str, dir: &Path, step: &dyn Fn(&str)) -> Result<(), String>
             table.skipped.push((n.clone(), format!("texture format {uf} unknown")));
             continue;
         };
-        table.textures.insert(n.clone(), Tex { width: w, height: h, mips, unity_format: uf, srgb, dxgi: if srgb { s } else { lin }, png: None, raw: None });
+        table.textures.insert(n.clone(), Tex { width: w, height: h, mips, unity_format: uf, srgb, dxgi: if srgb { s } else { lin }, png: None, raw: None, hash: None, hash_half: None, empty: false });
     }
     // a draw slot whose texture's format is unknown is left empty
     for d in &mut table.draws {
@@ -703,7 +762,18 @@ pub fn build(agent: &str, dir: &Path, step: &dyn Fn(&str)) -> Result<(), String>
     let now: Vec<String> = need_tex.iter().filter(|(n, base)| **base && table.textures.contains_key(*n)).map(|(n, _)| n.clone()).collect();
     if !now.is_empty() {
         step(&format!("Reading {agent}'s textures from the game (once)"));
-        read_pictures(&exe, &inp, &work, dir, &mut table, &now)?;
+    }
+    // the pictures, and beside them the game's texels and shaders (see gamefiles)
+    let snapshot = table.clone();
+    let extras = std::thread::scope(|s| {
+        let h = s.spawn(|| super::gamefiles::compute(&snapshot, dir, &inp, &work, &blocks));
+        let r = if now.is_empty() { Ok(()) } else { read_pictures(&exe, &inp, &work, dir, &mut table, &now) };
+        (r, h.join().unwrap_or(Err("stopped".into())))
+    });
+    extras.0?;
+    match extras.1 {
+        Ok(x) => x.apply(&mut table),
+        Err(e) => super::note(&format!("{agent}: the game's textures and shaders were not read: {e}")),
     }
     let t_tex = t0.elapsed().as_secs_f32() - t_read - t_mesh;
     std::fs::write(dir.join("table.json"), serde_json::to_vec_pretty(&table).map_err(|e| e.to_string())?).map_err(|e| format!("{}: {e}", dir.display()))?;

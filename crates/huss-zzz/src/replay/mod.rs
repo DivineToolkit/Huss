@@ -7,6 +7,7 @@
 //! `HUSS_ZZZ_REPLAY=0` turns it off.
 
 pub mod capture;
+pub mod gamefiles;
 pub mod helper;
 pub mod keys;
 pub mod table;
@@ -184,7 +185,7 @@ impl Mod {
             table::ensure_textures(&agent, &table_dir, &lacking, step)?;
             Table::load(&table_dir).ok_or("draw table unreadable")?
         };
-        let (scene, scene_draws, scene_textures) = write_scene(&table, &table_dir, &picked)?;
+        let (scene, scene_draws, scene_textures) = write_scene(&table, &table_dir, &picked, &mod_hashes)?;
         let inis: Vec<keys::ModIni> = texts.iter().map(|(rel, text)| keys::ModIni::new(rel, text)).collect();
         let toggles = keys::toggles(&inis);
         let names = capture::object_names(&inis);
@@ -275,8 +276,8 @@ impl Mod {
 }
 
 /// The helper's scene for these comps of the table: returns its file, and the table draw and texture of each of its
-/// draws and textures.
-fn write_scene(table: &Table, dir: &Path, comps: &[usize]) -> Result<(PathBuf, Vec<usize>, Vec<String>), String> {
+/// draws and textures. A texture is made at the game's half quality when the mod names only that hash of it.
+fn write_scene(table: &Table, dir: &Path, comps: &[usize], mod_hashes: &HashSet<String>) -> Result<(PathBuf, Vec<usize>, Vec<String>), String> {
     let idx: HashMap<&str, usize> = comps.iter().enumerate().map(|(n, &i)| (table.comps[i].name.as_str(), n)).collect();
     let draws: Vec<usize> = (0..table.draws.len()).filter(|&i| idx.contains_key(table.draws[i].comp.as_str())).collect();
     let mut texn: Vec<String> = draws.iter().flat_map(|&i| table.draws[i].slots.values().cloned()).collect();
@@ -296,11 +297,13 @@ fn write_scene(table: &Table, dir: &Path, comps: &[usize]) -> Result<(PathBuf, V
         "draws": draws.iter().map(|&i| {
             let d = &table.draws[i];
             serde_json::json!({ "comp": idx[d.comp.as_str()], "first": d.first, "count": d.count, "color": d.family.is_some(),
-                "slots": d.slots.iter().map(|(s, n)| (*s, tix[n.as_str()])).collect::<Vec<_>>() })
+                "slots": d.slots.iter().map(|(s, n)| (*s, tix[n.as_str()])).collect::<Vec<_>>(),
+                "vs": d.vs.as_deref().map(gamefiles::shader_file), "ps": d.ps.as_deref().map(gamefiles::shader_file) })
         }).collect::<Vec<_>>(),
         "textures": texn.iter().map(|n| {
             let t = &table.textures[n];
-            serde_json::json!({ "name": n, "width": t.width, "height": t.height, "mips": t.mips, "dxgi": t.dxgi, "raw": t.raw.as_ref().map(|r| dir.join(r)) })
+            let half = t.hash_half.as_ref().is_some_and(|h| mod_hashes.contains(h)) && !t.hash.as_ref().is_some_and(|h| mod_hashes.contains(h));
+            t.scene_json(n, dir, half)
         }).collect::<Vec<_>>(),
     });
     let text = serde_json::to_vec(&sc).map_err(|e| e.to_string())?;

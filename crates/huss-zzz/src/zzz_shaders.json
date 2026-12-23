@@ -1,0 +1,14 @@
+{
+  "note": "The game's character shaders the ZZZ replay binds (spike S3, research/S3-textures-shaders.md). shaders: Unity Shader PathID (a material's m_Shader) -> its name and the Blocks file holding it. variants: '<shader>|<material keywords, sorted>' -> the colour pass [vs, ps] 3DMigoto hashes the game binds for it, learned once from an in-game capture (the runtime global keywords are not in the game files). The shader bytecode itself is read from the user's own game files, never shipped.",
+  "shaders": {
+    "3888839570379262989": { "name": "miHoYo/Character/NapAvatarStandard", "blk": "243478405" },
+    "8174284373312262851": { "name": "miHoYo/Character/NapAvatarStandardFace", "blk": "2082485644" },
+    "7755011506878469506": { "name": "miHoYo/Character/NapAvatarStandardEye", "blk": "2082485644" }
+  },
+  "variants": {
+    "miHoYo/Character/NapAvatarStandard|": ["26214fb5eedfcbdd", "47780b20cda9e886"],
+    "miHoYo/Character/NapAvatarStandard|_MATCAP_ON": ["26214fb5eedfcbdd", "8777c094d247bd94"],
+    "miHoYo/Character/NapAvatarStandardFace|": ["7d79676640adf900", "04afaa60576379e9"],
+    "miHoYo/Character/NapAvatarStandardEye|": ["faf84754fec1c4d7", "2b1e284e5de05912"]
+  }
+}
