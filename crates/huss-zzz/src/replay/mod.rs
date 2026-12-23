@@ -128,8 +128,11 @@ fn mod_dir(root: &Path, source: &Source, texts: &[(String, String)]) -> Result<P
                             std::fs::create_dir_all(p).map_err(|e| format!("{}: {e}", p.display()))?;
                         }
                         let bytes = source.read(f).map_err(|e| format!("{f}: {e}"))?;
-                        // written whole, then named: a file cut short is never taken for done
-                        let tmp = to.with_extension("huss-part");
+                        // written whole, then named: a file cut short is never taken for done (named after the whole
+                        // file name: Hand.ib and Hand.hlsl are unpacked side by side)
+                        let mut tmp = to.clone().into_os_string();
+                        tmp.push(".huss-part");
+                        let tmp = PathBuf::from(tmp);
                         std::fs::write(&tmp, bytes).map_err(|e| format!("{}: {e}", tmp.display()))?;
                         std::fs::rename(&tmp, to).map_err(|e| format!("{}: {e}", to.display()))
                     })();
@@ -245,7 +248,7 @@ impl Mod {
             }
         }
         // the agent: the model's own inis say, else the mod's names
-        let agent = want
+        let mut agent = want
             .iter()
             .filter_map(|w| texts.iter().find(|t| &t.0 == w))
             .find_map(|(rel, text)| crate::mesh::ini_agent(text, rel))
@@ -255,8 +258,15 @@ impl Mod {
             return Err(format!("no draw table for {agent} (the game is not where Huss can read it)"));
         }
         lap("prepare: inis read", &mut tl);
-        let table_dir = table::ensure(&agent, step)?;
-        let table = Table::load(&table_dir).ok_or("draw table unreadable")?;
+        let mut table_dir = table::ensure(&agent, step)?;
+        let mut table = Table::load(&table_dir).ok_or("draw table unreadable")?;
+        let drawn = drawn_over(&texts);
+        if let Some(a) = table::outfit_for(&agent, &table, &drawn, step) {
+            note(&format!("{agent}: the mod draws over {a}'s own parts, so it is for {a}"));
+            agent = a;
+            table_dir = table::ensure(&agent, step)?;
+            table = Table::load(&table_dir).ok_or("draw table unreadable")?;
+        }
         lap("prepare: table", &mut tl);
         // the game hashes the mod overrides
         let mod_hashes: HashSet<String> = texts
@@ -289,7 +299,6 @@ impl Mod {
         // while drawing over none of the base renderers: a hook on one of its vertex buffers alone detects that outfit
         // (`$skin = 2` to hide the mod's hair under it), and a retexture of it next to a base mesh replacement is for
         // players wearing it; the game never draws the outfit and the base renderers together
-        let drawn = drawn_over(&texts);
         let base_drawn = table.comps.iter().any(|c| !c.optional && drawn.contains(&c.hash.ib));
         let mut picked: Vec<usize> = best
             .values()
