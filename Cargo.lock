@@ -2109,6 +2109,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "huss-replay"
+version = "2.0.4"
+dependencies = [
+ "png",
+ "serde",
+ "serde_json",
+ "windows",
+]
+
+[[package]]
 name = "huss-thumb"
 version = "2.0.4"
 dependencies = [
