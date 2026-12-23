@@ -72,10 +72,14 @@ pub struct Mod {
     scene_draws: Vec<usize>,
     scene_textures: Vec<String>,
     names: HashMap<(u32, u32), String>,
+    /// The game draws the mod redraws its own way (`redrawn`).
+    redrawn: HashSet<(String, Option<u32>)>,
     /// The player's own copies of the shared libraries the mod calls (`libs`), linked into the sandbox with it.
     libs: Vec<PathBuf>,
     /// The libraries it calls, as it writes them, and those of them found nowhere.
     calls: Vec<String>,
+    /// Those of them the mod does not bring itself (shared mods from the player's XXMI Mods folder).
+    shared: Vec<String>,
     missing_libs: Vec<String>,
 }
 
@@ -83,7 +87,8 @@ pub struct Mod {
 /// in place, linked into the sandbox), or (a .zip) the files XXMI reads unpacked into the cache: every ini, and each
 /// file an ini names (`filename = ...`, shaders), unpacked the first time a model needs it.
 fn mod_dir(root: &Path, source: &Source, texts: &[(String, String)]) -> Result<PathBuf, String> {
-    if root.is_dir() {
+    // (a folder that only holds the mod's archive is read from the archive: XXMI gets what is in it, not the folder)
+    if root.is_dir() && source.dir() == Some(root) {
         return Ok(root.to_path_buf());
     }
     if root.extension().is_some_and(|e| e.eq_ignore_ascii_case("ini")) {
@@ -232,7 +237,7 @@ impl Mod {
             }
         }
         // the libraries it calls that neither it nor XXMI's own files have: the player's own copy, else none
-        let (mut lib_dirs, mut missing_libs, mut call_names) = (Vec::new(), Vec::new(), Vec::new());
+        let (mut lib_dirs, mut missing_libs, mut call_names, mut shared) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
         let calls: Vec<String> = libs::referenced(&texts).into_iter().collect();
         if !calls.is_empty() {
             let own = libs::provided(&texts);
@@ -244,6 +249,7 @@ impl Mod {
                 if own.contains(ns) {
                     continue;
                 }
+                shared.push(libs::written(&texts, ns));
                 match xxmi_dir.as_deref().and_then(|x| libs::installed(x, ns)) {
                     Some(d) => lib_dirs.push(d),
                     None => missing_libs.push(libs::written(&texts, ns)),
@@ -312,6 +318,7 @@ impl Mod {
             .map(|(_, i)| *i)
             .collect();
         picked.sort();
+        let picked = one_per_mesh(&table, &picked);
         // an outfit part's pictures are read when a mod first draws it
         let lacking: Vec<String> = table
             .draws
@@ -331,6 +338,7 @@ impl Mod {
         let inis: Vec<keys::ModIni> = texts.iter().map(|(rel, text)| keys::ModIni::new(rel, text)).collect();
         let toggles = keys::toggles(&inis);
         let names = capture::object_names(&inis);
+        let redrawn = redrawn(&inis);
         let helper = helper::exe().map(|p| format!("{:?}", std::fs::metadata(&p).and_then(|m| m.modified()).ok())).unwrap_or_default();
         let key = {
             let mut parts: Vec<&[u8]> = vec![root.as_os_str().as_encoded_bytes(), agent.as_bytes(), helper.as_bytes(), scene.as_os_str().as_encoded_bytes()];
@@ -347,7 +355,7 @@ impl Mod {
         lap("prepare: scene and toggles", &mut tl);
         let dir = mod_dir(root, source, &texts)?;
         lap("prepare: mod dir", &mut tl);
-        Ok(Mod { name: name.to_string(), key, dir, exclude, hide, inis, toggles, agent, table_dir, table, scene, scene_draws, scene_textures, names, libs: lib_dirs, calls: call_names, missing_libs })
+        Ok(Mod { name: name.to_string(), key, dir, exclude, hide, inis, toggles, agent, table_dir, table, scene, scene_draws, scene_textures, names, redrawn, libs: lib_dirs, calls: call_names, shared, missing_libs })
     }
 
     /// The model with `look` (toggle var -> value; see `toggles`), from the cache when this look was replayed before.
@@ -393,7 +401,7 @@ impl Mod {
             Ok(held)
         })?;
         let t = Instant::now();
-        let mut inp = capture::Inputs { table: &self.table, table_dir: &self.table_dir, scene_draws: &self.scene_draws, scene_textures: &self.scene_textures, names: &self.names, agent: &self.agent, game_only: false };
+        let mut inp = capture::Inputs { table: &self.table, table_dir: &self.table_dir, scene_draws: &self.scene_draws, scene_textures: &self.scene_textures, names: &self.names, redrawn: &self.redrawn, agent: &self.agent, game_only: false };
         let mut got = capture::build(&out, &inp, &self.name, step);
         // a mod that only adds a library's effect (a glow) to the game's draws: the character as the game draws it
         let mut fx_note = None;
@@ -408,7 +416,9 @@ impl Mod {
             let e = got.err().unwrap_or_default();
             got = most(capture::build(&out, &inp, &self.name, None), e);
             fx_note = Some(match &self.missing_libs[..] {
-                [] => format!("This mod adds an effect through {} that Huss cannot show, so the character is shown without it.", self.calls.join(" and ")),
+                // (its own inis' namespaces are not named as if they were other mods)
+                [] if self.shared.is_empty() => "This mod's effects (glow, physics or interactive parts) do not show in a still model, so the character is shown as the game draws it under them.".to_string(),
+                [] => format!("This mod adds an effect through {} that Huss cannot show, so the character is shown without it.", self.shared.join(" and ")),
                 m => format!(
                     "This mod's effect comes from {}, a shared mod that is not in your XXMI Mods folder, so the character is shown without it. Put {} into XXMI's Mods folder to see it.",
                     m.join(" and "),
@@ -665,6 +675,55 @@ fn drawn_over(texts: &[(String, String)]) -> HashSet<String> {
     out
 }
 
+/// `picked` (comps of `table`, in order) with one comp per mesh: two renderers of one mesh (the same index and vertex
+/// buffers: an outfit's copy of another outfit's body) are alternatives the game never draws together, while XXMI
+/// would run the mod on both. The agent's own renderer (not optional) is kept over an alternative outfit's; two the
+/// agent draws both stay (one mesh worn twice).
+fn one_per_mesh(table: &Table, picked: &[usize]) -> Vec<usize> {
+    let same = |a: &table::Comp, b: &table::Comp| a.hash.ib == b.hash.ib && a.hash.position_vb == b.hash.position_vb && a.hash.texcoord_vb == b.hash.texcoord_vb && a.hash.blend_vb == b.hash.blend_vb;
+    let mut keep: Vec<usize> = Vec::new();
+    for &i in picked {
+        let c = &table.comps[i];
+        match keep.iter().position(|&k| same(&table.comps[k], c)) {
+            Some(p) if table.comps[keep[p]].optional && !c.optional => keep[p] = i,
+            Some(p) if !table.comps[keep[p]].optional && !c.optional => keep.push(i),
+            Some(_) => {}
+            None => keep.push(i),
+        }
+    }
+    keep.sort();
+    keep
+}
+
+/// The game draws a mod's sections redraw their own way, by (index buffer hash, `match_first_index` or None for any):
+/// sections that skip the game's draw and draw, swap a buffer or run a list or shader in its place. A section that only
+/// skips (`handling = skip` and nothing more) hides that draw: XXMI leaves it out and nothing stands in for it.
+fn redrawn(inis: &[keys::ModIni]) -> HashSet<(String, Option<u32>)> {
+    let mut out = HashSet::new();
+    for m in inis {
+        for s in m.ini.sections.iter().filter(|s| s.name.to_lowercase().starts_with("textureoverride")) {
+            let (mut hash, mut first, mut skip, mut draws) = (None::<String>, None::<u32>, false, false);
+            for l in &s.lines {
+                let crate::ini::Line::Set(k, v) = l else { continue };
+                let (k, v) = (k.trim().to_lowercase(), v.trim().to_lowercase());
+                match k.as_str() {
+                    "hash" => hash = Some(v),
+                    "match_first_index" => first = v.parse().ok(),
+                    "handling" => skip |= v == "skip",
+                    _ => {
+                        let vb = k.strip_prefix("vb").is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()));
+                        draws |= k.starts_with("draw") || k == "dispatch" || k == "ib" || vb || k == "run" || k.starts_with("checktextureoverride");
+                    }
+                }
+            }
+            if let (Some(h), true, true) = (hash, skip, draws) {
+                out.insert((h, first));
+            }
+        }
+    }
+    out
+}
+
 fn write_scene(table: &Table, dir: &Path, comps: &[usize], mod_hashes: &HashSet<String>) -> Result<(PathBuf, Vec<usize>, Vec<String>), String> {
     let idx: HashMap<&str, usize> = comps.iter().enumerate().map(|(n, &i)| (table.comps[i].name.as_str(), n)).collect();
     let draws: Vec<usize> = (0..table.draws.len()).filter(|&i| idx.contains_key(table.draws[i].comp.as_str())).collect();
@@ -815,6 +874,54 @@ mod tests {
         let ini = "[TextureOverrideBody]\nhash = 31c1e79c\nhandling = skip\n[TextureOverrideSkin]\nhash = 8e773566\nrun = CommandList\\ZZMI\\SetTextures\n[TextureOverrideHair]\nhash = 72b8995f\nib = ResourceHairIB\n";
         let d = drawn_over(&[("a.ini".to_string(), ini.to_string())]);
         assert!(d.contains("31c1e79c") && d.contains("72b8995f") && !d.contains("8e773566"));
+    }
+
+    #[test]
+    fn a_section_that_only_skips_hides_and_one_that_draws_redraws() {
+        // (a tail hidden by its submesh; a body skipped and drawn from the mod's buffers; a skip on a vertex buffer
+        // that draws the skinning pass itself)
+        let ini = "[TextureOverrideTail]\nhash = 869976a3\nmatch_first_index = 0\nmatch_index_count = 5202\nhandling = skip\n\
+                   [TextureOverrideBodyA]\nhash = c0975bbf\nmatch_first_index = 0\nhandling = skip\nib = ResourceBodyIB\ndrawindexed = 66624, 0, 0\n\
+                   [TextureOverrideBodyB]\nhash = c0975bbf\nmatch_first_index = 64986\nhandling = skip\n\
+                   [TextureOverrideHornsBlend]\nhash = 66e6b18b\nhandling = skip\nif DRAW_TYPE == 1\n  vb0 = ResourcePos\n  draw = 4723, 0\nendif\n\
+                   [TextureOverrideSkin]\nhash = 8e773566\nrun = CommandList\\ZZMI\\SetTextures\n";
+        let r = redrawn(&[keys::ModIni::new("a.ini", ini)]);
+        assert!(r.contains(&("c0975bbf".to_string(), Some(0))));
+        assert!(r.contains(&("66e6b18b".to_string(), None)));
+        assert!(!r.contains(&("869976a3".to_string(), Some(0))) && !r.contains(&("c0975bbf".to_string(), Some(64986))));
+        assert!(!r.iter().any(|x| x.0 == "8e773566"));
+    }
+
+    fn comp(name: &str, ib: &str, optional: bool) -> table::Comp {
+        table::Comp { name: name.into(), group: name.into(), hash: table::Hashes { ib: ib.into(), position_vb: format!("{ib}p"), texcoord_vb: format!("{ib}t"), ..Default::default() }, optional, default: true, ..Default::default() }
+    }
+
+    #[test]
+    fn one_renderer_per_mesh() {
+        // two outfits' bodies of one mesh: the agent's own is kept, the other outfit's left out, in either order;
+        // one mesh the agent draws twice stays twice; other meshes are untouched
+        let t = Table {
+            version: 0,
+            agent: "A".into(),
+            comps: vec![comp("Own_Body", "a78033b2", false), comp("Hair", "b11ff137", false), comp("Other_Body", "a78033b2", true), comp("Ring_L", "0e8484c2", false), comp("Ring_R", "0e8484c2", false)],
+            draws: Vec::new(),
+            textures: Default::default(),
+            skipped: Vec::new(),
+            extras: 0,
+        };
+        assert_eq!(one_per_mesh(&t, &[0, 1, 2]), vec![0, 1]);
+        let mut t2 = t.clone();
+        t2.comps.swap(0, 2);
+        assert_eq!(one_per_mesh(&t2, &[0, 1, 2]), vec![1, 2]);
+        assert_eq!(one_per_mesh(&t, &[3, 4]), vec![3, 4]);
+        // two alternative outfits, neither the agent's: one of them
+        let mut t3 = t.clone();
+        t3.comps[0].optional = true;
+        assert_eq!(one_per_mesh(&t3, &[0, 2]), vec![0]);
+        // another texcoord buffer is another mesh
+        let mut t4 = t.clone();
+        t4.comps[2].hash.texcoord_vb = "x".into();
+        assert_eq!(one_per_mesh(&t4, &[0, 2]), vec![0, 2]);
     }
 
     #[test]

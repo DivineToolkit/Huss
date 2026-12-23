@@ -11,7 +11,8 @@
 //!
 //! The path comes from the replay log (`replay.log` in the replay cache): a load that wrote "ini reader used" fell
 //! back. Run with HUSS_REPLAY_CACHE / HUSS_ZZZ_CACHE / LOCALAPPDATA pointed off C: for tests.
-//! CENSUS_W / CENSUS_H set the picture size (360 x 540); CENSUS_REST=1 renders the rest pose.
+//! CENSUS_W / CENSUS_H set the picture size (360 x 540); CENSUS_REST=1 renders the rest pose; CENSUS_PARTS=1 also
+//! renders each part of the default look alone (`<model>_p<part>.png`, numbered as in parts.txt).
 
 use huss_core::settings::{self, Settings};
 use huss_engine::cine::{Cine, encode_png};
@@ -45,6 +46,11 @@ struct Shot {
 }
 
 fn render(cine: &RefCell<Cine>, l: &huss_zzz::mesh::Loaded, w: u32, h: u32) -> Option<Shot> {
+    render_only(cine, l, w, h, None)
+}
+
+/// `only`: that part alone (the others hidden), framed as the whole model.
+fn render_only(cine: &RefCell<Cine>, l: &huss_zzz::mesh::Loaded, w: u32, h: u32, only: Option<usize>) -> Option<Shot> {
     let model = &l.model;
     cine.borrow_mut().set_model(model);
     let named: Vec<(&str, &huss_core::anim::Clip)> = l.clips.iter().map(|c| (c.name.as_str(), c)).collect();
@@ -57,7 +63,7 @@ fn render(cine: &RefCell<Cine>, l: &huss_zzz::mesh::Loaded, w: u32, h: u32) -> O
     {
         let mut c = cine.borrow_mut();
         for (i, p) in model.parts.iter().enumerate() {
-            c.set_part_visible(i, p.visible);
+            c.set_part_visible(i, p.visible && only.is_none_or(|o| o == i));
         }
         c.set_skin_matrices(rig.skin_matrices());
         c.set_morphed(rig.morphed());
@@ -145,6 +151,14 @@ fn main() {
                     let shot = render(&cine, &l, w, h);
                     if let Some(s) = &shot {
                         std::fs::write(dir.join(format!("{mname}_rep.png")), encode_png(&s.px, w, h).unwrap()).unwrap();
+                    }
+                    // CENSUS_PARTS=1: each part alone too (`<model>_p<part>.png`), to tell which part is which
+                    if std::env::var_os("CENSUS_PARTS").is_some() {
+                        for pi in 0..l.model.parts.len() {
+                            if let Some(s) = render_only(&cine, &l, w, h, Some(pi)) {
+                                std::fs::write(dir.join(format!("{mname}_p{pi:02}.png")), encode_png(&s.px, w, h).unwrap()).unwrap();
+                            }
+                        }
                     }
                     parts_txt += &format!("== {} (agent {:?})\n", e.label, l.agent);
                     for p in &l.model.parts {

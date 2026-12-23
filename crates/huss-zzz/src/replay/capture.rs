@@ -60,6 +60,8 @@ pub struct Inputs<'a> {
     pub scene_textures: &'a [String],
     /// The mod's object names by (index count, first index) of its `drawindexed` lines.
     pub names: &'a HashMap<(u32, u32), String>,
+    /// The game draws the mod redraws its own way: (index buffer hash, first index or None for any).
+    pub redrawn: &'a std::collections::HashSet<(String, Option<u32>)>,
     pub agent: &'a str,
     /// Take the game's draws alone as the model (a mod that only adds an effect to them).
     pub game_only: bool,
@@ -114,6 +116,14 @@ fn uv_layout(comp: Option<&Comp>, stride: u32) -> ((u32, bool), Option<u32>) {
     }
     // a ZZMI texcoord buffer: colour bytes, then halves
     if stride >= 8 { ((4, true), Some(0)) } else { ((0, true), None) }
+}
+
+/// Whether the mod meant to draw something of its own where XXMI dropped this submesh (`first`) of `comp`: a section
+/// of it (`redrawn`, see `replay::redrawn`) skips there and draws, swaps a buffer or runs a list. A whole-mesh section
+/// can name any of the mesh's buffers (XXMI Tools puts the skip and the redraw on the blend buffer's hash); one for a
+/// single submesh names the index buffer and its first index.
+fn redraws(comp: &Comp, first: u32, redrawn: &std::collections::HashSet<(String, Option<u32>)>) -> bool {
+    comp.hash.all().any(|h| redrawn.contains(&(h.to_string(), None))) || redrawn.contains(&(comp.hash.ib.clone(), Some(first)))
 }
 
 /// Builds the model of the draws in `dir/capture.json`.
@@ -181,13 +191,25 @@ pub fn build(dir: &Path, inp: &Inputs, name: &str, step: Option<Box<dyn Fn(&str)
     let scene_buf = |i: usize| cap.buffers.get(i).is_some_and(|b| b.scene);
     let game = |d: &CapDraw| d.ib.is_none_or(|ib| scene_buf(ib.0)) && d.vb.get(1).copied().flatten().is_none_or(|v| scene_buf(v.0));
     let mod_tex = |d: &CapDraw| d.ps.iter().any(|p| cap.textures.get(p.1).is_some_and(|t| t.table.is_none()));
-    if !inp.game_only && cap.buffers.iter().any(|b| b.scene) && !cap.draws.iter().any(|d| d.color && (!game(d) || mod_tex(d))) {
+    let comps: HashMap<&str, &Comp> = inp.table.comps.iter().map(|c| (c.name.as_str(), c)).collect();
+    // the scene's colour draws XXMI left out (skipped by a section of the mod: only XXMI can drop one), and whether
+    // the mod meant to draw something its own way there
+    let skipped: Vec<&TableDraw> = (0..inp.scene_draws.len())
+        .filter(|h| !cap.draws.iter().any(|d| d.host_draw == *h as i32))
+        .filter_map(|h| inp.table.draws.get(inp.scene_draws[h]))
+        .filter(|td| td.family.is_some())
+        .collect();
+    let meant = |td: &TableDraw| comps.get(td.comp.as_str()).is_some_and(|c| redraws(c, td.first, inp.redrawn));
+    // a mod that only hides parts of the game's mesh (a submesh skipped, nothing drawn there) shows the game's draws
+    // XXMI let through; one that skipped a part to draw it its own way and drew nothing did not run here as in game
+    let hides = !skipped.is_empty() && !skipped.iter().any(|td| meant(td));
+    if !inp.game_only && !hides && cap.buffers.iter().any(|b| b.scene) && !cap.draws.iter().any(|d| d.color && (!game(d) || mod_tex(d))) {
         return Err("XXMI drew nothing of the mod (none of its overrides matched the game's draws)".into());
     }
-    let comps: HashMap<&str, &Comp> = inp.table.comps.iter().map(|c| (c.name.as_str(), c)).collect();
-    // meshes the rig has: a copy of the rig's mesh in another block (the same renderer and vertex count, another
-    // blend order: Belle's fighting prefab) is the rig's too
-    let rig_meshes: std::collections::HashSet<(&str, u32)> = inp.table.comps.iter().filter(|c| c.copies.iter().any(|i| i.rig)).map(|c| (c.group.as_str(), c.vertices)).collect();
+    // the renderers the rig has a mesh of: any copy of one (another block's, a patch's with a few vertices more or
+    // fewer: the hair the game draws now beside the rig's older copy) is skinned by the rig, its bones found by where
+    // its vertices lie (`gamerig::apply`)
+    let rig_renderers: std::collections::HashSet<&str> = inp.table.comps.iter().filter(|c| c.copies.iter().any(|i| i.rig)).map(|c| c.group.as_str()).collect();
     // vertex buffers read once per set: (vb0, offset, vb1, vb2) -> (first vertex, count)
     let mut sets: HashMap<(usize, u32, Option<usize>, Option<usize>), Option<(u32, u32)>> = HashMap::new();
     let mut used_names: HashMap<String, u32> = HashMap::new();
@@ -226,10 +248,10 @@ pub fn build(dir: &Path, inp: &Inputs, name: &str, step: Option<Box<dyn Fn(&str)
             }
             continue;
         }
-        // the game's own mesh of a renderer the rig does not list (the weapon, from its SeparateMesh copy): the rig
+        // the game's own mesh of a renderer the rig has no mesh of (the weapon, from its SeparateMesh copy): the rig
         // cannot skin it (its bones hang off the hands, far from the body in the bind pose), so it is left out as the
         // ini reader leaves it; a mod's mesh drawn there is kept
-        if game(d) && !mod_tex(d) && comp.is_some_and(|c| !c.copies.is_empty() && !rig_meshes.contains(&(c.group.as_str(), c.vertices))) {
+        if game(d) && !mod_tex(d) && comp.is_some_and(|c| !c.copies.is_empty() && !rig_renderers.contains(c.group.as_str())) {
             continue;
         }
         let key = (vb0, off0, vb1.map(|v| v.0), vb2.map(|v| v.0));
@@ -398,5 +420,18 @@ mod tests {
         // the same channels with halves widened
         assert_eq!(uv_layout(Some(&c), 52), ((4, false), Some(0)));
         assert_eq!(uv_layout(None, 20), ((4, true), Some(0)));
+    }
+
+    #[test]
+    fn a_skip_on_any_buffer_of_the_mesh_is_a_redraw() {
+        // (the mod's sections: a whole body skipped and redrawn on its blend buffer's hash, the hair's first submesh
+        // redrawn on its index buffer)
+        let comp = |ib: &str| Comp { hash: crate::replay::table::Hashes { ib: ib.into(), position_vb: format!("{ib}p"), blend_vb: Some(format!("{ib}b")), ..Default::default() }, ..Default::default() };
+        let r: std::collections::HashSet<(String, Option<u32>)> = [("3ee01622b".to_string(), None), ("d7f5ad00".to_string(), Some(0))].into_iter().collect();
+        assert!(redraws(&comp("3ee01622"), 0, &r) && redraws(&comp("3ee01622"), 9000, &r));
+        assert!(redraws(&comp("d7f5ad00"), 0, &r));
+        // another submesh of the hair, and a mesh no section draws over, were only hidden
+        assert!(!redraws(&comp("d7f5ad00"), 15927, &r));
+        assert!(!redraws(&comp("869976a3"), 0, &r));
     }
 }
