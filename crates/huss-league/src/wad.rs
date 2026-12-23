@@ -140,6 +140,11 @@ impl Wad {
         self.entries.contains_key(&hash)
     }
 
+    /// Where a file's data starts in the archive (for reading several files in disk order).
+    pub fn offset(&self, hash: u64) -> Option<u64> {
+        self.entries.get(&hash).map(|e| e.offset as u64)
+    }
+
     fn plain(&self, e: &Entry) -> Result<Vec<u8>> {
         let raw = self.src.read(e.offset as u64, e.csize as usize)?;
         match e.kind {

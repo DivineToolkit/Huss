@@ -297,6 +297,37 @@ impl Package {
         }
     }
 
+    /// Where a file's bytes sit in the package file (0 when that means nothing: folders, WADs unpacked to memory).
+    fn disk_offset(&self, f: &FileEntry) -> u64 {
+        match &self.kind {
+            Kind::Wad { wad, .. } => f.hash.and_then(|h| wad.offset(h)).unwrap_or(0),
+            Kind::Zip { entries, .. } if f.hash.is_none() => entries.get(&f.path).map_or(0, |e| e.local as u64),
+            Kind::Modpkg { chunks, .. } => chunks.get(&f.path).map_or(0, |c| c.offset),
+            _ => 0,
+        }
+    }
+
+    /// Several files at once, read in the order they sit on disk (one sweep instead of a seek per file on a hard
+    /// drive); the results come back in the order asked.
+    pub fn read_many(&self, files: &[&FileEntry]) -> Vec<Result<Vec<u8>>> {
+        let mut order: Vec<usize> = (0..files.len()).collect();
+        order.sort_by_key(|&i| self.disk_offset(files[i]));
+        let mut out: Vec<Option<Result<Vec<u8>>>> = (0..files.len()).map(|_| None).collect();
+        for i in order {
+            out[i] = Some(self.read(files[i]));
+        }
+        out.into_iter().map(|r| r.expect("every file read")).collect()
+    }
+
+    /// Reads files in disk order and drops them: only to have them in the system's file cache for later.
+    pub fn read_ahead(&self, files: &[&FileEntry]) {
+        let mut order: Vec<&FileEntry> = files.to_vec();
+        order.sort_by_key(|f| self.disk_offset(f));
+        for f in order {
+            let _ = self.read(f);
+        }
+    }
+
     /// The WAD names in the package, lowercased ("ezreal.wad.client").
     pub fn wad_names(&self) -> Vec<String> {
         let mut out: Vec<String> = Vec::new();

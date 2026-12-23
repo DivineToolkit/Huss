@@ -43,6 +43,8 @@ pub struct AnimInfo {
 }
 
 pub struct Library {
+    /// Set once the other models' files were read ahead ([`Library::warm_others`]).
+    warmed: std::sync::atomic::AtomicBool,
     pub pkg: Package,
     by_key: HashMap<String, usize>,
     by_hash: HashMap<u64, usize>,
@@ -126,7 +128,7 @@ impl Library {
                 by_key.entry(k).or_insert(i);
             }
         }
-        let mut lib = Self { pkg, by_key, by_hash, named_hashes: OnceLock::new(), models: Vec::new() };
+        let mut lib = Self { warmed: Default::default(), pkg, by_key, by_hash, named_hashes: OnceLock::new(), models: Vec::new() };
         lib.detect_models();
         if lib.models.is_empty() {
             return err("No character model was found in this skin.");
@@ -205,8 +207,9 @@ impl Library {
         let mut models: Vec<ModelDef> = Vec::new();
         let mut signatures: Vec<String> = Vec::new();
         let mut used_skn = Vec::new();
-        for b in &bins {
-            let Ok(data) = self.read(b.file) else { continue };
+        let bin_data = self.pkg.read_many(&bins.iter().map(|b| &self.pkg.files[b.file]).collect::<Vec<_>>());
+        for (b, data) in bins.iter().zip(bin_data) {
+            let Ok(data) = data else { continue };
             let Ok(parsed) = bin::parse(&data) else { continue };
             let Some(info) = parsed.skin_info() else { continue };
             let Some(skn) = self.resolve(&info.simple_skin) else { continue };
@@ -292,13 +295,48 @@ impl Library {
         self.models = models;
     }
 
+    /// Reads the files of the package's other models ahead (once per opened skin, at most `budget` bytes, in disk
+    /// order), so switching to another skin slot or chroma later reads from memory instead of the disk.
+    /// Only the system's file cache keeps them: nothing is held here.
+    pub fn warm_others(&self, current: usize, budget: u64) {
+        if self.warmed.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            return;
+        }
+        let mut files: Vec<usize> = Vec::new();
+        let mut total = 0u64;
+        for m in self.models.iter().filter(|m| m.id != current) {
+            let own: Vec<usize> = [Some(m.skn), m.skl, m.texture].into_iter().flatten().chain(m.overrides.iter().map(|(_, f)| *f)).collect();
+            for f in own {
+                if !files.contains(&f) {
+                    total += self.pkg.files[f].size;
+                    files.push(f);
+                }
+            }
+            if total >= budget {
+                break;
+            }
+        }
+        self.pkg.read_ahead(&files.iter().map(|&f| &self.pkg.files[f]).collect::<Vec<_>>());
+    }
+
     /// Reads and converts one model into the shared model (right-handed, +Y up).
     pub fn load(&self, id: usize) -> Result<(Model, Vec<String>)> {
         let def = self.models.get(id).ok_or_else(|| crate::reader::Error("No such model".into()))?;
         let mut warnings = Vec::new();
-        let skn = skn::parse(&self.read(def.skn)?)?;
+        // every file the model needs, read in one sweep
+        let mut wanted: Vec<usize> = vec![def.skn];
+        wanted.extend(def.skl);
+        wanted.extend(def.texture);
+        wanted.extend(def.overrides.iter().map(|(_, f)| *f));
+        wanted.dedup();
+        let mut data: HashMap<usize, Result<Vec<u8>>> = HashMap::new();
+        for (i, d) in wanted.iter().zip(self.pkg.read_many(&wanted.iter().map(|&i| &self.pkg.files[i]).collect::<Vec<_>>())) {
+            data.entry(*i).or_insert(d);
+        }
+        let mut take = |i: usize| data.remove(&i).unwrap_or_else(|| self.read(i));
+        let skn = skn::parse(&take(def.skn)?)?;
         let skl = match def.skl {
-            Some(i) => match self.read(i).and_then(|d| skl::parse(&d)) {
+            Some(i) => match take(i).and_then(|d| skl::parse(&d)) {
                 Ok(s) => Some(s),
                 Err(e) => {
                     warnings.push(format!("The skeleton could not be read ({e})."));
@@ -312,7 +350,7 @@ impl Library {
         let mut images: Vec<Image> = Vec::new();
         let mut by_file: HashMap<usize, Option<u32>> = HashMap::new();
         let mut load_tex = |file: usize, warnings: &mut Vec<String>| -> Option<u32> {
-            *by_file.entry(file).or_insert_with(|| match self.read(file).and_then(|d| tex::decode(&d)) {
+            *by_file.entry(file).or_insert_with(|| match take(file).and_then(|d| tex::decode(&d)) {
                 Ok(img) => {
                     images.push(img);
                     Some(images.len() as u32 - 1)
@@ -558,8 +596,15 @@ impl Library {
     pub fn load_clips(&self, id: usize) -> Result<(Vec<huss_core::anim::Clip>, Vec<String>)> {
         let mut clips = Vec::new();
         let mut warnings = Vec::new();
-        for a in self.animations(id)? {
-            match self.load_clip(&a) {
+        let list = self.animations(id)?;
+        let data = self.pkg.read_many(&list.iter().map(|a| &self.pkg.files[a.file]).collect::<Vec<_>>());
+        for (a, d) in list.into_iter().zip(data) {
+            let clip = d.and_then(|d| crate::anm::parse(&d)).map(|mut c| {
+                c.name = a.name.clone();
+                c.path = a.path.clone();
+                c
+            });
+            match clip {
                 Ok(c) => clips.push(c),
                 Err(e) => warnings.push(format!("The pose \"{}\" could not be read ({e}).", a.name)),
             }
