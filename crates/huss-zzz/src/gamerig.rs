@@ -1503,6 +1503,22 @@ fn slot_bones(rig: &GameRig, votes: &HashMap<(u32, u32), HashMap<u16, f32>>, gro
     (map, renderers)
 }
 
+/// `f(0..n)` worked out on all cores, in order (`min` items at least per thread).
+fn par_map<T: Send>(n: usize, min: usize, f: impl Fn(usize) -> T + Sync) -> Vec<T> {
+    let workers = std::thread::available_parallelism().map_or(4, |c| c.get()).min(16).min(n.div_ceil(min.max(1))).max(1);
+    if workers == 1 {
+        return (0..n).map(f).collect();
+    }
+    let chunk = n.div_ceil(workers);
+    std::thread::scope(|sc| {
+        let parts: Vec<_> = (0..workers).map(|w| {
+            let f = &f;
+            sc.spawn(move || (w * chunk..((w + 1) * chunk).min(n)).map(f).collect::<Vec<T>>())
+        }).collect();
+        parts.into_iter().flat_map(|h| h.join().unwrap()).collect()
+    })
+}
+
 /// Puts the mod on the game's skeleton (each palette slot voted to a bone), adds the face, and returns the clips.
 pub(crate) fn apply(b: &mut crate::mesh::Builder, dir: &Path) -> Result<Vec<Clip>, String> {
     b.say("Reading the game rig");
@@ -1543,14 +1559,18 @@ pub(crate) fn apply(b: &mut crate::mesh::Builder, dir: &Path) -> Result<Vec<Clip
             groups.entry(b.group[v]).or_default().push(v);
         }
         let far = 8.0 * CELL;
-        for vs in groups.values() {
+        let groups: Vec<Vec<usize>> = groups.into_values().collect();
+        // each group's fix worked out side by side (they read the model, and each moves only its own vertices)
+        let positions = &b.model.positions;
+        let picks: Vec<Option<&[f32; 9]>> = par_map(groups.len(), 1, |gi| {
+            let vs = &groups[gi];
             let step = (vs.len() / 300).max(1);
             let picked: Vec<usize> = vs.iter().copied().step_by(step).collect();
             let fit = |f: Option<&[f32; 9]>| -> f32 {
                 picked
                     .iter()
                     .map(|&v| {
-                        let p = b.model.positions[v];
+                        let p = positions[v];
                         grid.nearest_at(f.map_or(p, |f| by(f, p))).map_or(far, |x| x.0.min(far))
                     })
                     .sum::<f32>()
@@ -1558,12 +1578,12 @@ pub(crate) fn apply(b: &mut crate::mesh::Builder, dir: &Path) -> Result<Vec<Clip
             };
             let now = fit(None);
             if now < 0.05 {
-                continue;
+                return None;
             }
-            if let Some((f, d)) = fixes.iter().map(|f| (f, fit(Some(f)))).min_by(|a, c| a.1.total_cmp(&c.1))
-                && d < CELL * 0.5
-                && d * 3.0 < now
-            {
+            fixes.iter().zip(par_map(fixes.len(), 1, |i| fit(Some(&fixes[i])))).min_by(|a, c| a.1.total_cmp(&c.1)).filter(|(_, d)| *d < CELL * 0.5 && d * 3.0 < now).map(|x| x.0)
+        });
+        for (vs, f) in groups.iter().zip(picks) {
+            if let Some(f) = f {
                 for &v in vs {
                     b.model.positions[v] = by(f, b.model.positions[v]);
                     if let Some(n) = b.model.normals.get_mut(v) {
@@ -1594,10 +1614,10 @@ pub(crate) fn apply(b: &mut crate::mesh::Builder, dir: &Path) -> Result<Vec<Clip
     }
     // vote: each mod vertex's slots get the bones of the nearest game vertex
     let mut votes: HashMap<(u32, u32), HashMap<u16, f32>> = HashMap::new();
-    let mut near: Vec<Option<&[(u16, f32)]>> = Vec::with_capacity(n);
+    let positions = &b.model.positions;
+    let near: Vec<Option<&[(u16, f32)]>> = par_map(n, 512, |v| grid.nearest(positions[v]));
     for v in 0..n {
-        let s = grid.nearest(b.model.positions[v]);
-        near.push(s);
+        let s = near[v];
         let (Some((idx, w)), Some(s)) = (b.blend[v], s) else { continue };
         for k in 0..4 {
             if w[k] > 1e-4 {

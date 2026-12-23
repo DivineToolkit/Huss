@@ -126,6 +126,68 @@ pub(crate) fn prefetch(src: &Source, rels: &[String], progress: &dyn Fn(usize, u
     out.into_inner().unwrap()
 }
 
+/// A file's identity for the cache: what it is read as, its path, size and date. None when it is not there.
+fn file_key(kind: &str, path: &std::path::Path) -> Option<String> {
+    let m = std::fs::metadata(path).ok()?;
+    let t = m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos());
+    Some(format!("{kind}|{}|{}|{t}", path.to_string_lossy().to_lowercase(), m.len()))
+}
+
+/// A PNG file decoded (`flip`: bottom row first, see `material::png_from`), from the cache when it is there.
+pub(crate) fn png(path: &std::path::Path, flip: bool) -> Result<Arc<Image>, String> {
+    let key = file_key(if flip { "png-flip" } else { "png" }, path);
+    if let Some(i) = key.as_deref().and_then(get) {
+        return Ok(i);
+    }
+    let file = std::fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let img = Arc::new(crate::material::png_from(std::io::BufReader::new(file), flip)?);
+    if let Some(k) = key {
+        put(k, img.clone());
+    }
+    Ok(img)
+}
+
+/// A texture file (DDS, or PNG / JPEG as `dds::decode` takes them) decoded with its alpha, from the cache when it is
+/// there.
+pub(crate) fn dds_file(path: &std::path::Path) -> Result<Arc<Image>, String> {
+    let key = file_key("dds", path);
+    if let Some(i) = key.as_deref().and_then(get) {
+        return Ok(i);
+    }
+    let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let img = Arc::new(dds::decode(&bytes, true)?);
+    if let Some(k) = key {
+        put(k, img.clone());
+    }
+    Ok(img)
+}
+
+/// Decodes texture files side by side into the cache ahead of a load that will ask for them one by one: (path,
+/// PNG flipped) or (path, None) for a DDS. Returns them, for the load to hold while it builds the model.
+pub(crate) fn prefetch_files(files: &[(std::path::PathBuf, Option<bool>)]) -> Vec<Arc<Image>> {
+    let next = AtomicUsize::new(0);
+    let out: Mutex<Vec<Arc<Image>>> = Mutex::new(Vec::new());
+    let workers = files.len().min(std::thread::available_parallelism().map_or(4, |n| n.get()).clamp(2, 6));
+    std::thread::scope(|sc| {
+        for _ in 0..workers {
+            sc.spawn(|| {
+                loop {
+                    let i = next.fetch_add(1, Ordering::Relaxed);
+                    let Some((p, flip)) = files.get(i) else { break };
+                    let got = match flip {
+                        Some(f) => png(p, *f),
+                        None => dds_file(p),
+                    };
+                    if let Ok(img) = got {
+                        out.lock().unwrap().push(img);
+                    }
+                }
+            });
+        }
+    });
+    out.into_inner().unwrap()
+}
+
 /// A colour map from a decoded texture: its alpha kept (`alpha`) or read as 255, as `dds::decode` gives it.
 pub(crate) fn colour(raw: &Image, alpha: bool) -> Image {
     let mut img = raw.clone();

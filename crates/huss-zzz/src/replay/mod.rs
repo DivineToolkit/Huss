@@ -67,33 +67,97 @@ pub struct Mod {
     names: HashMap<(u32, u32), String>,
 }
 
-/// The folder XXMI loads the mod from: the mod's own, or (an archive) its files unpacked once into the cache.
-fn mod_dir(root: &Path, source: &Source) -> Result<PathBuf, String> {
+/// The folder XXMI loads the mod from: the mod's own folder, or the folder a .rar or .7z was unpacked into (both used
+/// in place, linked into the sandbox), or (a .zip) the files XXMI reads unpacked into the cache: every ini, and each
+/// file an ini names (`filename = ...`, shaders), unpacked the first time a model needs it.
+fn mod_dir(root: &Path, source: &Source, texts: &[(String, String)]) -> Result<PathBuf, String> {
     if root.is_dir() {
         return Ok(root.to_path_buf());
     }
     if root.extension().is_some_and(|e| e.eq_ignore_ascii_case("ini")) {
         return root.parent().map(Path::to_path_buf).ok_or_else(|| "no folder".into());
     }
+    if let Some(d) = source.dir() {
+        return Ok(d.to_path_buf());
+    }
     let m = std::fs::metadata(root).map_err(|e| format!("{}: {e}", root.display()))?;
     let key = hash64(&[root.to_string_lossy().as_bytes(), &m.len().to_le_bytes(), format!("{:?}", m.modified().ok()).as_bytes()]);
     let dir = table::replay_dir().join("mods").join(format!("{key:016x}"));
-    let done = dir.join(".huss-unpacked");
-    if done.exists() {
+    let mut want: Vec<String> = source.files().iter().filter(|f| f.to_lowercase().ends_with(".ini")).cloned().collect();
+    for f in named_files(source, texts) {
+        if !want.contains(&f) {
+            want.push(f);
+        }
+    }
+    let todo: Vec<(String, PathBuf)> = want
+        .into_iter()
+        .filter_map(|f| {
+            let safe = crate::source::normalize(&f)?;
+            let to = dir.join(safe.replace('/', "\\"));
+            let size = source.size(&f).ok();
+            (std::fs::metadata(&to).ok().map(|m| m.len()) != size).then_some((f, to))
+        })
+        .collect();
+    if todo.is_empty() {
         return Ok(dir);
     }
-    let _ = std::fs::remove_dir_all(&dir);
-    for f in source.files() {
-        let Some(safe) = crate::source::normalize(f) else { continue };
-        let to = dir.join(safe.replace('/', "\\"));
-        if let Some(p) = to.parent() {
-            std::fs::create_dir_all(p).map_err(|e| format!("{}: {e}", p.display()))?;
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let err: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+    std::thread::scope(|sc| {
+        for _ in 0..todo.len().min(4) {
+            sc.spawn(|| {
+                loop {
+                    let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    let Some((f, to)) = todo.get(i) else { break };
+                    let r = (|| {
+                        if let Some(p) = to.parent() {
+                            std::fs::create_dir_all(p).map_err(|e| format!("{}: {e}", p.display()))?;
+                        }
+                        let bytes = source.read(f).map_err(|e| format!("{f}: {e}"))?;
+                        // written whole, then named: a file cut short is never taken for done
+                        let tmp = to.with_extension("huss-part");
+                        std::fs::write(&tmp, bytes).map_err(|e| format!("{}: {e}", tmp.display()))?;
+                        std::fs::rename(&tmp, to).map_err(|e| format!("{}: {e}", to.display()))
+                    })();
+                    if let Err(e) = r {
+                        err.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert(e);
+                    }
+                }
+            });
         }
-        let bytes = source.read(f).map_err(|e| format!("{f}: {e}"))?;
-        std::fs::write(&to, bytes).map_err(|e| format!("{}: {e}", to.display()))?;
+    });
+    match err.into_inner().unwrap_or_else(|e| e.into_inner()) {
+        Some(e) => Err(e),
+        None => Ok(dir),
     }
-    std::fs::write(&done, b"").map_err(|e| e.to_string())?;
-    Ok(dir)
+}
+
+/// The files of `source` the inis name: any `key = value` whose value, taken from the ini's folder (or the mod's
+/// root), is a file of the mod (resources' `filename`, custom shaders' `vs`/`ps`, includes).
+fn named_files(source: &Source, texts: &[(String, String)]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for (rel, text) in texts {
+        let dir = crate::source::parent(rel);
+        for line in text.lines() {
+            let line = line.trim();
+            if line.starts_with(';') {
+                continue;
+            }
+            let Some((_, v)) = line.split_once('=') else { continue };
+            let v = v.trim().trim_matches('"').trim();
+            if v.is_empty() || !v.contains('.') || v.len() > 400 {
+                continue;
+            }
+            let v = v.replace('\\', "/");
+            let found = source.find(&crate::source::join(dir, &v)).or_else(|| source.find(&v)).map(str::to_string);
+            if let Some(f) = found
+                && !out.contains(&f)
+            {
+                out.push(f);
+            }
+        }
+    }
+    out
 }
 
 /// Names for `exclude_recursive` that leave out each of `unwanted` and none of `wanted`: its file name when no wanted
@@ -129,6 +193,7 @@ impl Mod {
         let unwanted: Vec<String> = unwanted.iter().filter(|u| !want.contains(u) && all.contains(u)).cloned().collect();
         let loaded: Vec<String> = all.iter().filter(|f| !unwanted.contains(f)).cloned().collect();
         let exclude = exclusions(&unwanted, &loaded)?;
+        let mut tl = Instant::now();
         let mut texts: Vec<(String, String)> = Vec::new();
         for f in &loaded {
             let bytes = source.read(f).map_err(|e| format!("{f}: {e}"))?;
@@ -144,8 +209,10 @@ impl Mod {
         if !table::can_build(&agent) && Table::load(&table::table_dir(&agent)).is_none() {
             return Err(format!("no draw table for {agent} (the game is not where Huss can read it)"));
         }
+        lap("prepare: inis read", &mut tl);
         let table_dir = table::ensure(&agent, step)?;
         let table = Table::load(&table_dir).ok_or("draw table unreadable")?;
+        lap("prepare: table", &mut tl);
         // the game hashes the mod overrides
         let mod_hashes: HashSet<String> = texts
             .iter()
@@ -184,7 +251,9 @@ impl Mod {
             table::ensure_textures(&agent, &table_dir, &lacking, step)?;
             Table::load(&table_dir).ok_or("draw table unreadable")?
         };
+        lap("prepare: picks", &mut tl);
         let (scene, scene_draws, scene_textures) = write_scene(&table, &table_dir, &picked)?;
+        lap("prepare: scene", &mut tl);
         let inis: Vec<keys::ModIni> = texts.iter().map(|(rel, text)| keys::ModIni::new(rel, text)).collect();
         let toggles = keys::toggles(&inis);
         let names = capture::object_names(&inis);
@@ -199,20 +268,23 @@ impl Mod {
             parts.push(ex.as_bytes());
             format!("{:016x}", hash64(&parts))
         };
-        let dir = mod_dir(root, source)?;
+        lap("prepare: toggles", &mut tl);
+        let dir = mod_dir(root, source, &texts)?;
+        lap("prepare: mod dir", &mut tl);
         Ok(Mod { name: name.to_string(), key, dir, exclude, inis, toggles, agent, table_dir, table, scene, scene_draws, scene_textures, names })
     }
 
     /// The model with `look` (toggle var -> value; see `toggles`), from the cache when this look was replayed before.
     pub fn load(&self, look: &HashMap<String, f64>, step: Option<Box<dyn Fn(&str) + Send>>) -> Result<crate::mesh::Loaded, String> {
+        // no more looks are captured ahead while this one loads (one being captured is waited for only when this
+        // look needs the helper)
+        stop_ahead();
         let t0 = Instant::now();
         let (presses, missed) = keys::presses_for(&self.inis, &self.toggles, look);
         if !missed.is_empty() {
             note(&format!("{}: could not reach {} by its keys", self.name, missed.join(", ")));
         }
-        let flat: Vec<u8> = presses.iter().flat_map(|p| p.iter().copied().chain([0])).collect();
-        let results = table::replay_dir().join("results").join(&self.key);
-        let out = results.join(format!("{:016x}", hash64(&[&flat])));
+        let out = self.result_dir(&presses);
         let say = |s: &str| {
             if let Some(f) = &step {
                 f(s)
@@ -220,42 +292,21 @@ impl Mod {
         };
         let mut how = "cached";
         let (mut t_open, mut t_keys, mut t_cap) = (0, 0, 0);
-        if !out.join("capture.json").is_file() {
-            how = "replayed";
-            let exe = helper::exe().ok_or("the replay helper (huss-replay.exe) is not next to Huss")?;
-            let sandbox = xxmi::sandbox(&exe, &say)?;
-            say("Running the mod in XXMI");
-            let tmp = results.join("capture.tmp");
-            helper::with(&sandbox, |s| {
-                let same_mod = s.open_mod().is_some_and(|o| o.0 == self.key);
-                let same_look = s.open_mod().is_some_and(|o| o.0 == self.key && o.1 == presses);
-                if !same_look {
-                    if !same_mod {
-                        s.set_open(None);
-                        xxmi::install_mod(&sandbox, &self.dir, &self.exclude)?;
-                    }
-                    let t = Instant::now();
-                    s.call(serde_json::json!({ "op": "open", "scene": self.scene, "reload": true }), Duration::from_secs(240))?;
-                    t_open = t.elapsed().as_millis();
-                    s.set_open(Some((self.key.clone(), Vec::new())));
-                    if !presses.is_empty() {
-                        let t = Instant::now();
-                        s.call(serde_json::json!({ "op": "keys", "presses": presses }), Duration::from_secs(60))?;
-                        t_keys = t.elapsed().as_millis();
-                        s.set_open(Some((self.key.clone(), presses.clone())));
-                    }
-                }
-                let t = Instant::now();
-                s.call(serde_json::json!({ "op": "capture", "out": tmp, "tex_dir": results.join("tex") }), Duration::from_secs(180))?;
-                t_cap = t.elapsed().as_millis();
-                Ok(())
-            })?;
-            let _ = std::fs::remove_dir_all(&out);
-            std::fs::rename(&tmp, &out).map_err(|e| format!("{}: {e}", out.display()))?;
-        }
+        // the game's pictures and rig are read while XXMI runs the mod
+        let held = std::thread::scope(|sc| -> Result<Vec<std::sync::Arc<huss_core::model::Image>>, String> {
+            let ahead = sc.spawn(|| self.read_ahead());
+            if !out.join("capture.json").is_file() {
+                how = "replayed";
+                (t_open, t_keys, t_cap) = self.replay(&presses, look, &out, true, &say)?;
+            }
+            let mut held = ahead.join().unwrap_or_default();
+            held.extend(mod_textures(&out));
+            Ok(held)
+        })?;
         let t = Instant::now();
         let inp = capture::Inputs { table: &self.table, table_dir: &self.table_dir, scene_draws: &self.scene_draws, scene_textures: &self.scene_textures, names: &self.names, agent: &self.agent };
         let got = capture::build(&out, &inp, &self.name, step);
+        drop(held);
         if got.is_err() {
             // a capture that does not make a model is not kept
             let _ = std::fs::remove_dir_all(&out);
@@ -272,6 +323,153 @@ impl Mod {
         ));
         Ok(l)
     }
+
+    /// Captures, in the background, the looks one toggle away from `look` that were never replayed, so switching
+    /// a toggle next only builds the model. They go on from the look the helper shows, by keys only; a load (another
+    /// look, another mod) ends them, waiting for at most the one being captured.
+    pub fn capture_ahead(self: &std::sync::Arc<Self>, look: &HashMap<String, f64>) {
+        let run = AHEAD.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+        let mut looks: Vec<HashMap<String, f64>> = Vec::new();
+        for t in &self.toggles {
+            let now = look.get(&t.toggle.var).copied().unwrap_or(t.toggle.start);
+            for &v in t.toggle.values.iter().filter(|&&v| (v - now).abs() > 1e-9) {
+                let mut l = look.clone();
+                l.insert(t.toggle.var.clone(), v);
+                looks.push(l);
+            }
+        }
+        looks.truncate(AHEAD_MAX);
+        if looks.is_empty() {
+            return;
+        }
+        let m = self.clone();
+        std::thread::spawn(move || {
+            let t = Instant::now();
+            let mut n = 0;
+            for l in &looks {
+                if AHEAD.load(std::sync::atomic::Ordering::SeqCst) != run {
+                    break;
+                }
+                let (presses, missed) = keys::presses_for(&m.inis, &m.toggles, l);
+                let out = m.result_dir(&presses);
+                if !missed.is_empty() || out.join("capture.json").is_file() {
+                    continue;
+                }
+                if m.replay(&presses, l, &out, false, &|_| {}).is_err() {
+                    break;
+                }
+                n += 1;
+            }
+            if n > 0 {
+                note(&format!("{}: {n} looks captured ahead in {} ms", m.name, t.elapsed().as_millis()));
+            }
+        });
+    }
+
+    /// Where the capture of the look `presses` (from the mod's start) is kept.
+    fn result_dir(&self, presses: &[Vec<u8>]) -> PathBuf {
+        let flat: Vec<u8> = presses.iter().flat_map(|p| p.iter().copied().chain([0])).collect();
+        table::replay_dir().join("results").join(&self.key).join(format!("{:016x}", hash64(&[&flat])))
+    }
+
+    /// Runs the mod in XXMI to the look and captures it into `out`: (open, keys, capture) ms. The helper keeps the mod
+    /// open between looks: a look of the mod open goes on from the look before by its keys, with no reload.
+    /// `reopen`: whether the mod may be opened afresh for it (a look captured ahead only goes on by keys).
+    fn replay(&self, presses: &[Vec<u8>], look: &HashMap<String, f64>, out: &Path, reopen: bool, say: &dyn Fn(&str)) -> Result<(u128, u128, u128), String> {
+        let exe = helper::exe().ok_or("the replay helper (huss-replay.exe) is not next to Huss")?;
+        let sandbox = xxmi::sandbox(&exe, say)?;
+        say("Running the mod in XXMI");
+        let results = out.parent().ok_or("no results folder")?.to_path_buf();
+        let tmp = results.join("capture.tmp");
+        let (mut t_open, mut t_keys, mut t_cap) = (0, 0, 0);
+        helper::with(&sandbox, |s| {
+            // captured meanwhile (ahead, or by another load of this look)
+            if out.join("capture.json").is_file() {
+                return Ok(());
+            }
+            // the presses from the look the helper shows, when it shows this mod
+            let more = s.open_mod().filter(|o| o.0 == self.key).and_then(|o| keys::presses_between(&self.inis, &self.toggles, &o.1, look).map(|m| (o.1.clone(), m)));
+            let (done, more) = match more {
+                Some(x) => x,
+                None => {
+                    if !reopen {
+                        return Err("the helper has another look open".into());
+                    }
+                    if let Some(o) = s.open_mod().filter(|o| o.0 == self.key) {
+                        note(&format!("{}: opened afresh, the keys cannot go on from {} presses", self.name, o.1.len()));
+                    }
+                    if s.open_mod().is_none_or(|o| o.0 != self.key) {
+                        s.set_open(None);
+                        xxmi::install_mod(&sandbox, &self.dir, &self.exclude)?;
+                    }
+                    let t = Instant::now();
+                    s.call(serde_json::json!({ "op": "open", "scene": self.scene, "reload": true }), Duration::from_secs(240))?;
+                    t_open = t.elapsed().as_millis();
+                    s.set_open(Some((self.key.clone(), Vec::new())));
+                    (Vec::new(), presses.to_vec())
+                }
+            };
+            if !more.is_empty() {
+                let t = Instant::now();
+                // the helper's look is unknown while keys go in: a failed call leaves it to be opened afresh
+                s.set_open(None);
+                s.call(serde_json::json!({ "op": "keys", "presses": more }), Duration::from_secs(60))?;
+                t_keys = t.elapsed().as_millis();
+                let mut all = done;
+                all.extend(more);
+                s.set_open(Some((self.key.clone(), all)));
+            }
+            let t = Instant::now();
+            s.call(serde_json::json!({ "op": "capture", "out": tmp, "tex_dir": results.join("tex") }), Duration::from_secs(180))?;
+            t_cap = t.elapsed().as_millis();
+            // named while the helper is held: the next capture into capture.tmp waits for it
+            let _ = std::fs::remove_dir_all(out);
+            std::fs::rename(&tmp, out).map_err(|e| format!("{}: {e}", out.display()))
+        })?;
+        Ok((t_open, t_keys, t_cap))
+    }
+
+    /// Reads what every look of this model needs into the caches, side by side: the game's pictures of the scene
+    /// (decoded) and the agent's rig. Returns the pictures, for the load to hold while it builds.
+    fn read_ahead(&self) -> Vec<std::sync::Arc<huss_core::model::Image>> {
+        let mut t = Instant::now();
+        let files: Vec<(PathBuf, Option<bool>)> =
+            self.scene_textures.iter().filter_map(|n| self.table.textures.get(n)?.png.as_ref()).map(|p| (self.table_dir.join(p), Some(true))).collect();
+        let rig = std::thread::spawn({
+            let agent = self.agent.clone();
+            move || {
+                if let Some(d) = crate::gamerig::find(&agent) {
+                    let _ = crate::gamerig::load_dir(&d);
+                }
+            }
+        });
+        let held = crate::texcache::prefetch_files(&files);
+        let _ = rig.join();
+        lap("read ahead (game pictures, rig)", &mut t);
+        held
+    }
+}
+
+/// The mod's textures a capture holds, decoded side by side into the cache.
+fn mod_textures(out: &Path) -> Vec<std::sync::Arc<huss_core::model::Image>> {
+    #[derive(serde::Deserialize)]
+    struct T {
+        file: Option<String>,
+    }
+    #[derive(serde::Deserialize)]
+    struct C {
+        textures: Vec<T>,
+        tex_dir: Option<PathBuf>,
+    }
+    let mut t = Instant::now();
+    let Some(c) = std::fs::read(out.join("capture.json")).ok().and_then(|b| serde_json::from_slice::<C>(&b).ok()) else { return Vec::new() };
+    let dir = c.tex_dir.unwrap_or_else(|| out.join("tex"));
+    let mut files: Vec<(PathBuf, Option<bool>)> = c.textures.iter().filter_map(|t| t.file.as_ref()).map(|f| (dir.join(f), None)).collect();
+    files.sort();
+    files.dedup();
+    let held = crate::texcache::prefetch_files(&files);
+    lap("mod textures", &mut t);
+    held
 }
 
 /// The helper's scene for these comps of the table: returns its file, and the table draw and texture of each of its
@@ -314,12 +512,55 @@ fn write_scene(table: &Table, dir: &Path, comps: &[usize]) -> Result<(PathBuf, V
     Ok((path, draws, texn))
 }
 
+/// The newest `capture_ahead` run: an older one stops.
+static AHEAD: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// At most this many looks are captured ahead after each load.
+const AHEAD_MAX: usize = 16;
+
+static AHEAD_ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Turns on capturing looks ahead after each load (the app; off for tests and tools, which time single loads).
+pub fn set_ahead(on: bool) {
+    AHEAD_ON.store(on, std::sync::atomic::Ordering::SeqCst);
+}
+
+pub(crate) fn ahead_on() -> bool {
+    AHEAD_ON.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+/// Stops looks being captured ahead (another skin opened).
+pub fn stop_ahead() {
+    AHEAD.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+}
+
+static WARMING: std::sync::Mutex<Option<std::thread::JoinHandle<()>>> = std::sync::Mutex::new(None);
+
+/// Waits for `warm` to finish (tests and timing).
+pub fn wait_warm() {
+    if let Some(h) = WARMING.lock().unwrap_or_else(|e| e.into_inner()).take() {
+        let _ = h.join();
+    }
+}
+
+/// Profiling lap, printed when HUSS_REPLAY_PROFILE is set.
+pub fn lap(what: &str, t: &mut Instant) {
+    if std::env::var_os("HUSS_REPLAY_PROFILE").is_some() {
+        eprintln!("[prof] {what}: {} ms", t.elapsed().as_millis());
+    }
+    *t = Instant::now();
+}
+
+/// Whether the replay ran on this machine before (its sandbox is set up): Huss then starts the helper with the app.
+pub fn set_up_before() -> bool {
+    enabled() && table::replay_dir().join("xxmi").join("huss-sandbox.txt").is_file()
+}
+
 /// Starts the helper ahead of the first mod, in the background (when the sandbox is already set up).
 pub fn warm() {
     if !enabled() {
         return;
     }
-    std::thread::spawn(|| {
+    let h = std::thread::spawn(|| {
         let Some(exe) = helper::exe() else { return };
         if xxmi::installed().is_none() && !table::replay_dir().join("xxmi-download").join("ZZMI").is_dir() {
             return;
@@ -328,6 +569,7 @@ pub fn warm() {
             helper::warm(&sb);
         }
     });
+    *WARMING.lock().unwrap_or_else(|e| e.into_inner()) = Some(h);
 }
 
 #[cfg(test)]

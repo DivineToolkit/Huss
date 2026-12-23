@@ -594,6 +594,40 @@ pub fn presses_for(inis: &[ModIni], toggles: &[KeyToggle], look: &HashMap<String
     (out, missed)
 }
 
+/// The presses that take the mod on from where `done` (presses made since it opened) left it to `look`: every toggle
+/// to its value in `look`, the others back to how they start. None when the keys cannot get there from here (the
+/// mod is then opened afresh).
+pub fn presses_between(inis: &[ModIni], toggles: &[KeyToggle], done: &[Vec<u8>], look: &HashMap<String, f64>) -> Option<Vec<Vec<u8>>> {
+    let keys = keys_of(inis);
+    let mut sim = start_state(inis);
+    for vks in done {
+        let k = keys.iter().position(|k| &k.vks == vks)?;
+        sim.press(inis, &keys, k);
+    }
+    let mut out = Vec::new();
+    for t in toggles {
+        let want = look.get(&t.toggle.var).copied().unwrap_or(t.toggle.start);
+        let k = keys.iter().position(|k| k.ini == t.key.ini && k.section == t.key.section)?;
+        let pre: Vec<usize> = t.key.pre.iter().filter_map(|vks| keys.iter().position(|k| &k.vks == vks)).collect();
+        let mut n = 0;
+        while (sim.get(&t.global_var) - want).abs() > 1e-9 && n < 32 {
+            for &p in &pre {
+                sim.press(inis, &keys, p);
+                out.push(keys[p].vks.clone());
+            }
+            sim.press(inis, &keys, k);
+            out.push(keys[k].vks.clone());
+            for &p in pre.iter().rev() {
+                sim.press(inis, &keys, p);
+                out.push(keys[p].vks.clone());
+            }
+            n += 1;
+        }
+    }
+    // every toggle where it should be at the end (a later key may move an earlier toggle's variable)
+    toggles.iter().all(|t| (sim.get(&t.global_var) - look.get(&t.toggle.var).copied().unwrap_or(t.toggle.start)).abs() < 1e-9).then_some(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -616,6 +650,10 @@ mod tests {
         let (p, missed) = presses_for(&m, &t, &look);
         assert_eq!(p, vec![vec![38], vec![38]]);
         assert!(missed.is_empty());
+        // from that look to the next value: one more press; back to the start: a press round the cycle
+        let three: HashMap<String, f64> = [("swap".to_string(), 0.0)].into();
+        assert_eq!(presses_between(&m, &t, &p, &three), Some(vec![vec![38]]));
+        assert_eq!(presses_between(&m, &t, &p, &look), Some(vec![]));
     }
 
     #[test]

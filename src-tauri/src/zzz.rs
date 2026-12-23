@@ -3,7 +3,7 @@
 //! (with the face and the game's animations); else it fits one (autorig) with a few standing loops (clips).
 
 use huss_zzz::Prepared;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::{Emitter, Manager};
 
@@ -18,10 +18,36 @@ pub struct ZzzState {
     active: AtomicBool,
     /// The toggles switched for the next load (the look picked; empty: as the mod starts).
     look: Mutex<std::collections::HashMap<String, f64>>,
+    /// The models last sent, packed, newest last: opening one again (a toggle switched back) sends it at once.
+    kept: Mutex<Vec<Kept>>,
+}
+
+struct Kept {
+    key: String,
+    bytes: Arc<Vec<u8>>,
+    clips: Vec<huss_core::anim::Clip>,
+    agent: Option<String>,
+    warnings: Vec<String>,
+}
+
+/// At most this many models are kept packed, and no more bytes than this (the newest is always kept).
+const KEPT_MAX: usize = 2;
+const KEPT_BYTES: usize = 1 << 30;
+
+fn kept_key(id: usize, look: &std::collections::HashMap<String, f64>) -> String {
+    let mut l: Vec<(&String, &f64)> = look.iter().collect();
+    l.sort_by(|a, b| a.0.cmp(b.0));
+    format!("{id}|{l:?}")
 }
 
 /// huss-zzz's lines from outside a load (unpacking a dropped .rar or .7z) go to the page as `zzz://unpack`.
 pub fn init(app: &tauri::AppHandle) {
+    // the looks one toggle away are captured while the page shows a mod, so switching one is quick
+    huss_zzz::replay::set_ahead(true);
+    // a player who has opened ZZZ mods before gets the replay helper started now, off the window's thread
+    if huss_zzz::replay::set_up_before() {
+        huss_zzz::replay::warm();
+    }
     let app = app.clone();
     huss_zzz::set_progress(move |s| {
         let _ = app.emit("zzz://unpack", s.to_string());
@@ -38,6 +64,8 @@ pub fn set_inactive(app: &tauri::AppHandle) {
     let st = app.state::<ZzzState>();
     st.active.store(false, Ordering::SeqCst);
     *st.skin.lock().unwrap() = None;
+    st.kept.lock().unwrap().clear();
+    huss_zzz::replay::stop_ahead();
 }
 
 /// Opens a mod folder, zip or ini (or a dump folder): (root, name, model labels).
@@ -47,6 +75,8 @@ pub async fn open(app: &tauri::AppHandle, path: String) -> Result<(String, Strin
     huss_zzz::replay::warm();
     let out = (prep.root.clone(), prep.name.clone(), prep.models.iter().map(|m| m.label.clone()).collect());
     let st = app.state::<ZzzState>();
+    huss_zzz::replay::stop_ahead();
+    st.kept.lock().unwrap().clear();
     *st.skin.lock().unwrap() = Some(prep);
     st.look.lock().unwrap().clear();
     st.active.store(true, Ordering::SeqCst);
@@ -54,10 +84,17 @@ pub async fn open(app: &tauri::AppHandle, path: String) -> Result<(String, Strin
 }
 
 /// Model `id` of the open mod, packed (huss_core::pack). Notes go out as `huss://warn`, like League's.
-pub async fn load_model_bytes(app: &tauri::AppHandle, id: usize) -> Result<Vec<u8>, String> {
+pub async fn load_model_bytes(app: &tauri::AppHandle, id: usize) -> Result<Arc<Vec<u8>>, String> {
     let app2 = app.clone();
     let (bytes, warnings) = tauri::async_runtime::spawn_blocking(move || {
         let st = app2.state::<ZzzState>();
+        let key = kept_key(id, &st.look.lock().unwrap());
+        // sent before in this look: as it was
+        if let Some(k) = st.kept.lock().unwrap().iter().find(|k| k.key == key) {
+            *st.clips.lock().unwrap() = k.clips.clone();
+            *st.agent.lock().unwrap() = k.agent.clone();
+            return Ok::<_, String>((k.bytes.clone(), k.warnings.clone()));
+        }
         let guard = st.skin.lock().unwrap();
         let prep = guard.as_ref().ok_or("No ZZZ mod is open.")?;
         // getting the original character can take a while the first time: say how far along it is
@@ -68,9 +105,17 @@ pub async fn load_model_bytes(app: &tauri::AppHandle, id: usize) -> Result<Vec<u
         // the game's own animations when the agent's rig was extracted, else Huss's standing loops
         let look = st.look.lock().unwrap().clone();
         let l = prep.load_look(id, Some(step), &look)?;
+        let bytes = Arc::new(huss_core::pack::pack(&l.model));
+        drop(l.model);
+        let mut kept = st.kept.lock().unwrap();
+        kept.push(Kept { key, bytes: bytes.clone(), clips: l.clips.clone(), agent: l.agent.clone(), warnings: l.warnings.clone() });
+        while kept.len() > KEPT_MAX || (kept.len() > 1 && kept.iter().map(|k| k.bytes.len()).sum::<usize>() > KEPT_BYTES) {
+            kept.remove(0);
+        }
+        drop(kept);
         *st.clips.lock().unwrap() = l.clips;
         *st.agent.lock().unwrap() = l.agent;
-        Ok::<_, String>((huss_core::pack::pack(&l.model), l.warnings))
+        Ok::<_, String>((bytes, l.warnings))
     })
     .await
     .map_err(|e| e.to_string())??;

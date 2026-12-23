@@ -580,6 +580,9 @@ impl Prepared {
         let st = step.clone();
         let l = m.load(look, st.map(|f| Box::new(move |s: &str| f(s)) as Box<dyn Fn(&str) + Send>))?;
         self.replay_looks.lock().unwrap_or_else(|e| e.into_inner()).insert(id, m.toggles.iter().map(|t| t.toggle.clone()).collect());
+        if replay::ahead_on() {
+            m.capture_ahead(look);
+        }
         Ok(l)
     }
 

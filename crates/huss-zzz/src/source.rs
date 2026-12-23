@@ -98,6 +98,14 @@ impl Source {
         &self.files
     }
 
+    /// The folder the files are in, when they are on disk (a folder, or a .rar or .7z unpacked into the cache).
+    pub fn dir(&self) -> Option<&Path> {
+        match &self.kind {
+            Kind::Dir(d) => Some(d),
+            Kind::Zip(..) => None,
+        }
+    }
+
     /// The listed path for `rel` (any case, `\` or `/`), with `.` and `..` worked out.
     pub fn find(&self, rel: &str) -> Option<&str> {
         let norm = normalize(rel)?.to_lowercase();

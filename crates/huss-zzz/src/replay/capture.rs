@@ -149,7 +149,7 @@ pub fn build(dir: &Path, inp: &Inputs, name: &str, step: Option<Box<dyn Fn(&str)
                     None => Err(format!("{n}: no picture of it was read from the game")),
                 }
             }
-            (None, Some(f)) => std::fs::read(tex_dir.join(f)).map_err(|e| format!("{f}: {e}")).and_then(|bytes| crate::dds::decode(&bytes, true)),
+            (None, Some(f)) => crate::texcache::dds_file(&tex_dir.join(f)).map(|i| (*i).clone()),
             _ => Err("texture not read back".into()),
         };
         let got = match read {

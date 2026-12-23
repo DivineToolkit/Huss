@@ -221,9 +221,9 @@ pub fn kind(name: &str, shader: i64) -> &'static str {
 }
 
 /// Reads a PNG as RGBA8; `flip` turns it upside down (the game's PNGs run bottom-up against the mods' textures).
+/// Kept decoded between loads (texcache): the game's pictures are read again for every look and mod of an agent.
 pub fn read_png(path: &Path, flip: bool) -> Result<Image, String> {
-    let file = std::fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    png_from(std::io::BufReader::new(file), flip)
+    crate::texcache::png(path, flip).map(|i| (*i).clone())
 }
 
 /// A PNG's pixels from any reader (`flip`: bottom row first).

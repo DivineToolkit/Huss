@@ -48,6 +48,10 @@ struct Identified {
 
 fn identify_path(app: &App, path: PathBuf) -> Identified {
     let found = adapter::pick(&app.adapters, &path);
+    // a ZZZ mod about to open: the replay helper starts meanwhile
+    if found.is_some_and(|a| a.id() == "zzz") {
+        huss_zzz::replay::warm();
+    }
     Identified {
         path: path.to_string_lossy().into_owned(),
         game: found.map(|a| a.id()),
@@ -135,7 +139,7 @@ async fn load_model(id: usize, shared: Option<bool>, app: tauri::AppHandle, wind
         return Ok(bigreply::reply(&window, deadlock::load_model_bytes(&app, id).await?, shared).await);
     }
     if zzz::active(&app) {
-        return Ok(bigreply::reply(&window, zzz::load_model_bytes(&app, id).await?, shared).await);
+        return Ok(bigreply::reply_kept(&window, zzz::load_model_bytes(&app, id).await?, shared).await);
     }
     let app2 = app.clone();
     let (bytes, warnings) = tauri::async_runtime::spawn_blocking(move || {

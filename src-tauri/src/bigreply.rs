@@ -29,6 +29,23 @@ pub async fn reply(window: &tauri::WebviewWindow, bytes: Vec<u8>, shared: bool) 
     }
 }
 
+/// The same for bytes Huss keeps (a model held for the next open): copied only into the shared buffer, or for an
+/// ordinary response.
+pub async fn reply_kept(window: &tauri::WebviewWindow, bytes: std::sync::Arc<Vec<u8>>, shared: bool) -> tauri::ipc::Response {
+    if !shared || bytes.len() < MIN {
+        return tauri::ipc::Response::new((*bytes).clone());
+    }
+    match post(window, &bytes).await {
+        Ok(token) => {
+            let mut m = b"HUSSHARE".to_vec();
+            m.extend_from_slice(&token.to_le_bytes());
+            m.extend_from_slice(&(bytes.len() as u64).to_le_bytes());
+            tauri::ipc::Response::new(m)
+        }
+        Err(_) => tauri::ipc::Response::new((*bytes).clone()),
+    }
+}
+
 #[cfg(windows)]
 struct SendBuf(webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2SharedBuffer);
 // the buffer is only touched on the window's thread (created and posted there); other threads only copy into its memory
