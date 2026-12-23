@@ -266,8 +266,24 @@ impl Sim {
         }
     }
 
-    /// One press of `keys[k]`, as XXMI handles it.
+    /// One press of `keys[k]`, as XXMI handles it, and a frame after it.
     fn press(&mut self, inis: &[ModIni], keys: &[Key], k: usize) {
+        self.press_only(inis, keys, k);
+        self.frame(inis);
+    }
+
+    /// What each frame runs: the mods' [Present] lines (`post` ones run after the frame's draws, which set them
+    /// again: left out). Mods work out flags there from their toggles ("$draw_wings = 1 if $wings == 1").
+    fn frame(&mut self, inis: &[ModIni]) {
+        for (i, m) in inis.iter().enumerate() {
+            for s in m.ini.sections.iter().filter(|s| s.name.eq_ignore_ascii_case("present")) {
+                let lines: Vec<Line> = s.lines.iter().filter(|l| !matches!(l, Line::Set(k, _) if k.trim().to_lowercase().starts_with("post "))).cloned().collect();
+                self.run(inis, i, &lines, 1);
+            }
+        }
+    }
+
+    fn press_only(&mut self, inis: &[ModIni], keys: &[Key], k: usize) {
         let key = &keys[k];
         let ns = inis[key.ini].ns.clone();
         if let Some(c) = &key.condition
@@ -394,6 +410,8 @@ fn start_state(inis: &[ModIni]) -> Sim {
             }
         }
     }
+    // and as the first frame leaves it
+    sim.frame(inis);
     sim
 }
 
@@ -500,11 +518,31 @@ pub fn toggles(inis: &[ModIni]) -> Vec<KeyToggle> {
     let keys = keys_of(inis);
     let start = start_state(inis);
     let init = globals(inis);
-    // variables tested in an if of a [TextureOverride*] section, and of any other section
+    // variables tested in an if of a [TextureOverride*] section or a command list it runs (where mods draw their
+    // parts: "run = CommandList_Draw_Wings"), and of any other section
     let (mut tested_to, mut tested_other) = (HashSet::new(), HashSet::new());
+    let mut drawn: Vec<(usize, &[Line])> = Vec::new();
+    for (i, m) in inis.iter().enumerate() {
+        drawn.extend(m.ini.sections.iter().filter(|s| s.name.to_lowercase().starts_with("textureoverride")).map(|s| (i, s.lines.as_slice())));
+    }
+    let mut seen: HashSet<*const Line> = drawn.iter().map(|d| d.1.as_ptr()).collect();
+    let mut at = 0;
+    while at < drawn.len() {
+        let (i, lines) = drawn[at];
+        at += 1;
+        for l in lines {
+            if let Line::Set(k, v) = l
+                && is_run(k)
+                && let Some((j, ls)) = find_section(inis, i, v)
+                && seen.insert(ls.as_ptr())
+            {
+                drawn.push((j, ls));
+            }
+        }
+    }
     for m in inis {
         for s in &m.ini.sections {
-            let to = s.name.to_lowercase().starts_with("textureoverride");
+            let to = seen.contains(&s.lines.as_ptr());
             for l in &s.lines {
                 if let Line::If(c) | Line::ElseIf(c) = l {
                     for w in c.split(|ch: char| !(ch.is_alphanumeric() || ch == '_' || ch == '$' || ch == '\\' || ch == '.')).filter(|w| w.starts_with('$')) {
@@ -553,6 +591,9 @@ pub fn toggles(inis: &[ModIni]) -> Vec<KeyToggle> {
     for (k, pre, vars) in picked {
         // the values a variable goes through as the key is pressed again and again from the start
         let mut best: Option<(String, Vec<f64>)> = None;
+        // on a tie, a flag named after the key's own variable ($robot -> $draw_robot) over the others it moves
+        let own: Vec<String> = keys[k].sets.iter().map(|s| s.0.rsplit('\\').next().unwrap_or("").to_string()).filter(|n| n.len() >= 3).collect();
+        let named = |v: &str| own.iter().any(|o| v.rsplit('\\').next().unwrap_or("").contains(o.as_str()));
         for var in &vars {
             let mut sim = start.clone();
             let mut vals = vec![sim.get(var)];
@@ -569,7 +610,7 @@ pub fn toggles(inis: &[ModIni]) -> Vec<KeyToggle> {
                     vals.push(x);
                 }
             }
-            if vals.len() > 1 && best.as_ref().is_none_or(|b| vals.len() > b.1.len()) {
+            if vals.len() > 1 && best.as_ref().is_none_or(|b| vals.len() > b.1.len() || (vals.len() == b.1.len() && named(var) && !named(&b.0))) {
                 best = Some((var.clone(), vals));
             }
         }
@@ -727,6 +768,20 @@ mod tests {
         // a declared one stays a gate
         assert!(condition_holds_up(&m, &m[0].ns, "$form == 1"));
         assert!(!condition_holds_up(&m, &m[0].ns, "$form == 1 && $object_detected == 1"));
+    }
+
+    #[test]
+    fn toggles_that_draw_through_flags_worked_out_each_frame() {
+        // the keys set $wings / $robot; each frame a command list works out the $draw_* flags the draws test
+        let ini = "[Constants]\nglobal $active = 0\nglobal persist $wings = 1\nglobal persist $robot = 0\nglobal $draw_wings = 0\nglobal $draw_body = 0\nglobal $draw_robot = 0\n\
+                   [KeyWings]\nkey = 1\ntype = cycle\n$wings = 1,0\nrun = CommandListUpdate\n[KeyRobot]\nkey = 2\ntype = cycle\n$robot = 0,1\nrun = CommandListUpdate\n\
+                   [Present]\nif $active == 1\nrun = CommandListUpdate\nendif\npost $active = 0\n\
+                   [CommandListUpdate]\n$draw_wings = 0\n$draw_body = 0\n$draw_robot = 0\nif $robot == 1\n$draw_robot = 1\nelse\n$draw_body = 1\nif $wings == 1\n$draw_wings = 1\nendif\nendif\n\
+                   [TextureOverrideBody]\nhash = 11111111\n$active = 1\nif $robot == 1\nib = null\nendif\nrun = CommandListDraw\n[CommandListDraw]\nif $draw_body == 1\ndrawindexed = 3,0,0\nendif\nif $draw_wings == 1\ndrawindexed = 3,3,0\nendif\nif $draw_robot == 1\ndrawindexed = 3,6,0\nendif\n";
+        let m = mods(&[("Aria/a.ini", ini)]);
+        let t = toggles(&m);
+        let got: Vec<(&str, &str, f64)> = t.iter().map(|x| (x.key.section.as_str(), x.global_var.rsplit('\\').next().unwrap(), x.toggle.start)).collect();
+        assert_eq!(got, vec![("KeyWings", "draw_wings", 1.0), ("KeyRobot", "robot", 0.0)]);
     }
 
     #[test]

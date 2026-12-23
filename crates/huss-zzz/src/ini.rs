@@ -893,6 +893,8 @@ fn var_note(c: &str) -> (Option<String>, Vec<(f64, String)>) {
         let plain = part.split_once(char::is_whitespace).filter(|(n, _)| n.parse::<f64>().is_ok());
         let Some((n, name)) = part.split_once('=').or_else(|| part.split_once(" - ")).or_else(|| part.split_once(':')).or(plain) else { continue };
         let (Ok(v), name) = (n.trim().parse::<f64>(), name.trim()) else { continue };
+        // the bracket the list was in ("(0=normal, 1=robot-only)")
+        let name = if name.contains('(') { name } else { name.trim_end_matches(')').trim() };
         if !name.is_empty() && name.chars().count() <= 40 && !names.iter().any(|(x, _): &(f64, String)| *x == v) {
             names.push((v, name.to_string()));
         }
@@ -1011,6 +1013,7 @@ mod tests {
         assert_eq!(t[0].names, ["Default", "Off", "Pulchra"]);
         assert_eq!(var_note("Legs: 0 = Default, 1 = Stockings").1, [(0.0, "Default".into()), (1.0, "Stockings".into())]);
         assert_eq!(var_note("0 Original, 1 Huohuo Blonde, 2 Dark Blue").1.len(), 3);
+        assert_eq!(var_note("ROBOT master toggle (0=normal, 1=robot-only)"), (Some("ROBOT master toggle".into()), vec![(0.0, "normal".into()), (1.0, "robot-only".into())]));
         let k = Ini::parse("[KeySwapEyes]\nkey = 4\n$eyes = 0,1\n; 0 Original, 1 Red\n[TextureOverrideA]\nif $eyes == 1\nendif\n").toggles();
         assert_eq!(k[0].names, ["Original", "Red"]);
         assert!(generic_key("Swap UP") && generic_key("Swap=") && generic_key("Swap A1") && !generic_key("Swap Jacket"));
