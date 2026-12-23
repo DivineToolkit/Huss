@@ -380,13 +380,20 @@ impl Capture {
             self.textures.push(CapTexture { table: None, file: Some(f.clone()), width: d.Width, height: d.Height, format: d.Format.0 as u32 });
             return Some(i);
         }
-        self.textures.push(CapTexture { table: None, file: None, width: d.Width, height: d.Height, format: d.Format.0 as u32 });
-        let sd = D3D11_TEXTURE2D_DESC { MipLevels: 1, ArraySize: 1, Usage: D3D11_USAGE_STAGING, BindFlags: 0, CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32, MiscFlags: 0, SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 }, ..d };
+        // a picture bigger than a render needs (an 8K map) is read back from its first mip that fits: a quarter of
+        // the bytes to read, write and decode per halving
+        let mut mip = 0;
+        while mip + 1 < d.MipLevels && ((d.Width >> mip) > MAX_READ || (d.Height >> mip) > MAX_READ) {
+            mip += 1;
+        }
+        let (w, h) = ((d.Width >> mip).max(1), (d.Height >> mip).max(1));
+        self.textures.push(CapTexture { table: None, file: None, width: w, height: h, format: d.Format.0 as u32 });
+        let sd = D3D11_TEXTURE2D_DESC { Width: w, Height: h, MipLevels: 1, ArraySize: 1, Usage: D3D11_USAGE_STAGING, BindFlags: 0, CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32, MiscFlags: 0, SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 }, ..d };
         let mut st = None;
         match unsafe { dev.CreateTexture2D(&sd, None, Some(&mut st)) } {
             Ok(()) => {
                 let st = st.unwrap();
-                unsafe { ctx.CopySubresourceRegion(&st, 0, 0, 0, 0, &t, 0, None) };
+                unsafe { ctx.CopySubresourceRegion(&st, 0, 0, 0, 0, &t, mip, None) };
                 self.pending_tex.push((i, st, sd, key));
             }
             Err(e) => self.errors.push(format!("staging texture {i}: {e}")),
@@ -433,6 +440,9 @@ impl Capture {
 }
 
 /// A 64-bit hash of a file's bytes (FNV-1a over 8-byte words): names a texture by what it holds.
+/// The largest side of a mod's picture the capture reads back (bigger ones come from a smaller mip).
+const MAX_READ: u32 = 4096;
+
 fn content_hash(b: &[u8]) -> u64 {
     let mut h: u64 = 0xcbf29ce484222325;
     let mut words = b.chunks_exact(8);
