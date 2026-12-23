@@ -207,10 +207,12 @@ pub fn install_mod(sandbox: &Path, mod_dir: &Path, exclude: &[String]) -> Result
         // a junction is removed as a folder, without touching what it points at
         std::fs::remove_dir(&link).map_err(|e| format!("{}: {e}", link.display()))?;
     }
+    // cmd wants backslashes
+    let win = |p: &Path| p.to_string_lossy().replace('/', "\\");
     let st = std::process::Command::new("cmd")
         .args(["/C", "mklink", "/J"])
-        .arg(&link)
-        .arg(mod_dir)
+        .arg(win(&link))
+        .arg(win(mod_dir))
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .creation_flags_no_window()

@@ -807,10 +807,11 @@ impl Host {
             let hinst = GetModuleHandleW(None).map_err(|e| e.to_string())?;
             let wc = WNDCLASSW { lpfnWndProc: Some(wndproc), hInstance: hinst.into(), lpszClassName: w!("HussReplay"), ..Default::default() };
             RegisterClassW(&wc);
-            // never shown
-            let hwnd = CreateWindowExW(Default::default(), w!("HussReplay"), w!("Huss replay"), WS_OVERLAPPEDWINDOW, 0, 0, 256, 256, None, None, Some(hinst.into()), None).map_err(|e| e.to_string())?;
+            // never shown. 1000 px, not a power of two: XXMI hashes textures sized like the window or depth buffer (or
+            // twice or half that) another way, so the game's 256/512/1024/2048 textures must not match it
+            let hwnd = CreateWindowExW(Default::default(), w!("HussReplay"), w!("Huss replay"), WS_OVERLAPPEDWINDOW, 0, 0, 1000, 1000, None, None, Some(hinst.into()), None).map_err(|e| e.to_string())?;
             let scd = DXGI_SWAP_CHAIN_DESC {
-                BufferDesc: DXGI_MODE_DESC { Width: 256, Height: 256, Format: DXGI_FORMAT_R8G8B8A8_UNORM, ..Default::default() },
+                BufferDesc: DXGI_MODE_DESC { Width: 1000, Height: 1000, Format: DXGI_FORMAT_R8G8B8A8_UNORM, ..Default::default() },
                 SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 }, BufferUsage: DXGI_USAGE_RENDER_TARGET_OUTPUT, BufferCount: 2,
                 OutputWindow: hwnd, Windowed: TRUE, SwapEffect: DXGI_SWAP_EFFECT_FLIP_DISCARD, Flags: 0,
             };
@@ -1101,7 +1102,7 @@ struct Request {
 
 pub fn main() {
     let args: Vec<String> = std::env::args().collect();
-    let size = args.iter().position(|a| a == "--size").and_then(|i| args.get(i + 1)).and_then(|v| v.parse().ok()).unwrap_or(512);
+    let size = args.iter().position(|a| a == "--size").and_then(|i| args.get(i + 1)).and_then(|v| v.parse().ok()).unwrap_or(1000);
     let stdout = std::io::stdout();
     let reply = |v: serde_json::Value| {
         let mut o = stdout.lock();
