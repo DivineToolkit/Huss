@@ -187,6 +187,7 @@ pub struct Scene {
     rim_size: (u32, u32),
     white: wgpu::TextureView,
     flat_normal: wgpu::TextureView,
+    mipper: crate::mipgen::Mipper,
     pub frame_bind: wgpu::BindGroup,
     /// group 0 for the shadow passes: dummy maps instead of the ones being drawn
     pub frame_bind_shadow: wgpu::BindGroup,
@@ -264,7 +265,9 @@ fn linear_to_srgb8(c: f32) -> u8 {
 }
 
 /// Box-filtered mip chain, largest first. sRGB colour is averaged in linear light (as WebGL's
-/// generateMipmap does for sRGB textures); data maps are averaged as they are.
+/// generateMipmap does for sRGB textures); data maps are averaged as they are. The GPU builds these now
+/// (mipgen.rs); this stays as the reference its test compares against.
+#[cfg(test)]
 fn mips(img: &Image, srgb: bool) -> Vec<(u32, u32, Vec<u8>)> {
     let lut = srgb_lut();
     let mut out = vec![(img.width, img.height, img.rgba.clone())];
@@ -301,65 +304,97 @@ fn mips(img: &Image, srgb: bool) -> Vec<(u32, u32, Vec<u8>)> {
     out
 }
 
-fn upload_image(
+/// Every (picture, as sRGB colour) `set_model` puts on the GPU for `m` (huss_core::wire::wanted_views).
+pub fn wanted_views(m: &Model) -> Vec<(u32, bool)> {
+    huss_core::wire::wanted_views(m)
+}
+
+/// The mip builder, with this engine's own sRGB tables.
+pub(crate) fn mipper(device: &wgpu::Device) -> crate::mipgen::Mipper {
+    crate::mipgen::Mipper::new(device, srgb_lut(), srgb8_steps())
+}
+
+/// A `w` x `h` RGBA8 texture whose level 0 `write` fills (`write_texture` at level 0); its other levels are made
+/// from it on the GPU. sRGB colour is sampled through an sRGB view.
+pub(crate) fn upload_rgba(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
-    img: &Image,
+    mipper: &crate::mipgen::Mipper,
+    w: u32,
+    h: u32,
     srgb: bool,
+    write: impl FnOnce(&wgpu::Texture),
 ) -> wgpu::TextureView {
-    let levels = mips(img, srgb);
+    let levels = crate::mipgen::level_count(w, h);
     let tex = device.create_texture(&wgpu::TextureDescriptor {
         label: Some("texture"),
         size: wgpu::Extent3d {
-            width: img.width.max(1),
-            height: img.height.max(1),
+            width: w.max(1),
+            height: h.max(1),
             depth_or_array_layers: 1,
         },
-        mip_level_count: levels.len() as u32,
+        mip_level_count: levels,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
-        format: if srgb {
-            wgpu::TextureFormat::Rgba8UnormSrgb
-        } else {
-            wgpu::TextureFormat::Rgba8Unorm
-        },
-        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-        view_formats: &[],
+        format: crate::mipgen::FORMAT,
+        // (read back only by the test)
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::RENDER_ATTACHMENT | if cfg!(test) { wgpu::TextureUsages::COPY_SRC } else { wgpu::TextureUsages::empty() },
+        view_formats: if srgb { &[wgpu::TextureFormat::Rgba8UnormSrgb] } else { &[] },
         texture_binding_view_dimension: None,
     });
-    for (level, (w, h, data)) in levels.iter().enumerate() {
+    write(&tex);
+    if levels > 1 {
+        let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("mips") });
+        mipper.generate(device, &mut enc, &tex, srgb);
+        queue.submit([enc.finish()]);
+    }
+    tex.create_view(&wgpu::TextureViewDescriptor {
+        format: Some(if srgb { wgpu::TextureFormat::Rgba8UnormSrgb } else { wgpu::TextureFormat::Rgba8Unorm }),
+        ..Default::default()
+    })
+}
+
+fn upload_image(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    mipper: &crate::mipgen::Mipper,
+    img: &Image,
+    srgb: bool,
+) -> wgpu::TextureView {
+    upload_rgba(device, queue, mipper, img.width, img.height, srgb, |tex| {
         queue.write_texture(
             wgpu::TexelCopyTextureInfo {
-                texture: &tex,
-                mip_level: level as u32,
+                texture: tex,
+                mip_level: 0,
                 origin: wgpu::Origin3d::ZERO,
                 aspect: wgpu::TextureAspect::All,
             },
-            data,
+            &img.rgba,
             wgpu::TexelCopyBufferLayout {
                 offset: 0,
-                bytes_per_row: Some(w * 4),
-                rows_per_image: Some(*h),
+                bytes_per_row: Some(img.width * 4),
+                rows_per_image: Some(img.height),
             },
             wgpu::Extent3d {
-                width: *w,
-                height: *h,
+                width: img.width,
+                height: img.height,
                 depth_or_array_layers: 1,
             },
         );
-    }
-    tex.create_view(&Default::default())
+    })
 }
 
 fn pixel(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
+    mipper: &crate::mipgen::Mipper,
     rgba: [u8; 4],
     srgb: bool,
 ) -> wgpu::TextureView {
     upload_image(
         device,
         queue,
+        mipper,
         &Image {
             width: 1,
             height: 1,
@@ -676,8 +711,9 @@ impl Scene {
         );
         let dfg = dfg_tex.create_view(&Default::default());
         let env = upload_env(device, queue, None);
-        let white = pixel(device, queue, [255; 4], true);
-        let flat_normal = pixel(device, queue, [128, 128, 255, 255], false);
+        let mipper = mipper(device);
+        let white = pixel(device, queue, &mipper, [255; 4], true);
+        let flat_normal = pixel(device, queue, &mipper, [128, 128, 255, 255], false);
         let (frame_bind, frame_bind_shadow) = frame_binds(
             device,
             &frame_layout,
@@ -713,6 +749,7 @@ impl Scene {
             dummy_depth,
             white,
             flat_normal,
+            mipper,
             model: None,
         }
     }
@@ -775,6 +812,17 @@ impl Scene {
     }
 
     pub fn set_model(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, m: &Model) {
+        let views = wanted_views(m).into_iter().map(|(t, srgb)| ((t, srgb), upload_image(device, queue, &self.mipper, &m.images[t as usize], srgb))).collect();
+        self.set_model_views(device, queue, m, views);
+    }
+
+    /// The mip builder (to upload a model's pictures from elsewhere, see `upload_rgba`).
+    pub fn mipper(&self) -> &crate::mipgen::Mipper {
+        &self.mipper
+    }
+
+    /// `set_model` with the pictures already on the GPU: `views` holds every (image, sRGB) of `wanted_views(m)`.
+    pub fn set_model_views(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, m: &Model, views: HashMap<(u32, bool), wgpu::TextureView>) {
         if m.lit {
             self.ensure_env(device, queue);
         }
@@ -839,18 +887,14 @@ impl Scene {
 
         // textures: colour as sRGB, normal / ORM maps as data; Deadlock's placeholders (1x1, clear black) are left out,
         // other 1x1 images are a skin's solid colours
-        let mut views: HashMap<(u32, bool), wgpu::TextureView> = HashMap::new();
-        let usable = |t: Option<u32>| {
-            t.filter(|&t| {
-                m.images
-                    .get(t as usize)
-                    .is_some_and(|i| !(m.lit && i.width <= 1 && i.height <= 1 && i.rgba.iter().all(|&v| v == 0)))
-            })
-        };
+        let mut views = views;
+        let usable = |t: Option<u32>| huss_core::wire::usable(m, t);
         let mut view = |t: u32, srgb: bool| -> wgpu::TextureView {
+            debug_assert!(views.contains_key(&(t, srgb)), "picture {t} (sRGB {srgb}) is not among wanted_views");
             views
                 .entry((t, srgb))
-                .or_insert_with(|| upload_image(device, queue, &m.images[t as usize], srgb))
+                // every wanted view is handed in; this only covers a caller that left one out
+                .or_insert_with(|| upload_image(device, queue, &self.mipper, &m.images[t as usize], srgb))
                 .clone()
         };
         let untextured = huss_core::settings::hex_linear("#8a8794");
@@ -1515,6 +1559,68 @@ fn frame_binds(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The GPU's mip chains are byte for byte the CPU box filter's: sRGB colour and data maps, square, odd and
+    /// one-pixel-wide sizes, noise and every byte value (skipped when the machine has no GPU adapter).
+    #[test]
+    fn gpu_mips_match_cpu() {
+        use crate::readback::{block_on, read_buffer};
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor { backends: wgpu::Backends::PRIMARY, ..wgpu::InstanceDescriptor::new_without_display_handle() });
+        let Ok(adapter) = block_on(instance.request_adapter(&wgpu::RequestAdapterOptions { power_preference: wgpu::PowerPreference::HighPerformance, ..Default::default() })) else {
+            eprintln!("no GPU adapter: skipped");
+            return;
+        };
+        let (device, queue) = block_on(adapter.request_device(&wgpu::DeviceDescriptor { label: None, required_limits: adapter.limits(), ..Default::default() })).expect("device");
+        assert!(srgb_lut().iter().all(|v| v.to_bits() >> 31 == 0), "the table must be non-negative floats");
+        let mipper = mipper(&device);
+        let mut seed = 0x2545f4914f6cdd1du64;
+        let mut rnd = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        let sizes = [(1, 1), (2, 2), (3, 5), (7, 1), (1, 9), (64, 64), (100, 37), (257, 129), (513, 1024), (1024, 768)];
+        let mut checked = 0usize;
+        for (n, &(w, h)) in sizes.iter().enumerate() {
+            for srgb in [false, true] {
+                let rgba: Vec<u8> = match n % 3 {
+                    // every byte value side by side (each average of the table's neighbours)
+                    0 => (0..w * h * 4).map(|i| (i % 256) as u8).collect(),
+                    // runs of equal bytes with a few strays: exact steps of the table
+                    1 => (0..w * h * 4).map(|i| if rnd() % 17 == 0 { rnd() as u8 } else { ((i / 64) % 256) as u8 }).collect(),
+                    _ => (0..w * h * 4).map(|_| rnd() as u8).collect(),
+                };
+                let img = Image { width: w, height: h, has_alpha: true, linear: !srgb, rgba };
+                let want = mips(&img, srgb);
+                let view = upload_image(&device, &queue, &mipper, &img, srgb);
+                let tex = view.texture();
+                assert_eq!(tex.mip_level_count() as usize, want.len(), "{w}x{h} levels");
+                for (l, (lw, lh, data)) in want.iter().enumerate() {
+                    let row = (lw * 4).div_ceil(256) * 256;
+                    let buf = device.create_buffer(&wgpu::BufferDescriptor { label: None, size: (row * lh) as u64, usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ, mapped_at_creation: false });
+                    let mut enc = device.create_command_encoder(&Default::default());
+                    enc.copy_texture_to_buffer(
+                        wgpu::TexelCopyTextureInfo { texture: tex, mip_level: l as u32, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+                        wgpu::TexelCopyBufferInfo { buffer: &buf, layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row), rows_per_image: Some(*lh) } },
+                        wgpu::Extent3d { width: *lw, height: *lh, depth_or_array_layers: 1 },
+                    );
+                    queue.submit([enc.finish()]);
+                    let got = block_on(read_buffer(&device, &buf)).unwrap();
+                    for y in 0..*lh as usize {
+                        let a = &got[y * row as usize..][..*lw as usize * 4];
+                        let b = &data[y * *lw as usize * 4..][..*lw as usize * 4];
+                        if a != b {
+                            let x = a.iter().zip(b).position(|(p, q)| p != q).unwrap();
+                            panic!("{w}x{h} srgb {srgb} level {l} row {y} byte {x}: gpu {} cpu {}", a[x], b[x]);
+                        }
+                    }
+                    checked += data.len();
+                }
+            }
+        }
+        eprintln!("{checked} mip bytes equal on {}", adapter.get_info().name);
+    }
 
     /// The step table answers exactly like the powf formula: around every step, and across [0, 1.01] in strides
     /// (HUSS_SRGB_EXHAUSTIVE=1 checks every float in that range).

@@ -24,7 +24,7 @@ pub struct ZzzState {
 
 struct Kept {
     key: String,
-    bytes: Arc<Vec<u8>>,
+    wire: Arc<huss_core::wire::Wire>,
     clips: Vec<huss_core::anim::Clip>,
     agent: Option<String>,
     warnings: Vec<String>,
@@ -44,6 +44,8 @@ fn kept_key(id: usize, look: &std::collections::HashMap<String, f64>) -> String 
 pub fn init(app: &tauri::AppHandle) {
     // the looks one toggle away are captured while the page shows a mod, so switching one is quick
     huss_zzz::replay::set_ahead(true);
+    // built models kept on disk, read back when a look is opened again
+    huss_zzz::modelcache::enable(true);
     // the ZZZ cache (unpacked archives, agent files, rigs, replay captures) kept to its size, off the window's thread
     std::thread::spawn(huss_zzz::cachetrim::trim_all);
     let app = app.clone();
@@ -81,19 +83,22 @@ pub async fn open(app: &tauri::AppHandle, path: String) -> Result<(String, Strin
     Ok(out)
 }
 
-/// Model `id` of the open mod, packed (huss_core::pack). Notes go out as `huss://warn`, like League's.
-pub async fn load_model_bytes(app: &tauri::AppHandle, id: usize) -> Result<Arc<Vec<u8>>, String> {
+/// Model `id` of the open mod, split for sending (huss_core::wire). Notes go out as `huss://warn`, like League's.
+pub async fn load_model_wire(app: &tauri::AppHandle, id: usize) -> Result<Arc<huss_core::wire::Wire>, String> {
     let app2 = app.clone();
+    let t0 = std::time::Instant::now();
     let (bytes, warnings) = tauri::async_runtime::spawn_blocking(move || {
         let st = app2.state::<ZzzState>();
+        let waited = t0.elapsed().as_millis();
         let key = kept_key(id, &st.look.lock().unwrap());
         // sent before in this look: as it was
         if let Some(k) = st.kept.lock().unwrap().iter().find(|k| k.key == key) {
             *st.clips.lock().unwrap() = k.clips.clone();
             *st.agent.lock().unwrap() = k.agent.clone();
-            return Ok::<_, String>((k.bytes.clone(), k.warnings.clone()));
+            return Ok::<_, String>((k.wire.clone(), k.warnings.clone()));
         }
         let guard = st.skin.lock().unwrap();
+        prof(&format!("load_model {id}: started after {waited} ms, the mod held after {} ms", t0.elapsed().as_millis()));
         let prep = guard.as_ref().ok_or("No ZZZ mod is open.")?;
         // getting the original character can take a while the first time: say how far along it is
         let app3 = app2.clone();
@@ -102,18 +107,26 @@ pub async fn load_model_bytes(app: &tauri::AppHandle, id: usize) -> Result<Arc<V
         });
         // the game's own animations when the agent's rig was extracted, else Huss's standing loops
         let look = st.look.lock().unwrap().clone();
-        let l = prep.load_look(id, Some(step), &look)?;
-        let bytes = Arc::new(huss_core::pack::pack(&l.model));
-        drop(l.model);
+        let t = std::time::Instant::now();
+        let mut l = prep.load_look(id, Some(step), &look)?;
+        let t_load = t.elapsed().as_millis();
+        // split already when it was read from disk or is being kept there
+        let wire = Arc::new(l.wire.take().unwrap_or_else(|| huss_core::wire::Wire::from_model(std::mem::take(&mut l.model))));
+        prof(&format!("load_model {id}: build {t_load} ms, split {} ms", t.elapsed().as_millis() - t_load));
         let mut kept = st.kept.lock().unwrap();
-        kept.push(Kept { key, bytes: bytes.clone(), clips: l.clips.clone(), agent: l.agent.clone(), warnings: l.warnings.clone() });
-        while kept.len() > KEPT_MAX || (kept.len() > 1 && kept.iter().map(|k| k.bytes.len()).sum::<usize>() > KEPT_BYTES) {
+        kept.push(Kept { key, wire: wire.clone(), clips: l.clips.clone(), agent: l.agent.clone(), warnings: l.warnings.clone() });
+        // pictures shared by the models kept are counted once
+        let bytes = |kept: &Vec<Kept>| {
+            let mut seen = std::collections::HashSet::new();
+            kept.iter().flat_map(|k| k.wire.big.iter()).filter(|b| seen.insert(b.key)).map(|b| b.rgba.len()).sum::<usize>()
+        };
+        while kept.len() > KEPT_MAX || (kept.len() > 1 && bytes(&kept) > KEPT_BYTES) {
             kept.remove(0);
         }
         drop(kept);
         *st.clips.lock().unwrap() = l.clips;
         *st.agent.lock().unwrap() = l.agent;
-        Ok::<_, String>((bytes, l.warnings))
+        Ok::<_, String>((wire, l.warnings))
     })
     .await
     .map_err(|e| e.to_string())??;
@@ -121,6 +134,11 @@ pub async fn load_model_bytes(app: &tauri::AppHandle, id: usize) -> Result<Arc<V
         let _ = app.emit("huss://warn", w);
     }
     Ok(bytes)
+}
+
+/// Timing lines on stderr while HUSS_REPLAY_PROFILE is set (as the replay's own).
+pub fn prof(s: &str) {
+    huss_zzz::replay::prof(s);
 }
 
 /// Called by the page once its start-up GPU work is done: a player who has opened ZZZ mods before gets the replay

@@ -36,7 +36,22 @@ pub struct Engine {
     pub(crate) settings: Value,
     /// The rig and its clips (web_pose.rs: the pose API lives in its own impl block there).
     pub(crate) pose: crate::web_pose::PoseState,
+    /// The large pictures of the models last set (setModelWire), by content key and sRGB: a model that shares them
+    /// (a ZZZ look switched) is sent without them.
+    pub(crate) pictures: std::collections::HashMap<(huss_core::wire::Key, bool), Held>,
+    /// Counts setModelWire calls (a picture's `used` is the last one that drew it).
+    pub(crate) picture_gen: u64,
 }
+
+pub(crate) struct Held {
+    view: wgpu::TextureView,
+    bytes: u64,
+    used: u64,
+}
+
+/// Pictures the models before the one shown used are kept while all held stay under this (GPU bytes, mips
+/// counted); those of the model shown are always kept.
+const HELD_BYTES: u64 = 1200 << 20;
 
 fn set(o: &js_sys::Object, k: &str, v: JsValue) {
     let _ = js_sys::Reflect::set(o, &k.into(), &v);
@@ -79,6 +94,8 @@ impl Engine {
             model: None,
             settings,
             pose: Default::default(),
+            pictures: Default::default(),
+            picture_gen: 0,
         })
     }
 
@@ -166,6 +183,134 @@ impl Engine {
     pub fn set_model(&mut self, data: &[u8]) -> Result<JsValue, JsError> {
         let m = huss_core::pack::unpack(data).map_err(|e| JsError::new(&e))?;
         self.cine.borrow_mut().set_model(&m);
+        Ok(self.model_info(m))
+    }
+
+    /// The content keys (hex) of the large pictures held from the models set before, for `load_model`'s `have`.
+    #[wasm_bindgen(js_name = textureKeys)]
+    pub fn texture_keys(&self) -> js_sys::Array {
+        let mut keys: Vec<String> = self.pictures.keys().map(|(k, _)| huss_core::wire::key_hex(k)).collect();
+        keys.sort();
+        keys.dedup();
+        keys.into_iter().map(JsValue::from).collect()
+    }
+
+    /// Sets a model sent as a wire reply (huss_core::wire): only its head is copied into the engine; each large
+    /// picture goes to the GPU straight from `data`, or is one already held. When a picture it needs is neither
+    /// (held only for the other colour space), nothing changes and the answer is `{ missing: [keys] }`: ask again
+    /// without `have`.
+    #[wasm_bindgen(js_name = setModelWire)]
+    pub fn set_model_wire(&mut self, data: &js_sys::Uint8Array) -> Result<JsValue, JsError> {
+        use huss_core::wire;
+        let total = data.length() as usize;
+        let mut first = [0u8; 16];
+        if total < 16 {
+            return Err(JsError::new("wire model is cut short"));
+        }
+        data.subarray(0, 16).copy_to(&mut first);
+        let (head_len, count) = wire::header(&first).map_err(|e| JsError::new(&e))?;
+        let t = wire::table_at(head_len);
+        if t + wire::table_len(count) > total {
+            return Err(JsError::new("wire model is cut short"));
+        }
+        let head = data.subarray(16, (16 + head_len) as u32).to_vec();
+        let entries = wire::entries(&data.subarray(t as u32, (t + wire::table_len(count)) as u32).to_vec());
+        let m = huss_core::pack::unpack(&head).map_err(|e| JsError::new(&e))?;
+        let mut by_index = std::collections::HashMap::new();
+        for e in &entries {
+            let img = m.images.get(e.index as usize).ok_or_else(|| JsError::new("wire picture out of range"))?;
+            if e.inline && (e.len != img.width as usize * img.height as usize * 4 || e.offset + e.len > total) {
+                return Err(JsError::new("wire picture has the wrong size"));
+            }
+            by_index.insert(e.index, e);
+        }
+        let wanted = crate::scene::wanted_views(&m);
+        let missing: Vec<String> = wanted
+            .iter()
+            .filter_map(|&(i, srgb)| by_index.get(&i).filter(|e| !e.inline && !self.pictures.contains_key(&(e.key, srgb))).map(|e| wire::key_hex(&e.key)))
+            .collect();
+        if !missing.is_empty() {
+            let o = js_sys::Object::new();
+            set(&o, "missing", missing.into_iter().map(JsValue::from).collect::<js_sys::Array>().into());
+            return Ok(o.into());
+        }
+        self.picture_gen += 1;
+        let now = self.picture_gen;
+        let mut views = std::collections::HashMap::new();
+        {
+            let cine = self.cine.borrow();
+            for (i, srgb) in wanted {
+                let img = &m.images[i as usize];
+                let view = match by_index.get(&i) {
+                    Some(e) => match self.pictures.get_mut(&(e.key, srgb)) {
+                        Some(h) => {
+                            h.used = now;
+                            h.view.clone()
+                        }
+                        None => {
+                            let px = data.subarray(e.offset as u32, (e.offset + e.len) as u32);
+                            let view = cine.upload_rgba(img.width, img.height, srgb, |tex| write_texture(&cine.queue, tex, &px, img.width, img.height));
+                            let bytes = img.width as u64 * img.height as u64 * 16 / 3;
+                            self.pictures.insert((e.key, srgb), Held { view: view.clone(), bytes, used: now });
+                            view
+                        }
+                    },
+                    // small pictures come in the head
+                    None => cine.upload_rgba(img.width, img.height, srgb, |tex| write_texture_slice(&cine.queue, tex, &img.rgba, img.width, img.height)),
+                };
+                views.insert((i, srgb), view);
+            }
+        }
+        // the pictures of the model before stay while they fit; older ones go
+        self.pictures.retain(|_, h| h.used + 1 >= now);
+        if self.pictures.values().map(|h| h.bytes).sum::<u64>() > HELD_BYTES {
+            self.pictures.retain(|_, h| h.used == now);
+        }
+        self.cine.borrow_mut().set_model_views(&m, views);
+        Ok(self.model_info(m))
+    }
+}
+
+/// Level 0 of `tex` from pixels in the page's memory (a reply's buffer), without copying them into the engine. If
+/// the browser will not take them from there, they are copied in and written as usual.
+fn write_texture(queue: &wgpu::Queue, tex: &wgpu::Texture, px: &js_sys::Uint8Array, w: u32, h: u32) {
+    let direct = (|| -> Result<(), JsValue> {
+        let q = queue.as_webgpu().ok_or_else(|| JsValue::from_str("not WebGPU"))?;
+        let t = tex.as_webgpu().ok_or_else(|| JsValue::from_str("not WebGPU"))?;
+        let dest = js_sys::Object::new();
+        set(&dest, "texture", JsValue::from(t.clone()));
+        set(&dest, "mipLevel", 0.into());
+        let layout = js_sys::Object::new();
+        set(&layout, "offset", 0.into());
+        set(&layout, "bytesPerRow", (w * 4).into());
+        set(&layout, "rowsPerImage", h.into());
+        let size = js_sys::Object::new();
+        set(&size, "width", w.into());
+        set(&size, "height", h.into());
+        set(&size, "depthOrArrayLayers", 1.into());
+        let q: &JsValue = q.as_ref();
+        let f: js_sys::Function = js_sys::Reflect::get(q, &"writeTexture".into())?.dyn_into()?;
+        let args = js_sys::Array::of4(&dest, px, &layout, &size);
+        f.apply(q, &args)?;
+        Ok(())
+    })();
+    if direct.is_err() {
+        write_texture_slice(queue, tex, &px.to_vec(), w, h);
+    }
+}
+
+fn write_texture_slice(queue: &wgpu::Queue, tex: &wgpu::Texture, px: &[u8], w: u32, h: u32) {
+    queue.write_texture(
+        wgpu::TexelCopyTextureInfo { texture: tex, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+        px,
+        wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w * 4), rows_per_image: Some(h) },
+        wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+    );
+}
+
+impl Engine {
+    /// What setModel answers, once the model is on the GPU; the rig is built from it.
+    fn model_info(&mut self, m: Model) -> JsValue {
         let o = js_sys::Object::new();
         set(&o, "name", m.name.clone().into());
         set(&o, "vertices", (m.positions.len() as u32).into());
@@ -182,8 +327,12 @@ impl Engine {
         set(&o, "parts", parts.into());
         crate::web_pose::model_loaded(self, &m);
         self.model = Some(m);
-        Ok(o.into())
+        o.into()
     }
+}
+
+#[wasm_bindgen]
+impl Engine {
 
     /// The pose: one column-major 4x4 per bone (boneWorld * inverseBind), 16 floats each.
     #[wasm_bindgen(js_name = setSkinMatrices)]

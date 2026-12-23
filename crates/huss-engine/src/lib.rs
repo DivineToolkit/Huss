@@ -9,6 +9,7 @@ pub mod pose;
 mod gpu;
 pub mod jobs;
 pub mod look;
+pub mod mipgen;
 pub mod post;
 pub mod readback;
 pub mod scene;

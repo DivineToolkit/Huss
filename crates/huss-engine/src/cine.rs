@@ -316,6 +316,21 @@ impl Cine {
     /// Uploads a model. Its bind-pose bounds become the subject until the pose sets one.
     pub fn set_model(&mut self, m: &Model) {
         self.scene.set_model(&self.device, &self.queue, m);
+        self.model_set(m);
+    }
+
+    /// `set_model` with the model's pictures already on the GPU (see `Scene::set_model_views`).
+    pub fn set_model_views(&mut self, m: &Model, views: std::collections::HashMap<(u32, bool), wgpu::TextureView>) {
+        self.scene.set_model_views(&self.device, &self.queue, m, views);
+        self.model_set(m);
+    }
+
+    /// A picture for the model, its mips made on the GPU: `write` fills level 0 (see `scene::upload_rgba`).
+    pub fn upload_rgba(&self, w: u32, h: u32, srgb: bool, write: impl FnOnce(&wgpu::Texture)) -> wgpu::TextureView {
+        crate::scene::upload_rgba(&self.device, &self.queue, self.scene.mipper(), w, h, srgb, write)
+    }
+
+    fn model_set(&mut self, m: &Model) {
         let (lo, hi) = m.body_bounds();
         let (lo, hi) = (Vec3::from(lo), Vec3::from(hi));
         self.model_bounds = Some((lo, hi));

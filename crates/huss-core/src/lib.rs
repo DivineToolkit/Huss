@@ -12,3 +12,4 @@ pub mod pack;
 pub mod scene;
 pub mod baked;
 pub mod settings;
+pub mod wire;

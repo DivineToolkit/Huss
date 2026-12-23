@@ -88,6 +88,12 @@ pub async fn load_model_bytes(app: &tauri::AppHandle, id: usize) -> Result<Vec<u
     tauri::async_runtime::spawn_blocking(move || with_hero(&app2, id, |h| huss_core::pack::pack(&h.model))).await.map_err(|e| e.to_string())?
 }
 
+/// Hero `id` split for sending (huss_core::wire).
+pub async fn load_model_wire(app: &tauri::AppHandle, id: usize) -> Result<huss_core::wire::Wire, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || with_hero(&app2, id, |h| huss_core::wire::Wire::from_model(h.model.clone()))).await.map_err(|e| e.to_string())?
+}
+
 /// Hero `id` of the open Deadlock skin as a packed model (huss_core::pack::pack).
 #[tauri::command]
 pub async fn deadlock_load_model(id: usize, app: tauri::AppHandle) -> Result<tauri::ipc::Response, String> {

@@ -145,19 +145,33 @@ export async function loadModel(id, { restored = false, otherSkin = false } = {}
   try {
     const clipsFailed = (e) => { ctx.toast('The animations could not be read: ' + e, 'error'); return null; };
     let bytes, clipBytes;
+    // the model comes without the large pictures the engine still holds from the models before (a ZZZ look
+    // switched shares nearly all of them); the engine takes the rest straight from the reply
+    const wire = !!ctx.engine.setModelWire;
+    const modelArgs = { id: Number(id), ...(wire ? { have: ctx.engine.textureKeys() } : {}) };
     if (S.game === 'zzz') {
-      bytes = await ctx.invokeBig('load_model', { id: Number(id) });
+      bytes = await ctx.invokeBig('load_model', modelArgs);
       // a ZZZ mod has no skeleton of its own: Huss fits one (while loading the model) and makes a few standing loops for it
       clipBytes = await ctx.invoke('zzz_load_animations').catch(clipsFailed);
     } else {
       // the model and its clips are read at the same time
-      [bytes, clipBytes] = await Promise.all([ctx.invokeBig('load_model', { id: Number(id) }), clipsOf(Number(id)).catch(clipsFailed)]);
+      [bytes, clipBytes] = await Promise.all([ctx.invokeBig('load_model', modelArgs), clipsOf(Number(id)).catch(clipsFailed)]);
     }
     if (stale()) return false;
     S.thumbToken++;
     if (S.poseMode) ctx.setPoseMode(false);
-    const info = ctx.engine.setModel(new Uint8Array(bytes));
-    ctx.releaseBig(bytes); // the engine has its own copy
+    let info;
+    if (wire) {
+      info = ctx.engine.setModelWire(new Uint8Array(bytes));
+      if (info.missing) {
+        // a picture held only in the other colour space: the whole model again
+        ctx.releaseBig(bytes);
+        bytes = await ctx.invokeBig('load_model', { id: Number(id), have: [] });
+        if (stale()) return false;
+        info = ctx.engine.setModelWire(new Uint8Array(bytes));
+      }
+    } else info = ctx.engine.setModel(new Uint8Array(bytes));
+    ctx.releaseBig(bytes); // the engine has its own copy (the GPU's)
     const clips = clipBytes ? ctx.engine.setClips(new Uint8Array(clipBytes), S.game === 'zzz') : [];
     // a focus point picked on the last character means nothing for this one: every new model starts sharp on its face
     if (settings.dof.focus === 'point') settings.dof.focus = 'face';

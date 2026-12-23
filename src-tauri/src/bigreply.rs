@@ -29,21 +29,44 @@ pub async fn reply(window: &tauri::WebviewWindow, bytes: Vec<u8>, shared: bool) 
     }
 }
 
-/// The same for bytes Huss keeps (a model held for the next open): copied only into the shared buffer, or for an
-/// ordinary response.
-pub async fn reply_kept(window: &tauri::WebviewWindow, bytes: std::sync::Arc<Vec<u8>>, shared: bool) -> tauri::ipc::Response {
-    if !shared || bytes.len() < MIN {
-        return tauri::ipc::Response::new((*bytes).clone());
-    }
-    match post(window, &bytes).await {
-        Ok(token) => {
+/// A reply of `len` bytes that `fill` writes: straight into the shared buffer when the page asked for one (no copy
+/// of the reply in between), else into an ordinary response. `fill` gets exactly `len` bytes; it may be called
+/// twice (when posting the shared buffer fails it fills an ordinary response instead).
+pub async fn reply_fill(window: &tauri::WebviewWindow, len: usize, shared: bool, fill: std::sync::Arc<dyn Fn(&mut [u8]) + Send + Sync>) -> tauri::ipc::Response {
+    if shared && len >= MIN {
+        if let Ok(token) = post_fill(window, len, fill.clone()).await {
             let mut m = b"HUSSHARE".to_vec();
             m.extend_from_slice(&token.to_le_bytes());
-            m.extend_from_slice(&(bytes.len() as u64).to_le_bytes());
-            tauri::ipc::Response::new(m)
+            m.extend_from_slice(&(len as u64).to_le_bytes());
+            return tauri::ipc::Response::new(m);
         }
-        Err(_) => tauri::ipc::Response::new((*bytes).clone()),
     }
+    let bytes = tauri::async_runtime::spawn_blocking(move || {
+        let mut v = vec![0u8; len];
+        fill(&mut v);
+        v
+    })
+    .await
+    .unwrap_or_default();
+    tauri::ipc::Response::new(bytes)
+}
+
+#[cfg(windows)]
+async fn post_fill(window: &tauri::WebviewWindow, len: usize, fill: std::sync::Arc<dyn Fn(&mut [u8]) + Send + Sync>) -> Result<u64, String> {
+    let (buf, ptr) = create(window, len).await?;
+    // filled here, off the window's thread
+    tauri::async_runtime::spawn_blocking(move || {
+        let dst = unsafe { std::slice::from_raw_parts_mut(ptr as *mut u8, len) };
+        fill(dst);
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    hand_over(window, buf).await
+}
+
+#[cfg(not(windows))]
+async fn post_fill(_window: &tauri::WebviewWindow, _len: usize, _fill: std::sync::Arc<dyn Fn(&mut [u8]) + Send + Sync>) -> Result<u64, String> {
+    Err("Shared buffers need Windows.".into())
 }
 
 #[cfg(windows)]
@@ -54,10 +77,18 @@ unsafe impl Send for SendBuf {}
 
 #[cfg(windows)]
 async fn post(window: &tauri::WebviewWindow, bytes: &[u8]) -> Result<u64, String> {
-    use webview2_com::Microsoft::Web::WebView2::Win32::*;
-    use windows::core::{HSTRING, Interface, PCWSTR};
     let len = bytes.len();
-    // 1. the buffer, made on the window's thread
+    let (buf, ptr) = create(window, len).await?;
+    // the bytes, copied here (off the window's thread)
+    unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr as *mut u8, len) };
+    hand_over(window, buf).await
+}
+
+/// A shared buffer of `len` bytes, made on the window's thread, and where its memory is.
+#[cfg(windows)]
+async fn create(window: &tauri::WebviewWindow, len: usize) -> Result<(SendBuf, usize), String> {
+    use webview2_com::Microsoft::Web::WebView2::Win32::*;
+    use windows::core::Interface;
     let (tx, rx) = std::sync::mpsc::channel();
     window
         .with_webview(move |pv| {
@@ -71,10 +102,15 @@ async fn post(window: &tauri::WebviewWindow, bytes: &[u8]) -> Result<u64, String
             let _ = tx.send(made);
         })
         .map_err(|e| e.to_string())?;
-    let (buf, ptr) = wait(rx).await?;
-    // 2. the bytes, copied here (off the window's thread)
-    unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr as *mut u8, len) };
-    // 3. handed to the page; the page's ArrayBuffer keeps the memory until it is released or collected
+    wait(rx).await
+}
+
+/// Hands the filled buffer to the page; its token.
+#[cfg(windows)]
+async fn hand_over(window: &tauri::WebviewWindow, buf: SendBuf) -> Result<u64, String> {
+    use webview2_com::Microsoft::Web::WebView2::Win32::*;
+    use windows::core::{HSTRING, Interface, PCWSTR};
+    // handed to the page; the page's ArrayBuffer keeps the memory until it is released or collected
     let token = NEXT.fetch_add(1, Ordering::Relaxed);
     let (tx, rx) = std::sync::mpsc::channel();
     window

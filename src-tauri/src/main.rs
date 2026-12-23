@@ -131,29 +131,59 @@ async fn open_skin(path: String, app: tauri::AppHandle) -> Result<Opened, String
 }
 
 /// Reads one model of the open skin; the reply is the packed model (huss_core::pack), through shared memory when
-/// `shared` (bigreply.rs). Warnings (missing textures, repaired normals) arrive as `huss://warn` events.
+/// `shared` (bigreply.rs). With `have` (the content keys of the pictures the page holds) it is a wire model
+/// (huss_core::wire) without those pictures. Warnings (missing textures, repaired normals) arrive as `huss://warn`
+/// events.
 #[tauri::command]
-async fn load_model(id: usize, shared: Option<bool>, app: tauri::AppHandle, window: tauri::WebviewWindow) -> Result<tauri::ipc::Response, String> {
+async fn load_model(id: usize, shared: Option<bool>, have: Option<Vec<String>>, app: tauri::AppHandle, window: tauri::WebviewWindow) -> Result<tauri::ipc::Response, String> {
     let shared = shared.unwrap_or(false);
-    if deadlock::active(&app) {
-        return Ok(bigreply::reply(&window, deadlock::load_model_bytes(&app, id).await?, shared).await);
-    }
-    if zzz::active(&app) {
-        return Ok(bigreply::reply_kept(&window, zzz::load_model_bytes(&app, id).await?, shared).await);
-    }
+    let Some(have) = have else {
+        if deadlock::active(&app) {
+            return Ok(bigreply::reply(&window, deadlock::load_model_bytes(&app, id).await?, shared).await);
+        }
+        if zzz::active(&app) {
+            let wire = zzz::load_model_wire(&app, id).await?;
+            let bytes = tauri::async_runtime::spawn_blocking(move || wire.to_model().map(|m| huss_core::pack::pack(&m))).await.map_err(|e| e.to_string())??;
+            return Ok(bigreply::reply(&window, bytes, shared).await);
+        }
+        let (model, warnings) = league_model(&app, id).await?;
+        for w in warnings {
+            let _ = app.emit("huss://warn", w);
+        }
+        let bytes = tauri::async_runtime::spawn_blocking(move || huss_core::pack::pack(&model)).await.map_err(|e| e.to_string())?;
+        return Ok(bigreply::reply(&window, bytes, shared).await);
+    };
+    let t = std::time::Instant::now();
+    let wire = if deadlock::active(&app) {
+        Arc::new(deadlock::load_model_wire(&app, id).await?)
+    } else if zzz::active(&app) {
+        zzz::load_model_wire(&app, id).await?
+    } else {
+        let (model, warnings) = league_model(&app, id).await?;
+        for w in warnings {
+            let _ = app.emit("huss://warn", w);
+        }
+        Arc::new(tauri::async_runtime::spawn_blocking(move || huss_core::wire::Wire::from_model(model)).await.map_err(|e| e.to_string())?)
+    };
+    let have: std::collections::HashSet<huss_core::wire::Key> = have.iter().filter_map(|k| huss_core::wire::key_from_hex(k)).collect();
+    let len = wire.len(&|k| have.contains(k));
+    let t_model = t.elapsed().as_millis();
+    let sent = wire.big.iter().filter(|b| !have.contains(&b.key)).count();
+    let reply = bigreply::reply_fill(&window, len, shared, Arc::new(move |dst: &mut [u8]| wire.write(&|k| have.contains(k), dst))).await;
+    zzz::prof(&format!("load_model {id}: model {t_model} ms, reply {} ms ({} MB, {sent} pictures)", t.elapsed().as_millis() - t_model, len >> 20));
+    Ok(reply)
+}
+
+/// Model `id` of the open League skin, with its notes.
+async fn league_model(app: &tauri::AppHandle, id: usize) -> Result<(huss_core::model::Model, Vec<String>), String> {
     let app2 = app.clone();
-    let (bytes, warnings) = tauri::async_runtime::spawn_blocking(move || {
+    tauri::async_runtime::spawn_blocking(move || {
         let st = app2.state::<App>();
         let lib = st.league_lib()?;
-        let (model, warnings) = lib.load(id).map_err(|e| e.to_string())?;
-        Ok::<_, String>((huss_core::pack::pack(&model), warnings))
+        lib.load(id).map_err(|e| e.to_string())
     })
     .await
-    .map_err(|e| e.to_string())??;
-    for w in warnings {
-        let _ = app.emit("huss://warn", w);
-    }
-    Ok(bigreply::reply(&window, bytes, shared).await)
+    .map_err(|e| e.to_string())?
 }
 
 /// A skin to open at startup: the first command-line argument, or HUSS_OPEN (for tests).
