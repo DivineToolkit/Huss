@@ -257,6 +257,7 @@ fn srgb8_steps() -> &'static [f32; 255] {
 }
 
 /// `linear_to_srgb8_exact` for the non-negative values mips() averages.
+#[cfg(test)]
 fn linear_to_srgb8(c: f32) -> u8 {
     if !(0.0..=2.0).contains(&c) {
         return linear_to_srgb8_exact(c);
