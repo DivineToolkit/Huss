@@ -113,11 +113,22 @@ impl Ini {
 
     /// What a [Key...] section does, for its toggle's label.
     pub fn key_label(&self, section: &str) -> String {
-        let Some(s) = self.section(section) else { return pretty(section) };
-        if let Some(c) = s.lines.iter().find_map(|l| match l {
+        let Some(&si) = self.by_name.get(&section.to_lowercase()) else { return pretty(section) };
+        let s = &self.sections[si];
+        // the modder's word for it: a comment in the section, else the one right above its header (the parser keeps
+        // it at the end of the section before), else one at the section's end unless that one is above another key
+        let named = |lines: &[Line]| lines.iter().find_map(|l| match l {
             Line::Comment(c) => object_name(c).filter(|c| c.len() < 32),
             _ => None,
-        }) {
+        });
+        let tail = |i: usize| &self.sections[i].lines[body_len(&self.sections[i].lines)..];
+        let is_key = |i: usize| self.sections.get(i).is_some_and(|n| n.name.to_lowercase().starts_with("key") && self.get(&n.name, "key").is_some());
+        let own_tail = if is_key(si + 1) { &[][..] } else { tail(si) };
+        let above = match si.checked_sub(1) {
+            Some(p) if is_key(si) => tail(p),
+            _ => &[][..],
+        };
+        if let Some(c) = named(&s.lines[..body_len(&s.lines)]).or_else(|| named(above)).or_else(|| named(own_tail)) {
             return c;
         }
         // the mod's own name the key sections all start with goes ("KeyEldredaZhulongBambooRow0" -> "Row0")
@@ -651,19 +662,16 @@ fn describe(said: &str) -> (Option<String>, Vec<(Option<f64>, String)>) {
     (ok.then(|| label.to_string()), names)
 }
 
-/// What a key does, when the modder wrote it in the section (";sleeves"), else its name.
+/// The lines of a section before the comments at its end (those are above the next section's header).
+fn body_len(lines: &[Line]) -> usize {
+    lines.iter().rposition(|l| !matches!(l, Line::Comment(_))).map_or(0, |i| i + 1)
+}
+
+/// A key's name, for its label when the modder wrote no word for it.
 fn key_label(s: &Section) -> String {
-    s.lines
-        .iter()
-        .find_map(|l| match l {
-            Line::Comment(c) => object_name(c).filter(|c| c.len() < 32),
-            _ => None,
-        })
-        .unwrap_or_else(|| {
-            let n = s.name.trim_start_matches('_');
-            let n = n.split_once('_').filter(|(d, _)| d.chars().all(|c| c.is_ascii_digit())).map_or(n, |x| x.1);
-            pretty(n.get(3..).unwrap_or(n))
-        })
+    let n = s.name.trim_start_matches('_');
+    let n = n.split_once('_').filter(|(d, _)| d.chars().all(|c| c.is_ascii_digit())).map_or(n, |x| x.1);
+    pretty(n.get(3..).unwrap_or(n))
 }
 
 /// Works out an expression's value (`$x + 1`, `$a == 2`): None when it names something only the game knows.
@@ -1117,6 +1125,13 @@ mod tests {
         let t = ini.toggles();
         assert_eq!(t[0].label, "Sleeves");
         assert_eq!(t[0].names, vec!["Off", "sleeves"]);
+    }
+
+    #[test]
+    fn a_comment_above_the_next_key_is_not_this_keys() {
+        let ini = Ini::parse("[KeySwapEars]\nkey = 1\n$ears = 0,1\n[KeySwapTail]\nkey = 2\n$tail = 0,1\n; Hold U to scroll forward\n[KeyHoldForward]\nkey = U\ntype = hold\n$fwd = 1\n");
+        assert_eq!(ini.key_label("KeySwapTail"), "Swap Tail");
+        assert_eq!(ini.key_label("KeyHoldForward"), "Hold U to scroll forward");
     }
 
     #[test]
