@@ -154,6 +154,8 @@ pub struct RigMesh {
     /// the renderer's bind pose for it, as `at`): `at` itself but for a renderer bound where the rig binds its bones
     /// otherwise (a weapon skinned away from the hand bone the body binds). Empty when the rig does not know it.
     pub slots: Vec<Option<[f64; 16]>>,
+    /// Known from the replay's draw table alone (`add_table_renderers`): its bones, no vertices of the game's.
+    pub from_table: bool,
 }
 
 #[derive(Clone)]
@@ -1607,8 +1609,9 @@ fn drawn_by(rig: &GameRig, drawn: &HashMap<u32, String>, group: &[u32], blend: &
     for (&g, name) in drawn {
         let Some(mi) = rig.meshes.iter().position(|m| !name.is_empty() && m.name == *name) else { continue };
         // a part on the body the votes could not tie to one list keeps its votes (a mod may skin it on bones of
-        // its own choosing, its blend indices then reading no renderer's list)
-        if voted.contains_key(&g) || !placed.contains(&g) {
+        // its own choosing, its blend indices then reading no renderer's list); a renderer known from the draw table
+        // alone has no game mesh to vote on, so its own list is the only word on its bones
+        if !rig.meshes[mi].from_table && (voted.contains_key(&g) || !placed.contains(&g)) {
             continue;
         }
         let m = &rig.meshes[mi];
@@ -1719,11 +1722,81 @@ fn place_by_renderer(b: &mut crate::mesh::Builder, rig: &GameRig, grid: &Grid) -
     moved
 }
 
+/// Adds the renderers the rig has no mesh of but the replay's draw table knows (`renderers`: name -> per bone its
+/// Unity path hash and bind pose as 3x4 rows, from the game's mesh copy): a weapon the game keeps in its own Animator,
+/// whose bones the rig has from the weapon's file but no mesh. Each gets its bone list (`palette`) and where each
+/// bone puts its points in the rig's bind pose (`slots`: the bone's bind world times the bind pose, as for the rig's
+/// own meshes), and stands where most of its bones put it. No vertices: what it drew is placed and skinned by its own
+/// bones (`place_by_renderer`, `drawn_by`) instead of the body bones nearest to it.
+pub(crate) fn add_table_renderers(rig: &mut GameRig, renderers: &HashMap<String, Vec<(u32, [f32; 12])>>) {
+    if renderers.iter().all(|(n, _)| rig.meshes.iter().any(|m| m.name == *n)) {
+        return;
+    }
+    // each bone's bind world in metres (parents come first)
+    let s = ZZZ_SCALE as f64;
+    let mut bw: Vec<M> = Vec::with_capacity(rig.bones.len());
+    for b in &rig.bones {
+        let l = trs([b.t[0] as f64 / s, b.t[1] as f64 / s, b.t[2] as f64 / s], &quat_mat(b.r.map(f64::from)), b.s.map(f64::from));
+        let w = match usize::try_from(b.parent).ok().and_then(|p| bw.get(p)) {
+            Some(p) => mul(p, &l),
+            None => l,
+        };
+        bw.push(w);
+    }
+    // Unity's matrices mirrored into the rig's space as the mesh dumps' are (x)
+    let mirror = [-1.0, 1.0, 1.0, 1.0];
+    let mut names: Vec<&String> = renderers.keys().collect();
+    names.sort();
+    for name in names {
+        if rig.meshes.iter().any(|m| m.name == *name) {
+            continue;
+        }
+        let (mut palette, mut slots) = (Vec::new(), Vec::new());
+        for (h, rows) in &renderers[name] {
+            let mut bp = ident();
+            for r in 0..3 {
+                for c in 0..4 {
+                    bp[c * 4 + r] = rows[r * 4 + c] as f64 * mirror[r] * mirror[c];
+                }
+            }
+            match rig.paths.get(h).filter(|&&b| b < bw.len() && b < u16::MAX as usize) {
+                Some(&b) => {
+                    palette.push(b as u16);
+                    slots.push(Some(mul(&bw[b], &bp)));
+                }
+                None => {
+                    palette.push(u16::MAX);
+                    slots.push(None);
+                }
+            }
+        }
+        // where it stands: where most of its bones put it (they agree but for one bound elsewhere), its scale apart
+        let key = |m: &M| m.map(|x| (x * 1000.0).round() as i64);
+        let mut counts: HashMap<[i64; 16], (usize, M)> = HashMap::new();
+        for q in slots.iter().flatten() {
+            counts.entry(key(q)).or_insert((0, *q)).0 += 1;
+        }
+        let Some((_, mut at)) = counts.into_values().max_by_key(|c| (c.0, key(&c.1))) else { continue };
+        let sc = len3([at[0], at[1], at[2]]);
+        let mut scale = 1.0;
+        if (sc - 1.0).abs() > 1e-3 && sc > 1e-6 {
+            for k in 0..12 {
+                if k % 4 != 3 {
+                    at[k] /= sc;
+                }
+            }
+            scale = sc as f32;
+        }
+        rig.meshes.push(RigMesh { name: name.clone(), palette, slots, at, scale, from_table: true, ..Default::default() });
+    }
+}
+
 /// Puts the mod on the game's skeleton (each palette slot voted to a bone), adds the face, and returns the clips.
 pub(crate) fn apply(b: &mut crate::mesh::Builder, dir: &Path) -> Result<Vec<Clip>, String> {
     b.say("Reading the game rig");
     crate::cachetrim::touch(dir);
-    let rig = load_dir(dir)?;
+    let mut rig = load_dir(dir)?;
+    add_table_renderers(&mut rig, &b.table_bones);
     let grid = Grid::new(&rig);
     let n = b.model.positions.len();
     let placed = place_by_renderer(b, &rig, &grid);
@@ -2591,6 +2664,35 @@ mod tests {
     fn rig(meshes: Vec<RigMesh>) -> GameRig {
         let bones = (0..6).map(|i| bone(&format!("B{i}"), i as i32 - 1, [0.0, 1.0, 0.0])).collect();
         GameRig { bones, meshes, paths: HashMap::new() }
+    }
+
+    #[test]
+    fn a_renderer_known_from_the_table_reads_its_own_bones() {
+        // a weapon renderer the rig has no mesh of: bones B4 and B5 (by path hash) and one the rig lacks, its bind
+        // poses those of a renderer standing 1 m above the root (bone world^-1 * renderer world)
+        let mut r = rig(vec![RigMesh { name: "Body".into(), positions: vec![[0.0; 3]], palette: vec![0], ..Default::default() }]);
+        r.paths = [(44, 4), (55, 5)].into();
+        let s = ZZZ_SCALE;
+        for b in &mut r.bones {
+            b.t = [0.0, s, 0.0];
+        }
+        // B4 stands at y 5 m, B5 at 6 m: their bind poses put the renderer at y 1 m (rows of a 3x4)
+        let bp = |y: f32| [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 1.0 - y, 0.0, 0.0, 1.0, 0.0];
+        let table: HashMap<String, Vec<(u32, [f32; 12])>> = [("Weapon".to_string(), vec![(44, bp(5.0)), (55, bp(6.0)), (99, bp(0.0))]), ("Body".to_string(), vec![(44, bp(5.0))])].into();
+        add_table_renderers(&mut r, &table);
+        // the rig's own mesh is left as it was; the weapon gets its list, the missing bone marked
+        assert_eq!(r.meshes.len(), 2);
+        let w = &r.meshes[1];
+        assert_eq!((w.name.as_str(), w.palette.clone(), w.positions.len()), ("Weapon", vec![4, 5, u16::MAX], 0));
+        // each bone puts it where the renderer stands, 1 m up
+        for q in w.slots.iter().take(2) {
+            assert!((q.unwrap()[13] - 1.0).abs() < 1e-6);
+        }
+        assert!(w.slots[2].is_none() && (w.at[13] - 1.0).abs() < 1e-6 && w.scale == 1.0 && w.from_table);
+        // what it drew reads its own list though the votes found another and it was not moved
+        let drawn: HashMap<u32, String> = [(0, "Weapon".to_string())].into();
+        let got = drawn_by(&r, &drawn, &[0, 0], &[Some(([0, 0, 0, 0], [1.0, 0.0, 0.0, 0.0])), Some(([1, 0, 0, 0], [1.0, 0.0, 0.0, 0.0]))], &[(0, 0)].into(), &[]);
+        assert_eq!(got, vec![(0, 1, vec![(0, 4), (1, 5)])]);
     }
 
     #[test]

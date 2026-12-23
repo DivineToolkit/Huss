@@ -11,7 +11,8 @@
 //!
 //! The path comes from the replay log (`replay.log` in the replay cache): a load that wrote "ini reader used" fell
 //! back. Run with HUSS_REPLAY_CACHE / HUSS_ZZZ_CACHE / LOCALAPPDATA pointed off C: for tests.
-//! CENSUS_W / CENSUS_H set the picture size (360 x 540); CENSUS_REST=1 renders the rest pose.
+//! CENSUS_W / CENSUS_H set the picture size (360 x 540); CENSUS_REST=1 renders the rest pose; CENSUS_PARTS=1 also
+//! renders each part of the default look alone (`<model>_p<part>.png`, numbered as in parts.txt).
 //! CENSUS_POSES="Idle|Agent details|..." also renders the default look in each of those poses (a pose label of the
 //! loaded clips), as `<model>_pose_<label>.png`.
 
@@ -47,11 +48,12 @@ struct Shot {
 }
 
 fn render(cine: &RefCell<Cine>, l: &huss_zzz::mesh::Loaded, w: u32, h: u32) -> Option<Shot> {
-    render_pose(cine, l, w, h, None)
+    render_with(cine, l, w, h, None, None)
 }
 
-/// `pose`: the clip of that name (else the idle the app opens on).
-fn render_pose(cine: &RefCell<Cine>, l: &huss_zzz::mesh::Loaded, w: u32, h: u32, pose: Option<&str>) -> Option<Shot> {
+/// `pose`: the clip of that name (else the idle the app opens on). `only`: that part alone (the others hidden),
+/// framed as the whole model.
+fn render_with(cine: &RefCell<Cine>, l: &huss_zzz::mesh::Loaded, w: u32, h: u32, pose: Option<&str>, only: Option<usize>) -> Option<Shot> {
     let model = &l.model;
     cine.borrow_mut().set_model(model);
     let named: Vec<(&str, &huss_core::anim::Clip)> = l.clips.iter().map(|c| (c.name.as_str(), c)).collect();
@@ -68,7 +70,7 @@ fn render_pose(cine: &RefCell<Cine>, l: &huss_zzz::mesh::Loaded, w: u32, h: u32,
     {
         let mut c = cine.borrow_mut();
         for (i, p) in model.parts.iter().enumerate() {
-            c.set_part_visible(i, p.visible);
+            c.set_part_visible(i, p.visible && only.is_none_or(|o| o == i));
         }
         c.set_skin_matrices(rig.skin_matrices());
         c.set_morphed(rig.morphed());
@@ -157,11 +159,19 @@ fn main() {
                     if let Some(s) = &shot {
                         std::fs::write(dir.join(format!("{mname}_rep.png")), encode_png(&s.px, w, h).unwrap()).unwrap();
                     }
+                    // CENSUS_PARTS=1: each part alone too (`<model>_p<part>.png`), to tell which part is which
+                    if std::env::var_os("CENSUS_PARTS").is_some() {
+                        for pi in 0..l.model.parts.len() {
+                            if let Some(s) = render_with(&cine, &l, w, h, None, Some(pi)) {
+                                std::fs::write(dir.join(format!("{mname}_p{pi:02}.png")), encode_png(&s.px, w, h).unwrap()).unwrap();
+                            }
+                        }
+                    }
                     for p in std::env::var("CENSUS_POSES").unwrap_or_default().split('|').filter(|p| !p.is_empty()) {
                         if !l.clips.iter().any(|c| c.name.eq_ignore_ascii_case(p)) {
                             continue;
                         }
-                        if let Some(s) = render_pose(&cine, &l, w, h, Some(p)) {
+                        if let Some(s) = render_with(&cine, &l, w, h, Some(p), None) {
                             std::fs::write(dir.join(format!("{mname}_pose_{}.png", safe(p, 20))), encode_png(&s.px, w, h).unwrap()).unwrap();
                         }
                     }
