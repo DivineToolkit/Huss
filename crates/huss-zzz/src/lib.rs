@@ -23,6 +23,7 @@ pub mod material;
 pub mod cachetrim;
 pub mod replay;
 pub mod mesh;
+pub mod modelcache;
 pub mod source;
 mod texcache;
 pub mod zip;
@@ -625,7 +626,10 @@ impl Prepared {
                 let own = name_hint_in(&e.label, &self.source, &want.iter().collect::<Vec<_>>()).or_else(|| self.hint.clone());
                 let root = Path::new(&self.root);
                 let root = if self.root.to_lowercase().ends_with(".ini") { root.parent().unwrap_or(root) } else { root };
-                match replay::Mod::prepare(root, &self.source, &want, &unwanted, own.as_deref(), &e.label, &say) {
+                let mut t = std::time::Instant::now();
+                let prepared = replay::Mod::prepare(root, &self.source, &want, &unwanted, own.as_deref(), &e.label, &say);
+                replay::lap("load: replay prepared", &mut t);
+                match prepared {
                     Ok(m) => {
                         let m = std::sync::Arc::new(m);
                         self.replays.lock().unwrap_or_else(|e| e.into_inner()).insert(key, Some(m.clone()));
@@ -655,7 +659,9 @@ impl Prepared {
             Kind::Pack { inis, .. } => inis.iter().collect(),
             _ => Vec::new(),
         };
+        let mut t = std::time::Instant::now();
         let lacking = missing_files(&self.source, &inis);
+        replay::lap("load: missing files", &mut t);
         let mut l = self.load_look_as_is(id, step, look)?;
         if let Some(n) = lacking {
             l.warnings.insert(0, n);

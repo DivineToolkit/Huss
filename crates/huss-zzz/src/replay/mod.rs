@@ -201,6 +201,7 @@ impl Mod {
         }
         // what XXMI loads: every ini of the folder but the other models' and the switched-off ones
         let all: Vec<String> = source.files().iter().filter(|f| f.to_lowercase().ends_with(".ini") && !f.to_lowercase().ends_with("desktop.ini") && !disabled(f)).cloned().collect();
+        let mut t0 = Instant::now();
         let mut unwanted: Vec<String> = unwanted.iter().filter(|u| !want.contains(u) && all.contains(u)).cloned().collect();
         let read = |f: &String| source.read(f).map(|b| String::from_utf8_lossy(&b).into_owned()).map_err(|e| format!("{f}: {e}"));
         // a shared library the mod brings along (RabbitFX in its archive) is loaded with it, as in the game
@@ -210,10 +211,12 @@ impl Mod {
             unwanted.retain(|u| read(u).ok().and_then(|t| crate::mesh::ini_namespace(&t)).is_none_or(|ns| !calls.contains(&ns.trim().trim_start_matches('\\').split('\\').next().unwrap_or("").to_lowercase())));
         }
         let loaded: Vec<String> = all.iter().filter(|f| !unwanted.contains(f)).cloned().collect();
+        lap("prepare: inis listed", &mut t0);
         let (exclude, hide) = match exclusions(&unwanted, &loaded) {
             Ok(x) => (x, Vec::new()),
             Err(_) => (Vec::new(), unwanted.clone()),
         };
+        lap("prepare: exclusions", &mut t0);
         let mut tl = Instant::now();
         let mut texts: Vec<(String, String)> = Vec::new();
         for f in &loaded {
@@ -356,6 +359,14 @@ impl Mod {
                 f(s)
             }
         };
+        // built before from this capture: read back
+        if crate::modelcache::enabled() && out.join("capture.json").is_file() {
+            let t = Instant::now();
+            if let Some(l) = crate::modelcache::read(&self.cache_slot(&out)) {
+                note(&format!("{} ({}): kept model read, {} presses; {} ms; total {} ms", self.name, self.agent, presses.len(), t.elapsed().as_millis(), t0.elapsed().as_millis()));
+                return Ok(l);
+            }
+        }
         let mut how = "cached";
         let (mut t_open, mut t_keys, mut t_cap) = (0, 0, 0);
         // the game's pictures and rig are read while XXMI runs the mod
@@ -394,6 +405,21 @@ impl Mod {
         let mut l = got?;
         if let Some(n) = fx_note {
             l.warnings.insert(0, n);
+        }
+        // kept on disk (in the background) for the next time this look is opened; the stamp is taken now, after the
+        // build (which may have pulled the agent's rig out of the game)
+        if crate::modelcache::enabled() {
+            let tw = Instant::now();
+            let wire = huss_core::wire::Wire::from_model(std::mem::take(&mut l.model));
+            lap("model split", &mut tw.clone());
+            let slot = self.cache_slot(&out);
+            let (w, clips, agent, warnings, links) = (wire.clone(), l.clips.clone(), l.agent.clone(), l.warnings.clone(), l.links.clone());
+            std::thread::spawn(move || {
+                let t = Instant::now();
+                crate::modelcache::write(&slot, &w, &clips, &agent, &warnings, &links);
+                lap("model kept", &mut t.clone());
+            });
+            l.wire = Some(wire);
         }
         note(&format!(
             "{} ({}): {how}, {} presses; open {t_open} ms, keys {t_keys} ms, capture {t_cap} ms, model {} ms; total {} ms; {} parts",
@@ -465,6 +491,24 @@ impl Mod {
     fn result_dir(&self, presses: &[Vec<u8>]) -> PathBuf {
         let flat: Vec<u8> = presses.iter().flat_map(|p| p.iter().copied().chain([0])).collect();
         table::replay_dir().join("results").join(&self.key).join(format!("{:016x}", hash64(&[&flat])))
+    }
+
+    /// Where the model built from capture `out` is kept, and the stamp of what it is built from: this build of
+    /// Huss, the capture, the game's table and the scene made from it, the agent's rig and files (any of them
+    /// changed builds again).
+    fn cache_slot(&self, out: &Path) -> crate::modelcache::Slot {
+        use crate::modelcache::{build_stamp, file_stamp, tree_stamp};
+        let rig = crate::gamerig::find(&self.agent).map_or_else(|| "-".to_string(), |d| tree_stamp(&d));
+        let stamp = format!(
+            "{}|{}|capture {}|table {}|scene {}|rig {rig}|agent {}",
+            build_stamp(),
+            self.agent,
+            file_stamp(&out.join("capture.json")),
+            file_stamp(&self.table_dir.join("table.json")),
+            file_stamp(&self.scene),
+            tree_stamp(&crate::library::agent_dir(&self.agent))
+        );
+        crate::modelcache::Slot { file: out.join("model.hwc"), pictures: out.parent().unwrap_or(out).join("pictures"), stamp }
     }
 
     /// Runs the mod in XXMI to the look and captures it into `out`: (open, keys, capture) ms. The helper keeps the mod
@@ -678,9 +722,31 @@ pub fn wait_warm() {
 /// Profiling lap, printed when HUSS_REPLAY_PROFILE is set.
 pub fn lap(what: &str, t: &mut Instant) {
     if std::env::var_os("HUSS_REPLAY_PROFILE").is_some() {
-        eprintln!("[prof] {what}: {} ms", t.elapsed().as_millis());
+        prof(&format!("{what}: {} ms", t.elapsed().as_millis()));
     }
     *t = Instant::now();
+}
+
+/// A profiling line (HUSS_REPLAY_PROFILE set): appended to the file it names when it names one (a path), else
+/// printed. Each line says how long after the first one it came.
+pub fn prof(line: &str) {
+    let Some(v) = std::env::var_os("HUSS_REPLAY_PROFILE") else { return };
+    static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    let line = format!("[prof] {line} (at {} ms)", START.get_or_init(Instant::now).elapsed().as_millis());
+    if v.to_string_lossy().contains(['/', '\\']) {
+        use std::io::Write;
+        // opened once and kept open: opening a file per line cost tens of ms each (the virus scanner looks at it)
+        static FILE: std::sync::Mutex<Option<std::fs::File>> = std::sync::Mutex::new(None);
+        let mut f = FILE.lock().unwrap_or_else(|e| e.into_inner());
+        if f.is_none() {
+            *f = std::fs::OpenOptions::new().create(true).append(true).open(std::path::PathBuf::from(&v)).ok();
+        }
+        if let Some(f) = f.as_mut() {
+            let _ = writeln!(f, "{line}");
+        }
+    } else {
+        eprintln!("{line}");
+    }
 }
 
 /// Trims the replay cache to `budget` bytes: whole models' captures (`results\\<model>`) and zips unpacked for XXMI

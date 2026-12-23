@@ -351,7 +351,7 @@ impl Builder {
         for (p, n) in self.model.parts.iter_mut().zip(nice_names(&names)) {
             p.name = n;
         }
-        Ok(Loaded { agent: self.agent.clone(), model: self.model, warnings: self.warnings, clips, links: self.links })
+        Ok(Loaded { agent: self.agent.clone(), model: self.model, warnings: self.warnings, clips, links: self.links, wire: None })
     }
 }
 
@@ -452,6 +452,8 @@ pub struct Loaded {
     pub agent: Option<String>,
     /// Each set of vertex buffers read, as (positions, texture coordinates, skinning) resource names.
     pub links: Vec<(String, Option<String>, Option<String>)>,
+    /// The model split for sending, when it was kept on disk or is being kept (modelcache); `model` is then empty.
+    pub wire: Option<huss_core::wire::Wire>,
 }
 
 /// Names for the Parts list: the agent's name they all start with goes ("BelleBodyA" -> "Body A"), words are

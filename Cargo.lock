@@ -2148,6 +2148,7 @@ dependencies = [
  "texture2ddecoder",
  "unrar",
  "ureq",
+ "zstd",
  "zune-jpeg",
 ]
 
