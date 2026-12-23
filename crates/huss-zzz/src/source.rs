@@ -361,6 +361,8 @@ fn unpack_here(path: &Path, dir: &Path) -> Result<(), String> {
 /// Written in an unpacked folder once it is whole. Renamed when the unpacking changes: a folder an older Huss left
 /// (tar, which skipped what it could not name) is unpacked again.
 const UNPACKED: &str = ".done-2";
+/// The marker of a whole unpacked folder (its date is the folder's last use, for `cachetrim`).
+pub(crate) const UNPACKED_MARK: &str = UNPACKED;
 
 fn unpack(path: &Path) -> io::Result<PathBuf> {
     let meta = std::fs::metadata(path)?;
@@ -372,6 +374,8 @@ fn unpack(path: &Path) -> io::Result<PathBuf> {
     }
     let dir = crate::library::cache_dir().join("unpacked").join(format!("{h:016x}"));
     if dir.join(UNPACKED).is_file() {
+        // used now: the cache keeps it over older ones
+        let _ = std::fs::write(dir.join(UNPACKED), b"");
         return Ok(dir);
     }
     let _ = std::fs::remove_dir_all(&dir);

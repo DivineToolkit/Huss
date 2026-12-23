@@ -20,6 +20,7 @@ pub mod ini;
 mod jobs;
 pub mod library;
 pub mod material;
+pub mod cachetrim;
 pub mod replay;
 pub mod mesh;
 pub mod source;
@@ -700,7 +701,29 @@ mod tests {
         }
     }
 
-    fn scratch(name: &str, files: &[(&str, &[u8])]) -> std::path::PathBuf {
+    /// A test's folder of files, removed when it goes out of scope (also when the test fails).
+    struct Scratch(std::path::PathBuf);
+
+    impl std::ops::Deref for Scratch {
+        type Target = Path;
+        fn deref(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl AsRef<Path> for Scratch {
+        fn as_ref(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn scratch(name: &str, files: &[(&str, &[u8])]) -> Scratch {
         let dir = std::env::temp_dir().join(format!("huss-zzz-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         for (f, b) in files {
@@ -708,7 +731,7 @@ mod tests {
             std::fs::create_dir_all(p.parent().unwrap()).unwrap();
             std::fs::write(p, b).unwrap();
         }
-        dir
+        Scratch(dir)
     }
 
     #[test]

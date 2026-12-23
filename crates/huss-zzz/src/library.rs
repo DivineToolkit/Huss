@@ -136,8 +136,12 @@ pub fn match_agent(hashes: &[String]) -> Option<(&'static str, &'static Agent)> 
     best.map(|(_, n, a)| (n, a))
 }
 
-/// `%LOCALAPPDATA%\SkinShot Studio\zzz`, next to Deadlock's cache.
+/// `%LOCALAPPDATA%\SkinShot Studio\zzz`, next to Deadlock's cache; `HUSS_ZZZ_CACHE` puts it elsewhere (tests and
+/// tools keep it off the system drive). Kept to a size by `cachetrim`.
 pub fn cache_dir() -> PathBuf {
+    if let Some(d) = std::env::var_os("HUSS_ZZZ_CACHE").filter(|v| !v.is_empty()) {
+        return PathBuf::from(d);
+    }
     let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
     base.join("SkinShot Studio").join("zzz")
 }
@@ -226,6 +230,7 @@ pub fn ensure_files(name: &str, files: &[String], step: &dyn Fn(&str)) -> Result
     let agent = ix.agents.get(name).ok_or_else(|| format!("{name} is not in the character list"))?;
     let dir = cache_dir().join("agents").join(name);
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    crate::cachetrim::touch(&dir);
     let lock = agent_lock(name);
     let _held = lock.lock().unwrap_or_else(|e| e.into_inner());
     let size_of = |f: &str| agent.files.iter().find(|(g, _)| g == f).map(|(_, s)| *s);
