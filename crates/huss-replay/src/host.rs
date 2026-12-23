@@ -98,9 +98,12 @@ const PROXY_SLOTS: usize = 160;
 
 thread_local! {
     static CAP: RefCell<Option<Capture>> = const { RefCell::new(None) };
-    /// The host's colour draw in progress (draw table index), -1 outside them.
+    /// The host's colour draw in progress (draw table index), -1 outside them, `SKIN_PASS` in the skinning pass.
     static CURRENT: std::cell::Cell<i32> = const { std::cell::Cell::new(-1) };
 }
+
+/// `CURRENT` while the skinning pass runs (its stream-output draws, the mod's own among them).
+const SKIN_PASS: i32 = -2;
 
 fn real_slot(slot: usize) -> (*mut c_void, usize) {
     let real = REAL_CTX.load(Ordering::SeqCst);
@@ -235,6 +238,11 @@ struct CapDraw {
     ps: Vec<(u32, usize)>,
     /// Colour writes on (a draw with its blend state masking every channel draws nothing visible).
     color: bool,
+    /// The blend stream (buffer, stride, offset) of the skinning draw that wrote this draw's vb0, when it is not the
+    /// vb2 bound here: the weights that skinned these vertices (an older export binds the mod's blend buffer only in
+    /// the skinning pass, on the position buffer's hash, so the colour draw still has the game's at vb2).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    skin_blend: Option<(usize, u32, u32)>,
 }
 
 #[derive(Serialize)]
@@ -275,11 +283,14 @@ struct Capture {
     pending_buf: Vec<(usize, ID3D11Buffer)>,
     pending_tex: Vec<(usize, ID3D11Texture2D, D3D11_TEXTURE2D_DESC, usize)>,
     errors: Vec<String>,
+    /// The skinning pass's draws: stream-output target (by pointer) -> the blend stream it read (buffer, stride,
+    /// offset of its first vertex). Not copied here: the colour draw that reads the target takes it.
+    skinned: HashMap<usize, (ID3D11Buffer, u32, u32)>,
 }
 
 fn record(this: *mut c_void, indexed: bool, count: u32, start: u32, base: i32) {
     let host_draw = CURRENT.with(|c| c.get());
-    if host_draw < 0 {
+    if host_draw < 0 && host_draw != SKIN_PASS {
         return;
     }
     CAP.with(|cap| {
@@ -288,8 +299,20 @@ fn record(this: *mut c_void, indexed: bool, count: u32, start: u32, base: i32) {
         unsafe {
             let Some(ctx) = ID3D11DeviceContext::from_raw_borrowed(&this) else { return };
             let topology = ctx.IAGetPrimitiveTopology().0;
-            // the skinning pass (stream output, points) is not a draw of the picture
-            if topology != D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST.0 {
+            // the skinning pass (stream output, points) is not a draw of the picture: what it read is kept, for the
+            // colour draws that read what it wrote
+            if host_draw == SKIN_PASS {
+                let mut so: [Option<ID3D11Buffer>; 1] = [None];
+                ctx.SOGetTargets(Some(&mut so));
+                let mut vbs: [Option<ID3D11Buffer>; 1] = [None];
+                let (mut stride, mut offset) = (0u32, 0u32);
+                ctx.IAGetVertexBuffers(2, 1, Some(vbs.as_mut_ptr()), Some(&mut stride), Some(&mut offset));
+                if let ([Some(t)], [Some(b)]) = (so, vbs) {
+                    cap.skinned.insert(t.as_raw() as usize, (b, stride, offset + start * stride));
+                }
+                return;
+            }
+            if host_draw < 0 || topology != D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST.0 {
                 return;
             }
             let Ok(dev) = ctx.GetDevice() else { return };
@@ -301,6 +324,10 @@ fn record(this: *mut c_void, indexed: bool, count: u32, start: u32, base: i32) {
             for i in 0..4 {
                 vb.push(vbs[i].as_ref().map(|b| (cap.buffer(&dev, ctx, b), strides[i], offsets[i])));
             }
+            let skin_blend = match vbs[0].as_ref().and_then(|b| cap.skinned.get(&(b.as_raw() as usize))).cloned() {
+                Some((b, s, o)) if vbs[2].as_ref().is_none_or(|v| v.as_raw() != b.as_raw()) => Some((cap.buffer(&dev, ctx, &b), s, o)),
+                _ => None,
+            };
             let ib = if indexed {
                 let mut b: Option<ID3D11Buffer> = None;
                 let mut f = DXGI_FORMAT(0);
@@ -328,7 +355,7 @@ fn record(this: *mut c_void, indexed: bool, count: u32, start: u32, base: i32) {
                 b.GetDesc(&mut d);
                 d.RenderTarget[0].RenderTargetWriteMask != 0
             }).unwrap_or(true);
-            cap.draws.push(CapDraw { host_draw, indexed, count, start, base, topology, vb, ib, ps, color });
+            cap.draws.push(CapDraw { host_draw, indexed, count, start, base, topology, vb, ib, ps, color, skin_blend });
         }
     });
 }
@@ -1438,7 +1465,9 @@ impl Host {
                     }
                     ctx.PSSetShader(None, None);
                     ctx.SOSetTargets(1, Some([Some(c.draw.clone())].as_ptr()), Some([0u32].as_ptr()));
+                    CURRENT.with(|x| x.set(SKIN_PASS));
                     ctx.Draw(c.vcount, 0);
+                    CURRENT.with(|x| x.set(-1));
                     let none: [Option<ID3D11Buffer>; 1] = [None];
                     ctx.SOSetTargets(1, Some(none.as_ptr()), Some([0u32].as_ptr()));
                     ctx.GSSetShader(None, None);
@@ -1567,7 +1596,7 @@ impl Host {
             *c.borrow_mut() = Some(Capture {
                 out: out.into(), draws: Vec::new(), buffers: Vec::new(), buf_ix: HashMap::new(), textures: Vec::new(), tex_ix: HashMap::new(), table_tex, scene_bufs, dummy: unsafe { self.dummy.GetResource() }.map(|r| r.as_raw() as usize).unwrap_or(0),
                 tex_dir: if tex_dir.is_empty() { std::path::Path::new(out).join("tex") } else { tex_dir.into() }, known: std::mem::take(&mut self.known_tex),
-                pending_buf: Vec::new(), pending_tex: Vec::new(), errors: Vec::new(),
+                pending_buf: Vec::new(), pending_tex: Vec::new(), errors: Vec::new(), skinned: HashMap::new(),
             })
         });
         let r = unsafe { self.frame(&[]) };

@@ -24,6 +24,16 @@ struct CapDraw {
     ib: Option<(usize, u32, u32)>,
     ps: Vec<(u32, usize)>,
     color: bool,
+    /// The blend stream of the skinning draw that wrote vb0, when it is not vb2 (see the helper's `CapDraw`).
+    #[serde(default)]
+    skin_blend: Option<(usize, u32, u32)>,
+}
+
+/// The blend stream a colour draw's vertices were skinned with: the skinning pass's when it bound one other than vb2
+/// (an older export binds its blend buffer there only; the colour draw keeps the game's at vb2, which belongs to
+/// another mesh: too short and the mod's vertices past its end get no weights, too long and they get another mesh's).
+fn blend_stream(d: &CapDraw) -> Option<(usize, u32, u32)> {
+    d.skin_blend.or(d.vb.get(2).copied().flatten())
 }
 
 #[derive(Deserialize)]
@@ -214,6 +224,8 @@ pub fn build(dir: &Path, inp: &Inputs, name: &str, step: Option<Box<dyn Fn(&str)
     let mut sets: HashMap<(usize, u32, Option<usize>, Option<usize>), Option<(u32, u32)>> = HashMap::new();
     let mut used_names: HashMap<String, u32> = HashMap::new();
     let mut face_from_mod = false;
+    // the renderers the rig has no mesh of that drew something kept here, with the comp they drew it as
+    let mut table_only: HashMap<String, String> = HashMap::new();
     let total = cap.draws.len();
     for (n, d) in cap.draws.iter().enumerate() {
         if n % 8 == 0 {
@@ -230,7 +242,8 @@ pub fn build(dir: &Path, inp: &Inputs, name: &str, step: Option<Box<dyn Fn(&str)
             continue;
         }
         let vb1 = d.vb.get(1).copied().flatten();
-        let vb2 = d.vb.get(2).copied().flatten();
+        // the weights: those the skinning pass read for these vertices
+        let vb2 = blend_stream(d);
         // the game's own face: the rig gives it, with the colour map this draw binds: the mod's when it swaps it, else
         // the game's from the draw table
         if face && game(d) {
@@ -308,6 +321,9 @@ pub fn build(dir: &Path, inp: &Inputs, name: &str, step: Option<Box<dyn Fn(&str)
             }
         };
         let Some((first, vcount)) = set else { continue };
+        if let Some(c) = comp.filter(|c| !rig_renderers.contains(c.group.as_str())) {
+            table_only.entry(c.group.clone()).or_insert_with(|| c.name.clone());
+        }
         // which renderer drew these vertices (a set drawn by two is neither's)
         if let (Some(c), Some(&g)) = (comp, b.group.get(first as usize)) {
             let r = b.renderer.entry(g).or_insert_with(|| c.group.clone());
@@ -359,7 +375,23 @@ pub fn build(dir: &Path, inp: &Inputs, name: &str, step: Option<Box<dyn Fn(&str)
     if b.model.parts.is_empty() {
         return Err("XXMI drew nothing of the character".into());
     }
+    for (group, comp) in table_only {
+        if let Ok(bytes) = std::fs::read(Table::bin(inp.table_dir, &comp, "bones")) {
+            b.table_bones.insert(group, table_bones(&bytes));
+        }
+    }
     b.finish()
+}
+
+/// A comp's `bones` file: per bone its Unity path hash and bind pose (3x4 rows), 52 bytes each.
+fn table_bones(bytes: &[u8]) -> Vec<(u32, [f32; 12])> {
+    bytes
+        .chunks_exact(52)
+        .map(|c| {
+            let f = |k: usize| f32::from_le_bytes(c[4 + k * 4..8 + k * 4].try_into().unwrap());
+            (u32::from_le_bytes(c[0..4].try_into().unwrap()), std::array::from_fn(f))
+        })
+        .collect()
 }
 
 /// The object names a mod's inis give its draws: the `; Name` comment XXMI Tools writes above each `drawindexed`,
@@ -427,6 +459,15 @@ mod tests {
         // the same channels with halves widened
         assert_eq!(uv_layout(Some(&c), 52), ((4, false), Some(0)));
         assert_eq!(uv_layout(None, 20), ((4, true), Some(0)));
+    }
+
+    #[test]
+    fn weights_come_from_the_skinning_pass_when_it_bound_its_own() {
+        let draw = |extra: &str| -> CapDraw { serde_json::from_str(&format!(r#"{{"host_draw":0,"indexed":true,"count":3,"start":0,"base":0,"vb":[[1,40,0],[2,8,0],[3,32,0]],"ib":null,"ps":[],"color":true{extra}}}"#)).unwrap() };
+        // an older export: its blend buffer (7) bound in the skinning pass only, the game's (3) left at vb2
+        assert_eq!(blend_stream(&draw(r#","skin_blend":[7,32,64]"#)), Some((7, 32, 64)));
+        // the usual case: the helper records none, vb2 holds the weights
+        assert_eq!(blend_stream(&draw("")), Some((3, 32, 0)));
     }
 
     #[test]
