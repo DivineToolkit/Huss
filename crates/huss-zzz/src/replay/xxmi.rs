@@ -212,6 +212,21 @@ pub fn install_mod(sandbox: &Path, mod_dir: &Path, exclude: &[String]) -> Result
     std::fs::write(sandbox.join("d3dx.ini"), sandbox_ini(&base, exclude)).map_err(|e| e.to_string())
 }
 
+/// Links the shared libraries `libs` (folders of the player's own XXMI Mods) into the sandbox's Mods as
+/// `huss-lib-<n>`, and takes away the ones linked for the mod before.
+pub fn link_libs(sandbox: &Path, libs: &[PathBuf]) -> Result<(), String> {
+    let mods = sandbox.join("Mods");
+    for e in std::fs::read_dir(&mods).into_iter().flatten().flatten() {
+        if e.file_name().to_string_lossy().starts_with("huss-lib-") {
+            clear_link(&e.path())?;
+        }
+    }
+    for (n, lib) in libs.iter().enumerate() {
+        junction(&mods.join(format!("huss-lib-{n}")), lib)?;
+    }
+    Ok(())
+}
+
 fn junction(link: &Path, target: &Path) -> Result<(), String> {
     // cmd wants backslashes
     let win = |p: &Path| p.to_string_lossy().replace('/', "\\");

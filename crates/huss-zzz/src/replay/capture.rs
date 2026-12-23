@@ -61,6 +61,8 @@ pub struct Inputs<'a> {
     /// The mod's object names by (index count, first index) of its `drawindexed` lines.
     pub names: &'a HashMap<(u32, u32), String>,
     pub agent: &'a str,
+    /// Take the game's draws alone as the model (a mod that only adds an effect to them).
+    pub game_only: bool,
 }
 
 fn f16(h: u16) -> f32 {
@@ -179,7 +181,7 @@ pub fn build(dir: &Path, inp: &Inputs, name: &str, step: Option<Box<dyn Fn(&str)
     let scene_buf = |i: usize| cap.buffers.get(i).is_some_and(|b| b.scene);
     let game = |d: &CapDraw| d.ib.is_none_or(|ib| scene_buf(ib.0)) && d.vb.get(1).copied().flatten().is_none_or(|v| scene_buf(v.0));
     let mod_tex = |d: &CapDraw| d.ps.iter().any(|p| cap.textures.get(p.1).is_some_and(|t| t.table.is_none()));
-    if cap.buffers.iter().any(|b| b.scene) && !cap.draws.iter().any(|d| d.color && (!game(d) || mod_tex(d))) {
+    if !inp.game_only && cap.buffers.iter().any(|b| b.scene) && !cap.draws.iter().any(|d| d.color && (!game(d) || mod_tex(d))) {
         return Err("XXMI drew nothing of the mod (none of its overrides matched the game's draws)".into());
     }
     let comps: HashMap<&str, &Comp> = inp.table.comps.iter().map(|c| (c.name.as_str(), c)).collect();

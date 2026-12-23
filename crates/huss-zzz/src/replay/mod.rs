@@ -9,6 +9,7 @@
 pub mod capture;
 pub mod helper;
 pub mod keys;
+mod libs;
 pub mod table;
 pub mod xxmi;
 
@@ -67,6 +68,11 @@ pub struct Mod {
     scene_draws: Vec<usize>,
     scene_textures: Vec<String>,
     names: HashMap<(u32, u32), String>,
+    /// The player's own copies of the shared libraries the mod calls (`libs`), linked into the sandbox with it.
+    libs: Vec<PathBuf>,
+    /// The libraries it calls, as it writes them, and those of them found nowhere.
+    calls: Vec<String>,
+    missing_libs: Vec<String>,
 }
 
 /// The folder XXMI loads the mod from: the mod's own folder, or the folder a .rar or .7z was unpacked into (both used
@@ -194,7 +200,14 @@ impl Mod {
         }
         // what XXMI loads: every ini of the folder but the other models' and the switched-off ones
         let all: Vec<String> = source.files().iter().filter(|f| f.to_lowercase().ends_with(".ini") && !f.to_lowercase().ends_with("desktop.ini") && !disabled(f)).cloned().collect();
-        let unwanted: Vec<String> = unwanted.iter().filter(|u| !want.contains(u) && all.contains(u)).cloned().collect();
+        let mut unwanted: Vec<String> = unwanted.iter().filter(|u| !want.contains(u) && all.contains(u)).cloned().collect();
+        let read = |f: &String| source.read(f).map(|b| String::from_utf8_lossy(&b).into_owned()).map_err(|e| format!("{f}: {e}"));
+        // a shared library the mod brings along (RabbitFX in its archive) is loaded with it, as in the game
+        let kept: Vec<(String, String)> = all.iter().filter(|f| !unwanted.contains(f)).map(|f| read(f).map(|t| (f.clone(), t))).collect::<Result<_, _>>()?;
+        let calls = libs::referenced(&kept);
+        if !calls.is_empty() {
+            unwanted.retain(|u| read(u).ok().and_then(|t| crate::mesh::ini_namespace(&t)).is_none_or(|ns| !calls.contains(&ns.trim().trim_start_matches('\\').split('\\').next().unwrap_or("").to_lowercase())));
+        }
         let loaded: Vec<String> = all.iter().filter(|f| !unwanted.contains(f)).cloned().collect();
         let (exclude, hide) = match exclusions(&unwanted, &loaded) {
             Ok(x) => (x, Vec::new()),
@@ -203,8 +216,29 @@ impl Mod {
         let mut tl = Instant::now();
         let mut texts: Vec<(String, String)> = Vec::new();
         for f in &loaded {
-            let bytes = source.read(f).map_err(|e| format!("{f}: {e}"))?;
-            texts.push((f.clone(), String::from_utf8_lossy(&bytes).into_owned()));
+            match kept.iter().find(|k| &k.0 == f) {
+                Some(k) => texts.push(k.clone()),
+                None => texts.push((f.clone(), read(f)?)),
+            }
+        }
+        // the libraries it calls that neither it nor XXMI's own files have: the player's own copy, else none
+        let (mut lib_dirs, mut missing_libs, mut call_names) = (Vec::new(), Vec::new(), Vec::new());
+        let calls: Vec<String> = libs::referenced(&texts).into_iter().collect();
+        if !calls.is_empty() {
+            let own = libs::provided(&texts);
+            let xxmi_dir = xxmi::installed();
+            let sandbox_dir = table::replay_dir().join("xxmi");
+            let core = libs::core(if sandbox_dir.join("Core").is_dir() { &sandbox_dir } else { xxmi_dir.as_deref().unwrap_or(&sandbox_dir) });
+            for ns in calls.iter().filter(|n| !core.contains(*n)) {
+                call_names.push(libs::written(&texts, ns));
+                if own.contains(ns) {
+                    continue;
+                }
+                match xxmi_dir.as_deref().and_then(|x| libs::installed(x, ns)) {
+                    Some(d) => lib_dirs.push(d),
+                    None => missing_libs.push(libs::written(&texts, ns)),
+                }
+            }
         }
         // the agent: the model's own inis say, else the mod's names
         let agent = want
@@ -226,7 +260,12 @@ impl Mod {
             .flat_map(|(_, t)| t.lines().filter_map(|l| l.trim().strip_prefix("hash").or_else(|| l.trim().strip_prefix("Hash")).and_then(|r| r.trim_start().strip_prefix('='))).map(|h| h.trim().to_lowercase()).collect::<Vec<_>>())
             .collect();
         let hits = |c: &table::Comp| c.hash.all().filter(|h| mod_hashes.contains(*h)).count();
-        if !table.comps.iter().any(|c| hits(c) > 0) {
+        // a mod that only swaps some of the agent's textures (`hash` = a game texture's) is the agent's too: XXMI puts
+        // its pictures on the game's own draws
+        let textures_hit = || {
+            crate::library::index().agents.get(&agent).is_some_and(|a| a.components.iter().flat_map(|c| c.textures.iter().flat_map(|t| t.values())).any(|h| mod_hashes.contains(&h.to_lowercase())))
+        };
+        if !table.comps.iter().any(|c| hits(c) > 0) && !textures_hit() {
             return Err(format!("none of the mod's hashes are {agent}'s in this game version"));
         }
         // each renderer's mesh copy: the one the mod's hashes name most, else the one the game binds with no mod; an
@@ -271,12 +310,14 @@ impl Mod {
             }
             let ex = format!("{}|{}", exclude.join("|"), hide.join("|"));
             parts.push(ex.as_bytes());
+            let linked: String = lib_dirs.iter().map(|d: &PathBuf| d.to_string_lossy().into_owned() + "|").collect();
+            parts.push(linked.as_bytes());
             format!("{:016x}", hash64(&parts))
         };
         lap("prepare: scene and toggles", &mut tl);
         let dir = mod_dir(root, source, &texts)?;
         lap("prepare: mod dir", &mut tl);
-        Ok(Mod { name: name.to_string(), key, dir, exclude, hide, inis, toggles, agent, table_dir, table, scene, scene_draws, scene_textures, names })
+        Ok(Mod { name: name.to_string(), key, dir, exclude, hide, inis, toggles, agent, table_dir, table, scene, scene_draws, scene_textures, names, libs: lib_dirs, calls: call_names, missing_libs })
     }
 
     /// The model with `look` (toggle var -> value; see `toggles`), from the cache when this look was replayed before.
@@ -314,14 +355,31 @@ impl Mod {
             Ok(held)
         })?;
         let t = Instant::now();
-        let inp = capture::Inputs { table: &self.table, table_dir: &self.table_dir, scene_draws: &self.scene_draws, scene_textures: &self.scene_textures, names: &self.names, agent: &self.agent };
-        let got = capture::build(&out, &inp, &self.name, step);
+        let mut inp = capture::Inputs { table: &self.table, table_dir: &self.table_dir, scene_draws: &self.scene_draws, scene_textures: &self.scene_textures, names: &self.names, agent: &self.agent, game_only: false };
+        let mut got = capture::build(&out, &inp, &self.name, step);
+        // a mod that only adds a library's effect (a glow) to the game's draws: the character as the game draws it
+        let mut fx_note = None;
+        if !self.calls.is_empty() && got.as_ref().err().is_some_and(|e| e.contains("drew nothing of the mod")) {
+            inp.game_only = true;
+            got = capture::build(&out, &inp, &self.name, None);
+            fx_note = Some(match &self.missing_libs[..] {
+                [] => format!("This mod adds an effect through {} that Huss cannot show, so the character is shown without it.", self.calls.join(" and ")),
+                m => format!(
+                    "This mod's effect comes from {}, a shared mod that is not in your XXMI Mods folder, so the character is shown without it. Put {} into XXMI's Mods folder to see it.",
+                    m.join(" and "),
+                    if m.len() == 1 { "it" } else { "them" }
+                ),
+            });
+        }
         drop(held);
         if got.is_err() {
             // a capture that does not make a model is not kept
             let _ = std::fs::remove_dir_all(&out);
         }
-        let l = got?;
+        let mut l = got?;
+        if let Some(n) = fx_note {
+            l.warnings.insert(0, n);
+        }
         note(&format!(
             "{} ({}): {how}, {} presses; open {t_open} ms, keys {t_keys} ms, capture {t_cap} ms, model {} ms; total {} ms; {} parts",
             self.name,
@@ -427,6 +485,7 @@ impl Mod {
                         } else {
                             xxmi::install_view(&sandbox, &self.dir, &self.hide)?;
                         }
+                        xxmi::link_libs(&sandbox, &self.libs)?;
                     }
                     let t = Instant::now();
                     s.call(serde_json::json!({ "op": "open", "scene": self.scene, "reload": true }), Duration::from_secs(240))?;
