@@ -28,7 +28,15 @@ fn main() {
         unsafe { std::env::set_var("HUSS_ZZZ_REPLAY", "1") };
         let t = Instant::now();
         match prep.load_look(0, None, &none) {
-            Ok(l) => println!("  replay, first look: {} ms, {} parts", t.elapsed().as_millis(), l.model.parts.len()),
+            Ok(l) => {
+                println!("  replay, first look: {} ms, {} parts", t.elapsed().as_millis(), l.model.parts.len());
+                for p in &l.model.parts {
+                    println!("    part {:?}: {} indices, {} vertices{}", p.name, p.index_count, p.vertex_count, if p.visible { "" } else { " (hidden)" });
+                }
+                for w in &l.warnings {
+                    println!("    warning: {w}");
+                }
+            }
             Err(e) => println!("  replay failed in {} ms: {e}", t.elapsed().as_millis()),
         }
         let looks = prep.looks(0);

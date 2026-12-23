@@ -524,6 +524,11 @@ pub fn object_name(c: &str) -> Option<String> {
     } else {
         c
     };
+    // older XXMI Tools: "CaesarHairA-vb0=6de24342.txt.001 (1490)", the object and the dump it came from
+    let c = match c.split_once("-vb0=").or_else(|| c.split_once("-ib=")) {
+        Some((name, _)) if !name.is_empty() && !name.contains(char::is_whitespace) => name,
+        _ => c,
+    };
     // (a sentence is a note to the modder, not a name: "Add slot check here to ...")
     if c.is_empty() || c.contains("---") || c.contains('=') || c.chars().count() > 48 || c.split_whitespace().count() > 6 {
         return None;
@@ -726,6 +731,7 @@ mod tests {
         assert_eq!(object_name("Add slot check here to compatible with ZZMI if you manually add more ps slot replace."), None);
         assert_eq!(object_name("Modding Studio: end"), None);
         assert_eq!(object_name("Belt.001").as_deref(), Some("Belt.001"));
+        assert_eq!(object_name("CaesarHairA-vb0=6de24342.txt.001 (1490)").as_deref(), Some("CaesarHairA"));
     }
 
     #[test]

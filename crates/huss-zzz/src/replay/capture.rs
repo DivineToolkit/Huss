@@ -281,10 +281,16 @@ pub fn build(dir: &Path, inp: &Inputs, name: &str, step: Option<Box<dyn Fn(&str)
             let wide = fmt == 42; // R32_UINT, else R16_UINT
             let w = if wide { 4 } else { 2 };
             let s = ioff as usize + d.start as usize * w;
-            let e = s + d.count as usize * w;
+            let mut e = s + d.count as usize * w;
+            // a count past the end of the buffer (a mod's `drawindexed` left from an older export): the GPU reads
+            // zeros there, triangles of nothing, so the draw is what the buffer holds
             if e > ibytes.len() {
-                b.warnings.push(format!("replay: a draw reads past its index buffer ({} > {})", e, ibytes.len()));
-                continue;
+                let whole = ibytes.len().saturating_sub(s) / (3 * w) * (3 * w);
+                if whole == 0 {
+                    b.warnings.push(format!("replay: a draw starts past its index buffer ({s} > {})", ibytes.len()));
+                    continue;
+                }
+                e = s + whole;
             }
             ibytes[s..e]
                 .chunks_exact(w)
@@ -317,25 +323,40 @@ pub fn build(dir: &Path, inp: &Inputs, name: &str, step: Option<Box<dyn Fn(&str)
 }
 
 /// The object names a mod's inis give its draws: the `; Name` comment XXMI Tools writes above each `drawindexed`,
-/// by (index count, first index).
+/// by (index count, first index). A draw with no such comment is named after its section, when the section holds that
+/// one draw ("TextureOverrideCaesarHairA" -> "CaesarHairA"), as the ini reader names it.
 pub fn object_names(inis: &[super::keys::ModIni]) -> HashMap<(u32, u32), String> {
     let mut out = HashMap::new();
+    let mut by_section: Vec<((u32, u32), String)> = Vec::new();
     for m in inis {
         for s in m.ini.sections.iter().filter(|s| s.name.to_lowercase().starts_with("textureoverride")) {
             let mut last: Option<String> = None;
+            let mut draws = Vec::new();
             for l in &s.lines {
                 match l {
                     crate::ini::Line::Comment(c) => last = crate::ini::object_name(c),
                     crate::ini::Line::Set(k, v) if k.trim().eq_ignore_ascii_case("drawindexed") => {
                         let n: Vec<u32> = v.split(',').filter_map(|x| x.trim().parse().ok()).collect();
-                        if let (Some(name), [count, first, ..]) = (last.take(), n.as_slice()) {
-                            out.entry((*count, *first)).or_insert(name);
+                        if let [count, first, ..] = n.as_slice() {
+                            draws.push((*count, *first));
+                            if let Some(name) = last.take() {
+                                out.entry((*count, *first)).or_insert(name);
+                            }
                         }
                     }
                     _ => {}
                 }
             }
+            if let [one] = draws.as_slice() {
+                let name = &s.name[s.name.len().min("textureoverride".len())..];
+                if !name.is_empty() {
+                    by_section.push((*one, name.to_string()));
+                }
+            }
         }
+    }
+    for (k, name) in by_section {
+        out.entry(k).or_insert(name);
     }
     out
 }
