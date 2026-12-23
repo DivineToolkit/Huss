@@ -570,7 +570,7 @@ pub fn toggles(inis: &[ModIni]) -> Vec<KeyToggle> {
     }
     let effs: Vec<_> = keys.iter().map(|k| key_effects(inis, k)).collect();
     // the variables each key moves away from their global value (a key that only puts them back is a reset)
-    let changed: Vec<Vec<String>> = effs
+    let mut changed: Vec<Vec<String>> = effs
         .iter()
         .map(|eff| {
             let mut v: Vec<String> = eff.iter().filter(|(var, vals)| vals.iter().any(|x| x.is_none_or(|x| (x - init.get(var)).abs() > 1e-9))).map(|(v, _)| v.clone()).collect();
@@ -578,6 +578,30 @@ pub fn toggles(inis: &[ModIni]) -> Vec<KeyToggle> {
             v
         })
         .collect();
+    // and those the next frame moves because of the press: a key that only raises a request flag ("$earsup = 1")
+    // which the mod's [Present] turns into the option ("if $earsup == 1: $ears = $ears + 1; $earsup = 0"). Measured
+    // against a frame without the press, so what [Present] does on its own (timers) does not count. Only a request
+    // the frame used up counts: every variable the key sets is back where it was (a key whose own variable stays, a
+    // menu it opens or an option it sets, is read from that variable as before).
+    for k in 0..keys.len() {
+        if keys[k].sets.is_empty() {
+            continue;
+        }
+        let Some(pre) = openers(inis, &keys, &effs, k, &start, 0) else { continue };
+        let mut base = start.clone();
+        for &p in &pre {
+            base.press(inis, &keys, p);
+        }
+        let mut with = base.clone();
+        base.frame(inis);
+        with.press(inis, &keys, k);
+        if keys[k].sets.iter().any(|(var, _)| (with.get(var) - base.get(var)).abs() > 1e-9) {
+            continue;
+        }
+        let mut more: Vec<String> = with.vars.iter().filter(|(var, x)| (base.get(var) - **x).abs() > 1e-9 && !changed[k].contains(var)).map(|(v, _)| v.clone()).collect();
+        more.sort();
+        changed[k].extend(more);
+    }
     // a variable other keys wait on is a menu's state (open, page, cursor), not an option, when it draws nothing
     // (every key section counts: mouse and hold keys too)
     let gates: HashSet<String> = inis
@@ -872,6 +896,28 @@ mod tests {
         let t = toggles(&m);
         let got: Vec<(&str, &str, f64)> = t.iter().map(|x| (x.key.section.as_str(), x.global_var.rsplit('\\').next().unwrap(), x.toggle.start)).collect();
         assert_eq!(got, vec![("KeyWings", "draw_wings", 1.0), ("KeyRobot", "robot", 0.0)]);
+    }
+
+    #[test]
+    fn keys_that_raise_a_request_flag_present_turns_into_the_option() {
+        // the keys only set $up / $down; each frame [Present] steps $size and clears the flag
+        let ini = "[Constants]\nglobal persist $size = 1\nglobal $up = 0\nglobal $down = 0\nglobal $tick = 0\n\
+                   [Present]\n$tick = $tick + 1\nif $up == 1\nif $size < 3\n$size = $size + 1\nelse\n$size = 0\nendif\n$up = 0\nendif\n\
+                   if $down == 1\nif $size > 0\n$size = $size - 1\nelse\n$size = 3\nendif\n$down = 0\nendif\n\
+                   [KeyBigger]\nkey = VK_UP\ntype = activate\n$up = 1\n[KeySmaller]\nkey = VK_DOWN\ntype = activate\n$down = 1\n\
+                   [TextureOverrideEars]\nhash = 11111111\nif $size == 0\nib = null\nendif\nif $tick > 99999\nib = null\nendif\n";
+        let m = mods(&[("Seth/s.ini", ini)]);
+        let t = toggles(&m);
+        // one toggle for $size (the second key steps the same variable); $tick moves without a press: no toggle
+        assert_eq!(t.len(), 1, "{:?}", t.iter().map(|x| &x.global_var).collect::<Vec<_>>());
+        assert_eq!(t[0].key.section, "KeyBigger");
+        assert_eq!(t[0].global_var.rsplit('\\').next(), Some("size"));
+        assert_eq!(t[0].toggle.start, 1.0);
+        assert_eq!(t[0].toggle.values, vec![0.0, 1.0, 2.0, 3.0]);
+        let look: HashMap<String, f64> = [("size".to_string(), 0.0)].into();
+        let (p, missed) = presses_for(&m, &t, &look);
+        assert_eq!(p, vec![vec![38], vec![38], vec![38]]);
+        assert!(missed.is_empty());
     }
 
     #[test]

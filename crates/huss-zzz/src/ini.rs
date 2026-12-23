@@ -266,7 +266,34 @@ impl Ini {
             if names.len() == 2 {
                 // two values: only an on/off of the thing (named after it when the key's name says nothing); else
                 // what each draws tells on from off below
-                let Some(off) = names.iter().position(|n| n == "Off") else { continue };
+                let Some(off) = names.iter().position(|n| n == "Off") else {
+                    // two looks that each draw parts of their own (a scooter or a sleigh: not two pictures) are no on
+                    // and off: each is named after what it draws. When the toggle's name is one of them ("Socks":
+                    // legs or socks) it is an on and off of that thing after all
+                    if self.parts_apart(&t.var, &t.values, &start) && names.iter().all(|n| !n.is_empty()) {
+                        let label: Vec<String> = name_words(&t.label).iter().chain(name_words(&pretty(&t.var)).iter()).map(|w| w.to_lowercase()).collect();
+                        // what a name has that the other's lacks, whole, not a word of it: "Top" is not said by
+                        // "Leotard Top" against "Shirt", but "Saego" is by "Weapon Saego" against "Weapon"
+                        let words: Vec<Vec<String>> = names.iter().map(|n| name_words(n).iter().map(|w| w.to_lowercase()).collect()).collect();
+                        let says: Vec<usize> = (0..2)
+                            .filter(|&i| {
+                                let own: Vec<&String> = words[i].iter().filter(|w| !words[1 - i].contains(w)).collect();
+                                !own.is_empty() && own.iter().all(|w| label.contains(w))
+                            })
+                            .collect();
+                        if let [on] = says[..] {
+                            t.names = vec![String::new(), String::new()];
+                            t.names[on] = "On".into();
+                            t.names[1 - on] = "Off".into();
+                        } else {
+                            t.names = names;
+                            if let Some(c) = common.filter(|_| bare_key(&t.label)) {
+                                t.label = c;
+                            }
+                        }
+                    }
+                    continue;
+                };
                 if bare_key(&t.label) {
                     t.label = names[1 - off].clone();
                 }
@@ -471,6 +498,13 @@ impl Ini {
         let subject = if shared.is_empty() { &every } else { &shared };
         let label = (!subject.is_empty() && subject.join(" ").chars().count() <= 32).then(|| subject.join(" "));
         Some((label, names))
+    }
+
+    /// Whether each of `values` draws a part (named above its draw, or an index buffer) that the others do not: looks
+    /// told apart by their meshes, not only by the pictures bound on them.
+    fn parts_apart(&self, var: &str, values: &[f64], start: &HashMap<String, f64>) -> bool {
+        let parts: Vec<Vec<String>> = values.iter().map(|&v| self.refs_with(var, v, start).into_iter().filter(|r| r.0 <= 1).map(|r| r.1).collect()).collect();
+        (0..parts.len()).all(|i| parts[i].iter().any(|p| (0..parts.len()).all(|j| j == i || !parts[j].contains(p))))
     }
 
     /// What the model sections draw and bind while `$var` is `v` (see `option_names`): (rank, name), rank 0 a part
@@ -1375,6 +1409,50 @@ mod tests {
         let k = Ini::parse("[KeySwapEyes]\nkey = 4\n$eyes = 0,1\n; 0 Original, 1 Red\n[TextureOverrideA]\nif $eyes == 1\nendif\n").toggles();
         assert_eq!(k[0].names, ["Original", "Red"]);
         assert!(generic_key("Swap UP") && generic_key("Swap=") && generic_key("Swap A1") && !generic_key("Swap Jacket"));
+    }
+
+    #[test]
+    fn two_looks_that_each_draw_their_own_parts_are_named_after_them() {
+        // value 0 draws the scooter, value 1 the sleigh: not an on and an off
+        let ini = Ini::parse(
+            "[Constants]\nglobal persist $ride = 0\nglobal persist $hat = 0\n[KeyRide]\nkey = alt VK_RIGHT\ntype = cycle\n$ride = 0,1\n\
+             [TextureOverrideScooterA]\nhash = 651f4fd5\nmatch_first_index = 0\n\
+             ; ScooterA_1_Platform (4548)\nif $ride == 0\ndrawindexed = 13455, 5970, 0\nendif\n\
+             ; ScooterA_2_Sleigh (8984)\nif $ride == 1\ndrawindexed = 35880, 19425, 0\nendif\n\
+             [TextureOverrideHat]\nhash = 11111111\nmatch_first_index = 0\n; Hat (12)\nif $hat == 1\ndrawindexed = 3,0,0\nendif\n\
+             [KeyHat]\nkey = H\ntype = cycle\n$hat = 0,1\n",
+        );
+        let t = ini.toggles();
+        let by = |v: &str| t.iter().find(|x| x.var == v).unwrap_or_else(|| panic!("{v} in {t:?}"));
+        let ride = by("ride");
+        assert_eq!(ride.names.len(), 2);
+        assert!(ride.names[0].contains("Platform") && ride.names[1].contains("Sleigh"), "{:?}", ride.names);
+        // one value drawing a thing, the other nothing: still an on and an off
+        assert_eq!(by("hat").names, ["Off", "On"]);
+        // the toggle named after one of the two (bare legs or socks): an on and off of the socks
+        let socks = Ini::parse(
+            "[Constants]\nglobal persist $socks = 1\n[KeySocks]\nkey = S\ntype = cycle\n$socks = 0,1\n\
+             [TextureOverrideLegs]\nhash = 22222222\nmatch_first_index = 0\n; Legs (9)\nif $socks == 0\ndrawindexed = 9,0,0\nendif\n\
+             ; Socks (9)\nif $socks == 1\ndrawindexed = 9,9,0\nendif\n",
+        )
+        .toggles();
+        assert_eq!(socks[0].names, ["Off", "On"]);
+        // a word of the toggle's name inside one look's name is not enough: "Top" is a shirt or a leotard top
+        let top = Ini::parse(
+            "[Constants]\nglobal persist $top = 0\n[KeyTop]\nkey = T\ntype = cycle\n$top = 0,1\n\
+             [TextureOverrideBody]\nhash = 33333333\nmatch_first_index = 0\n; Shirt (9)\nif $top == 0\ndrawindexed = 9,0,0\nendif\n\
+             ; LeotardTop (9)\nif $top == 1\ndrawindexed = 9,9,0\nendif\n",
+        )
+        .toggles();
+        assert!(top[0].names[0].contains("Shirt") && top[0].names[1].contains("Leotard"), "{:?}", top[0].names);
+        // one look is the other with the thing the toggle is named after: an on and off of it
+        let charm = Ini::parse(
+            "[Constants]\nglobal persist $charm = 0\n[KeyCharm]\nkey = C\ntype = cycle\n$charm = 0,1\n\
+             [TextureOverrideSword]\nhash = 44444444\nmatch_first_index = 0\n; SwordBlade (9)\nif $charm == 0\ndrawindexed = 9,0,0\nendif\n\
+             ; SwordBladeCharm (9)\nif $charm == 1\ndrawindexed = 9,9,0\nendif\n",
+        )
+        .toggles();
+        assert_eq!(charm[0].names, ["Off", "On"]);
     }
 
     #[test]

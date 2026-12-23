@@ -255,12 +255,24 @@ fn packs(source: &Source, inis: Vec<String>, helpers: Vec<String>, fallback: &st
     let facts = |rel: &String| {
         let text = source.read(rel).map(|b| String::from_utf8_lossy(&b).to_lowercase()).unwrap_or_default();
         let ini = ini::Ini::parse(&text);
+        let dir = source::parent(rel);
+        // a resource whose file the mod does not have: XXMI loads nothing into it
+        let lacks_file = |v: &str| {
+            ini.get(mesh::resource_ref(v), "filename").is_some_and(|f| {
+                let f = f.trim().trim_matches('"').replace('\\', "/");
+                !f.is_empty() && source.find(&source::join(dir, &f)).or_else(|| source.find(&f)).is_none()
+            })
+        };
         let mut claims: Vec<String> = ini
             .sections
             .iter()
             .filter(|s| s.name.starts_with("textureoverride"))
             // (an index buffer the ini does not have draws nothing: the game skips it)
             .filter(|s| s.lines.iter().any(|l| matches!(l, ini::Line::Set(k, v) if k == "drawindexed" || k == "draw" || (k == "ib" && v != "null" && ini.section(mesh::resource_ref(v)).is_some()))))
+            // nor does one whose index buffer file is missing from the mod: XXMI binds an empty buffer there and the
+            // draw makes nothing, so the section draws no part another ini could stand in for (a merged pack whose
+            // hair filter lost its buffer next to the pack's own hair ini)
+            .filter(|s| !s.lines.iter().any(|l| matches!(l, ini::Line::Set(k, v) if k == "ib" && v != "null" && lacks_file(v))))
             .filter_map(|s| ini.get(&s.name, "hash").map(|h| h.trim().to_string()))
             .collect();
         claims.sort();
@@ -890,6 +902,34 @@ mod tests {
         assert_eq!(name_hint("dl/Lindverne_Sunbringer__749592.zip", &src).as_deref(), Some("Lindverne"));
         assert_eq!(name_hint("dl/whatever.zip", &Source::open(&scratch("hint2", &[("a.ini", b"[TextureOverrideX]\n")])).unwrap()), None);
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_section_whose_index_buffer_file_is_missing_draws_no_part() {
+        // a merged pack: the outfit ini also filters the hair, but its filtered hair buffer was left out of the
+        // download; the pack's hair ini draws the hair. XXMI loads both, and only the hair ini's hair shows: one model
+        let comps: Vec<String> = library::index().agents["Qingyi"].components.iter().map(|c| c.ib.clone()).collect();
+        let (body, hair) = (&comps[0], &comps[1]);
+        let outfit = format!(
+            "[TextureOverrideBodyA]\nhash = {body}\nmatch_first_index = 0\nhandling = skip\nib = ResourceBodyIB\ndrawindexed = 3, 0, 0\n[ResourceBodyIB]\nfilename = Body.ib\n\
+             [TextureOverrideHairFilter]\nhash = {hair}\nmatch_first_index = 0\nhandling = skip\nib = ResourceHairFiltered\ndrawindexed = auto\n[ResourceHairFiltered]\nfilename = HairFiltered.ib\n"
+        );
+        let hair_ini = format!("[TextureOverrideHairA]\nhash = {hair}\nmatch_first_index = 0\nhandling = skip\nib = ResourceHairIB\ndrawindexed = 3, 0, 0\n[ResourceHairIB]\nfilename = Hair.ib\n");
+        let inis = vec!["P/Outfit/Q.ini".to_string(), "P/Hair/Q.ini".to_string()];
+        let slots = |extra: &[(&str, &[u8])]| {
+            let mut files: Vec<(&str, &[u8])> = vec![("P/Outfit/Q.ini", outfit.as_bytes()), ("P/Outfit/Body.ib", b"x"), ("P/Hair/Q.ini", hair_ini.as_bytes()), ("P/Hair/Hair.ib", b"x")];
+            files.extend_from_slice(extra);
+            let dir = scratch("lostfilter", &files);
+            let out = packs(&Source::open(&dir).unwrap(), inis.clone(), Vec::new(), "x");
+            assert_eq!(out.len(), 1);
+            match &out[0].kind {
+                Kind::Pack { slots, .. } => slots.len(),
+                _ => panic!("not a pack"),
+            }
+        };
+        assert_eq!(slots(&[]), 0);
+        // with its buffer the filter draws the hair too: the two inis are two versions of the hair
+        assert_eq!(slots(&[("P/Outfit/HairFiltered.ib", b"x")]), 1);
     }
 
     #[test]
