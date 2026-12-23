@@ -255,7 +255,7 @@ fn packs(source: &Source, inis: Vec<String>, helpers: Vec<String>, fallback: &st
     let facts = |rel: &String| {
         let text = source.read(rel).map(|b| String::from_utf8_lossy(&b).to_lowercase()).unwrap_or_default();
         let ini = ini::Ini::parse(&text);
-        let claims = ini
+        let mut claims: Vec<String> = ini
             .sections
             .iter()
             .filter(|s| s.name.starts_with("textureoverride"))
@@ -263,6 +263,8 @@ fn packs(source: &Source, inis: Vec<String>, helpers: Vec<String>, fallback: &st
             .filter(|s| s.lines.iter().any(|l| matches!(l, ini::Line::Set(k, v) if k == "drawindexed" || k == "draw" || (k == "ib" && v != "null" && ini.section(mesh::resource_ref(v)).is_some()))))
             .filter_map(|s| ini.get(&s.name, "hash").map(|h| h.trim().to_string()))
             .collect();
+        claims.sort();
+        claims.dedup();
         Facts { rel: rel.clone(), agent: mesh::ini_agent(&text, rel), claims, ns: mesh::ini_namespace(&text).map(|n| n.to_lowercase()), text }
     };
     let mut draw: Vec<Facts> = inis.iter().map(facts).collect();
@@ -328,7 +330,11 @@ fn packs(source: &Source, inis: Vec<String>, helpers: Vec<String>, fallback: &st
         }
         for i in 0..g.len() {
             for j in i + 1..g.len() {
-                if g[i].claims.iter().any(|h| g[j].claims.contains(h)) && !(gated(&g[i]) && gated(&g[j])) {
+                // alternatives share most of what the smaller one draws; one shared part (a gadget the body and the
+                // weapon ini both draw) makes them halves of one outfit
+                let shared = g[i].claims.iter().filter(|h| g[j].claims.contains(h)).count();
+                let need = (g[i].claims.len().min(g[j].claims.len()) / 2).max(1);
+                if shared >= need && !(gated(&g[i]) && gated(&g[j])) {
                     let (a, b) = (root(&mut parent, i), root(&mut parent, j));
                     parent[b] = a;
                 }

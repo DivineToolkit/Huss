@@ -120,6 +120,21 @@ fn vk_of(tok: &str) -> Option<u8> {
     let mut c = t.chars();
     match (c.next(), c.next()) {
         (Some(ch), None) if ch.is_ascii_alphanumeric() => Some(ch.to_ascii_uppercase() as u8),
+        // a key written as its character (`key = /`): the US layout's key for it, as 3DMigoto reads it
+        (Some(ch), None) => match ch {
+            ';' => Some(0xBA),
+            '=' => Some(0xBB),
+            ',' => Some(0xBC),
+            '-' => Some(0xBD),
+            '.' => Some(0xBE),
+            '/' => Some(0xBF),
+            '`' => Some(0xC0),
+            '[' => Some(0xDB),
+            '\\' => Some(0xDC),
+            ']' => Some(0xDD),
+            '\'' => Some(0xDE),
+            _ => None,
+        },
         _ => None,
     }
 }
@@ -220,8 +235,9 @@ impl Sim {
         self.vars.get(var).copied().unwrap_or(0.0)
     }
 
-    /// Runs a command list's lines (assignments, `if` blocks, `run =`).
-    fn run(&mut self, inis: &[ModIni], i: usize, lines: &[Line], depth: u32) {
+    /// Runs a command list's lines (assignments, `if` blocks, `run =`). `post`: whether its `post` lines run too
+    /// (not in a frame's [Present]: they run after the frame, and the draws set those variables again first).
+    fn run(&mut self, inis: &[ModIni], i: usize, lines: &[Line], depth: u32, post: bool) {
         if depth > 8 {
             return;
         }
@@ -250,6 +266,7 @@ impl Sim {
                 Line::EndIf => {
                     stack.pop();
                 }
+                Line::Set(k, _) if !post && k.trim().to_lowercase().starts_with("post ") => {}
                 Line::Set(k, v) if on(&stack) => {
                     if let Some(var) = assigned(k) {
                         if let Some(x) = self.eval(&ns, v) {
@@ -258,7 +275,7 @@ impl Sim {
                     } else if is_run(k)
                         && let Some((j, ls)) = find_section(inis, i, v)
                     {
-                        self.run(inis, j, ls, depth + 1);
+                        self.run(inis, j, ls, depth + 1, post);
                     }
                 }
                 _ => {}
@@ -277,8 +294,7 @@ impl Sim {
     fn frame(&mut self, inis: &[ModIni]) {
         for (i, m) in inis.iter().enumerate() {
             for s in m.ini.sections.iter().filter(|s| s.name.eq_ignore_ascii_case("present")) {
-                let lines: Vec<Line> = s.lines.iter().filter(|l| !matches!(l, Line::Set(k, _) if k.trim().to_lowercase().starts_with("post "))).cloned().collect();
-                self.run(inis, i, &lines, 1);
+                self.run(inis, i, &s.lines, 1, false);
             }
         }
     }
@@ -339,7 +355,7 @@ impl Sim {
         }
         for r in &key.runs {
             if let Some((j, ls)) = find_section(inis, key.ini, r) {
-                self.run(inis, j, ls, 1);
+                self.run(inis, j, ls, 1, true);
             }
         }
     }
@@ -562,7 +578,18 @@ pub fn toggles(inis: &[ModIni]) -> Vec<KeyToggle> {
             v
         })
         .collect();
+    // a variable other keys wait on is a menu's state (open, page, cursor), not an option, when it draws nothing
+    // (every key section counts: mouse and hold keys too)
+    let gates: HashSet<String> = inis
+        .iter()
+        .enumerate()
+        .flat_map(|(i, m)| m.ini.sections.iter().filter(|s| s.name.to_lowercase().starts_with("key")).filter_map(move |s| m.ini.get(&s.name, "condition").map(|c| (i, c))))
+        .flat_map(|(i, c)| c.split(|ch: char| !(ch.is_alphanumeric() || ch == '_' || ch == '$' || ch == '\\' || ch == '.')).filter(|w| w.starts_with('$')).map(|w| global(&inis[i].ns, w)).collect::<Vec<_>>())
+        .collect();
+    let tested_other: HashSet<String> = tested_other.into_iter().filter(|v| !gates.contains(v)).collect();
     let mut picked: Vec<(usize, Vec<usize>, Vec<String>)> = Vec::new();
+    // (found among the variables no part's draw tests: a fraction there is a position or a timer)
+    let mut fallback = false;
     for pool in [&tested_to, &tested_other] {
         let mut cands: Vec<(usize, usize, Vec<usize>)> = Vec::new();
         for (k, ch) in changed.iter().enumerate() {
@@ -584,55 +611,109 @@ pub fn toggles(inis: &[ModIni]) -> Vec<KeyToggle> {
             }
         }
         if !picked.is_empty() {
+            fallback = std::ptr::eq(pool, &tested_other);
             break;
         }
     }
     let mut out: Vec<KeyToggle> = Vec::new();
-    for (k, pre, vars) in picked {
-        // the values a variable goes through as the key is pressed again and again from the start
-        let mut best: Option<(String, Vec<f64>)> = None;
-        // on a tie, a flag named after the key's own variable ($robot -> $draw_robot) over the others it moves
-        let own: Vec<String> = keys[k].sets.iter().map(|s| s.0.rsplit('\\').next().unwrap_or("").to_string()).filter(|n| n.len() >= 3).collect();
-        let named = |v: &str| own.iter().any(|o| v.rsplit('\\').next().unwrap_or("").contains(o.as_str()));
-        for var in &vars {
-            let mut sim = start.clone();
-            let mut vals = vec![sim.get(var)];
-            for _ in 0..24 {
-                for &p in &pre {
-                    sim.press(inis, &keys, p);
-                }
-                sim.press(inis, &keys, k);
-                for &p in pre.iter().rev() {
-                    sim.press(inis, &keys, p);
-                }
-                let x = sim.get(var);
-                if !vals.iter().any(|v| (v - x).abs() < 1e-9) {
-                    vals.push(x);
-                }
+    // the values a variable goes through as the key is pressed again and again from `from`
+    let cycle = |from: &Sim, k: usize, pre: &[usize], var: &str| -> Vec<f64> {
+        let mut sim = from.clone();
+        let mut vals = vec![sim.get(var)];
+        for _ in 0..24 {
+            for &p in pre {
+                sim.press(inis, &keys, p);
             }
-            if vals.len() > 1 && best.as_ref().is_none_or(|b| vals.len() > b.1.len() || (vals.len() == b.1.len() && named(var) && !named(&b.0))) {
-                best = Some((var.clone(), vals));
+            sim.press(inis, &keys, k);
+            for &p in pre.iter().rev() {
+                sim.press(inis, &keys, p);
+            }
+            let x = sim.get(var);
+            if !vals.iter().any(|v| (v - x).abs() < 1e-9) {
+                vals.push(x);
             }
         }
-        let Some((gvar, values)) = best else { continue };
-        if out.iter().any(|t| t.global_var == gvar) {
-            continue;
+        vals
+    };
+    let mut later: Vec<(usize, Vec<usize>, Vec<String>)> = Vec::new();
+    for round in 0..2 {
+        let todo = if round == 0 { picked.clone() } else { std::mem::take(&mut later) };
+        // the states the toggles found so far reach (a sub-toggle works only in another's mode: Aria's robot eyes
+        // only once her robot form is on, its command list putting them back otherwise)
+        let mut froms: Vec<Sim> = vec![start.clone()];
+        if round == 1 {
+            for t in &out {
+                let Some(k) = keys.iter().position(|x| x.ini == t.key.ini && x.section == t.key.section) else { continue };
+                let pre: Vec<usize> = t.key.pre.iter().filter_map(|vks| keys.iter().position(|x| &x.vks == vks)).collect();
+                for &v in t.toggle.values.iter().filter(|v| (**v - t.toggle.start).abs() > 1e-9) {
+                    let mut sim = start.clone();
+                    for _ in 0..32 {
+                        if (sim.get(&t.global_var) - v).abs() < 1e-9 {
+                            break;
+                        }
+                        for &p in &pre {
+                            sim.press(inis, &keys, p);
+                        }
+                        sim.press(inis, &keys, k);
+                        for &p in pre.iter().rev() {
+                            sim.press(inis, &keys, p);
+                        }
+                    }
+                    if (sim.get(&t.global_var) - v).abs() < 1e-9 {
+                        froms.push(sim);
+                    }
+                }
+            }
         }
-        let key = &keys[k];
-        // named by the ini the variable lives in
-        let (host, local) = match inis.iter().filter(|x| gvar.starts_with(&format!("{}\\", x.ns))).max_by_key(|x| x.ns.len()) {
-            Some(x) => (&x.ini, gvar[x.ns.len() + 1..].to_string()),
-            None => (&inis[key.ini].ini, gvar.rsplit('\\').next().unwrap_or(&gvar).to_string()),
-        };
-        let start_v = start.get(&gvar);
-        let t = Toggle { var: local, label: inis[key.ini].ini.key_label(&key.section), start: start_v, values, names: Vec::new() };
-        let Some(mut t) = host.name_toggles(vec![t]).pop() else { continue };
-        t.start = start_v;
-        out.push(KeyToggle {
-            toggle: t,
-            global_var: gvar,
-            key: KeyPress { ini: key.ini, section: key.section.clone(), vks: key.vks.clone(), pre: pre.iter().map(|&p| keys[p].vks.clone()).collect() },
-        });
+        for (k, pre, vars) in todo {
+            let mut best: Option<(String, Vec<f64>)> = None;
+            // on a tie, a flag named after the key's own variable ($robot -> $draw_robot) over the others it moves
+            let own: Vec<String> = keys[k].sets.iter().map(|s| s.0.rsplit('\\').next().unwrap_or("").to_string()).filter(|n| n.len() >= 3).collect();
+            let named = |v: &str| own.iter().any(|o| v.rsplit('\\').next().unwrap_or("").contains(o.as_str()));
+            for from in &froms {
+                for var in &vars {
+                    let mut vals = cycle(from, k, &pre, var);
+                    // the value it has from the start comes first
+                    let s0 = start.get(var);
+                    if !vals.iter().any(|v| (v - s0).abs() < 1e-9) {
+                        vals.insert(0, s0);
+                    }
+                    if vals.len() > 1 && best.as_ref().is_none_or(|b| vals.len() > b.1.len() || (vals.len() == b.1.len() && named(var) && !named(&b.0))) {
+                        best = Some((var.clone(), vals));
+                    }
+                }
+                if best.is_some() {
+                    break;
+                }
+            }
+            let Some((gvar, values)) = best else {
+                if round == 0 {
+                    later.push((k, pre, vars));
+                }
+                continue;
+            };
+            if fallback && values.iter().any(|v| v.fract().abs() > 1e-9) {
+                continue;
+            }
+            if out.iter().any(|t| t.global_var == gvar) {
+                continue;
+            }
+            let key = &keys[k];
+            // named by the ini the variable lives in
+            let (host, local) = match inis.iter().filter(|x| gvar.starts_with(&format!("{}\\", x.ns))).max_by_key(|x| x.ns.len()) {
+                Some(x) => (&x.ini, gvar[x.ns.len() + 1..].to_string()),
+                None => (&inis[key.ini].ini, gvar.rsplit('\\').next().unwrap_or(&gvar).to_string()),
+            };
+            let start_v = start.get(&gvar);
+            let t = Toggle { var: local, label: inis[key.ini].ini.key_label(&key.section), start: start_v, values, names: Vec::new() };
+            let Some(mut t) = host.name_toggles(vec![t]).pop() else { continue };
+            t.start = start_v;
+            out.push(KeyToggle {
+                toggle: t,
+                global_var: gvar,
+                key: KeyPress { ini: key.ini, section: key.section.clone(), vks: key.vks.clone(), pre: pre.iter().map(|&p| keys[p].vks.clone()).collect() },
+            });
+        }
     }
     // a variable name two inis share is told apart by its ini
     let names: Vec<String> = out.iter().map(|t| t.toggle.var.clone()).collect();
@@ -644,36 +725,62 @@ pub fn toggles(inis: &[ModIni]) -> Vec<KeyToggle> {
     out
 }
 
+/// The presses that take toggle `t` from where `sim` is to `want` (tried on a copy: none when it does not get there,
+/// as for a sub-toggle whose mode is off). `sim` is moved on when it does.
+fn reach(inis: &[ModIni], keys: &[Key], sim: &mut Sim, t: &KeyToggle, want: f64) -> Option<Vec<Vec<u8>>> {
+    let k = keys.iter().position(|k| k.ini == t.key.ini && k.section == t.key.section)?;
+    let pre: Vec<usize> = t.key.pre.iter().filter_map(|vks| keys.iter().position(|k| &k.vks == vks)).collect();
+    let mut try_sim = sim.clone();
+    let mut out = Vec::new();
+    let mut n = 0;
+    while (try_sim.get(&t.global_var) - want).abs() > 1e-9 && n < 32 {
+        for &p in &pre {
+            try_sim.press(inis, keys, p);
+            out.push(keys[p].vks.clone());
+        }
+        try_sim.press(inis, keys, k);
+        out.push(keys[k].vks.clone());
+        for &p in pre.iter().rev() {
+            try_sim.press(inis, keys, p);
+            out.push(keys[p].vks.clone());
+        }
+        n += 1;
+    }
+    ((try_sim.get(&t.global_var) - want).abs() < 1e-9).then(|| {
+        *sim = try_sim;
+        out
+    })
+}
+
+/// Sets every toggle of `wants` (index into `toggles`, value) it can from `sim`, round after round (a toggle another
+/// one's mode gates gets set once that one is): the presses, and the toggles left unreached.
+fn set_all(inis: &[ModIni], keys: &[Key], sim: &mut Sim, toggles: &[KeyToggle], wants: &[(usize, f64)]) -> (Vec<Vec<u8>>, Vec<usize>) {
+    let mut out = Vec::new();
+    let mut left: Vec<(usize, f64)> = wants.to_vec();
+    loop {
+        let before = left.len();
+        left.retain(|&(i, want)| match reach(inis, keys, sim, &toggles[i], want) {
+            Some(p) => {
+                out.extend(p);
+                false
+            }
+            None => true,
+        });
+        if left.is_empty() || left.len() == before {
+            break;
+        }
+    }
+    (out, left.into_iter().map(|x| x.0).collect())
+}
+
 /// The presses that take the mod from its start to `look` (toggle var -> value), each a set of keys held together.
 /// Toggles not in `look` stay as they start. Returns the presses and the labels of toggles it could not reach.
 pub fn presses_for(inis: &[ModIni], toggles: &[KeyToggle], look: &HashMap<String, f64>) -> (Vec<Vec<u8>>, Vec<String>) {
     let keys = keys_of(inis);
     let mut sim = start_state(inis);
-    let mut out = Vec::new();
-    let mut missed = Vec::new();
-    for t in toggles {
-        let Some(&want) = look.get(&t.toggle.var) else { continue };
-        let Some(k) = keys.iter().position(|k| k.ini == t.key.ini && k.section == t.key.section) else { continue };
-        let pre: Vec<usize> = t.key.pre.iter().filter_map(|vks| keys.iter().position(|k| &k.vks == vks)).collect();
-        let mut n = 0;
-        while (sim.get(&t.global_var) - want).abs() > 1e-9 && n < 32 {
-            for &p in &pre {
-                sim.press(inis, &keys, p);
-                out.push(keys[p].vks.clone());
-            }
-            sim.press(inis, &keys, k);
-            out.push(keys[k].vks.clone());
-            for &p in pre.iter().rev() {
-                sim.press(inis, &keys, p);
-                out.push(keys[p].vks.clone());
-            }
-            n += 1;
-        }
-        if (sim.get(&t.global_var) - want).abs() > 1e-9 {
-            missed.push(t.toggle.label.clone());
-        }
-    }
-    (out, missed)
+    let wants: Vec<(usize, f64)> = toggles.iter().enumerate().filter_map(|(i, t)| look.get(&t.toggle.var).map(|&w| (i, w))).collect();
+    let (out, left) = set_all(inis, &keys, &mut sim, toggles, &wants);
+    (out, left.into_iter().map(|i| toggles[i].toggle.label.clone()).collect())
 }
 
 /// The presses that take the mod on from where `done` (presses made since it opened) left it to `look`: every toggle
@@ -686,28 +793,11 @@ pub fn presses_between(inis: &[ModIni], toggles: &[KeyToggle], done: &[Vec<u8>],
         let k = keys.iter().position(|k| &k.vks == vks)?;
         sim.press(inis, &keys, k);
     }
-    let mut out = Vec::new();
-    for t in toggles {
-        let want = look.get(&t.toggle.var).copied().unwrap_or(t.toggle.start);
-        let k = keys.iter().position(|k| k.ini == t.key.ini && k.section == t.key.section)?;
-        let pre: Vec<usize> = t.key.pre.iter().filter_map(|vks| keys.iter().position(|k| &k.vks == vks)).collect();
-        let mut n = 0;
-        while (sim.get(&t.global_var) - want).abs() > 1e-9 && n < 32 {
-            for &p in &pre {
-                sim.press(inis, &keys, p);
-                out.push(keys[p].vks.clone());
-            }
-            sim.press(inis, &keys, k);
-            out.push(keys[k].vks.clone());
-            for &p in pre.iter().rev() {
-                sim.press(inis, &keys, p);
-                out.push(keys[p].vks.clone());
-            }
-            n += 1;
-        }
-    }
+    let want = |t: &KeyToggle| look.get(&t.toggle.var).copied().unwrap_or(t.toggle.start);
+    let wants: Vec<(usize, f64)> = toggles.iter().enumerate().map(|(i, t)| (i, want(t))).collect();
+    let (out, _) = set_all(inis, &keys, &mut sim, toggles, &wants);
     // every toggle where it should be at the end (a later key may move an earlier toggle's variable)
-    toggles.iter().all(|t| (sim.get(&t.global_var) - look.get(&t.toggle.var).copied().unwrap_or(t.toggle.start)).abs() < 1e-9).then_some(out)
+    toggles.iter().all(|t| (sim.get(&t.global_var) - want(t)).abs() < 1e-9).then_some(out)
 }
 
 #[cfg(test)]
@@ -798,5 +888,6 @@ mod tests {
         assert_eq!(parse_keys("no_ctrl no_shift alt VK_K"), Some(vec![18, b'K']));
         assert_eq!(parse_keys("VK_NUMPAD3"), Some(vec![0x63]));
         assert_eq!(parse_keys("bogus_key"), None);
+        assert_eq!(parse_keys("no_modifiers /"), Some(vec![0xBF]));
     }
 }

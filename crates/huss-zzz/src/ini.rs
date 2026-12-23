@@ -254,6 +254,32 @@ impl Ini {
                 t.label = pretty(&t.var);
             }
         }
+        // values the modder named nowhere: named after what each one draws or binds that the others do not (the
+        // part above its draw, its index buffer, its pictures): "Slim / Standard / Curvy", "Black / White / Ripped"
+        // (only a toggle none of whose values the modder named: names of another kind next to theirs read wrong)
+        for t in &mut out {
+            if !t.names.iter().all(|n| n.starts_with("Option ")) {
+                continue;
+            }
+            let Some((common, names)) = self.option_names(&t.var, &t.values, &start) else { continue };
+            let names: Vec<String> = names.into_iter().map(|n| n.unwrap_or_default()).collect();
+            if names.len() == 2 {
+                // two values: only an on/off of the thing (named after it when the key's name says nothing); else
+                // what each draws tells on from off below
+                let Some(off) = names.iter().position(|n| n == "Off") else { continue };
+                if bare_key(&t.label) {
+                    t.label = names[1 - off].clone();
+                }
+                t.names = vec![String::new(), String::new()];
+                t.names[off] = "Off".into();
+                t.names[1 - off] = "On".into();
+                continue;
+            }
+            t.names = names;
+            if let Some(c) = common.filter(|_| bare_key(&t.label)) {
+                t.label = c;
+            }
+        }
         // an on/off key that names only what it turns on (and, named only by its key, is named after that)
         for t in &mut out {
             if t.values == [0.0, 1.0] {
@@ -285,6 +311,272 @@ impl Ini {
             tidy(t);
         }
         out
+    }
+
+    /// What the model sections draw and bind with `$var` at each of `values` (every other variable as it starts; a
+    /// test that does not name `$var` is taken both ways): each value's name from what only it draws or binds, and the
+    /// words all those names share (a label). Names by rank: the part named above a draw, an index buffer, any other
+    /// resource bound. A value that draws nothing of its own, next to values that do, is "Off". None when that tells
+    /// the values apart nowhere, or only by codes ("P0", "T1").
+    fn option_names(&self, var: &str, values: &[f64], start: &HashMap<String, f64>) -> Option<(Option<String>, Vec<Option<String>>)> {
+        // each value's names, best rank kept
+        let refs: Vec<Vec<(u8, String)>> = values
+            .iter()
+            .map(|&v| {
+                let mut r = self.refs_with(var, v, start);
+                r.sort();
+                let mut out: Vec<(u8, String)> = Vec::new();
+                for x in r {
+                    if !out.iter().any(|o| o.1 == x.1) {
+                        out.push(x);
+                    }
+                }
+                out.sort_by_key(|x| x.0);
+                out
+            })
+            .collect();
+        let has = |i: usize, n: &str| refs[i].iter().any(|r| r.1 == n);
+        let n = values.len();
+        // what tells the values apart: drawn or bound by some, not all
+        let differs: Vec<Vec<&(u8, String)>> = (0..n).map(|i| refs[i].iter().filter(|r| !(0..n).all(|j| has(j, &r.1))).collect()).collect();
+        if differs.iter().all(|d| d.is_empty()) {
+            return None;
+        }
+        let shortest = |rs: &[&(u8, String)]| -> Vec<String> {
+            let rank = rs.iter().map(|r| r.0).min().unwrap_or(0);
+            rs.iter().filter(|r| r.0 == rank).map(|r| name_words(&r.1)).filter(|w| !w.is_empty()).min_by_key(|w| (w.len(), w.iter().map(|x| x.len()).sum::<usize>())).unwrap_or_default()
+        };
+        // the words every differing name has (the toggle's subject: "Skirt" of Skirt.Rope / Skirt.Side)
+        let all_diff: Vec<Vec<String>> = differs.iter().flatten().filter(|r| r.0 == 0 || r.0 == 1).map(|r| name_words(&r.1)).filter(|w| !w.is_empty()).collect();
+        let every: Vec<String> = all_diff.first().map(|f| f.iter().filter(|w| all_diff.iter().all(|d| d.iter().any(|x| x.eq_ignore_ascii_case(w)))).cloned().collect()).unwrap_or_default();
+        let mut words: Vec<Option<Vec<String>>> = Vec::with_capacity(n);
+        for i in 0..n {
+            let own: Vec<&(u8, String)> = differs[i].iter().copied().filter(|r| (0..n).all(|j| j == i || !has(j, &r.1))).collect();
+            words.push(if !own.is_empty() {
+                // the words its best names share, else its shortest name's
+                let rank = own.iter().map(|r| r.0).min().unwrap_or(0);
+                let best: Vec<Vec<String>> = own.iter().filter(|r| r.0 == rank).map(|r| name_words(&r.1)).filter(|w| !w.is_empty()).collect();
+                let shared: Vec<String> = best.first().map(|f| f.iter().filter(|w| best.iter().all(|b| b.iter().any(|x| x.eq_ignore_ascii_case(w)))).cloned().collect()).unwrap_or_default();
+                Some(if shared.is_empty() || best.len() == 1 { shortest(&own) } else { shared })
+            } else if !differs[i].is_empty() {
+                // only parts other values share too: those it draws, by what tells them apart
+                let rank = differs[i].iter().map(|r| r.0).min().unwrap_or(0);
+                let mut w: Vec<String> = Vec::new();
+                let mut seen: Vec<Vec<String>> = Vec::new();
+                for r in differs[i].iter().filter(|r| r.0 == rank) {
+                    let all = name_words(&r.1);
+                    let mut p: Vec<String> = all.iter().filter(|x| !every.iter().any(|c| c.eq_ignore_ascii_case(x))).cloned().collect();
+                    if p.is_empty() {
+                        p = all;
+                    }
+                    if p.is_empty() || seen.contains(&p) {
+                        continue;
+                    }
+                    if seen.len() == 3 {
+                        w.push("+".into());
+                        w.push("more".into());
+                        break;
+                    }
+                    if !w.is_empty() {
+                        w.push("+".into());
+                    }
+                    w.extend(p.iter().cloned());
+                    seen.push(p);
+                }
+                Some(w)
+            } else {
+                None
+            });
+        }
+        // a value told apart only by kinds of file ("Position7") has no name here
+        if (0..n).any(|i| !differs[i].is_empty() && words[i].as_ref().is_none_or(|w| w.iter().all(|x| x == "+" || x == "more"))) {
+            return None;
+        }
+        // the words every named value shares make the label, when each keeps a word of its own; a value whose words
+        // are all shared takes its shortest name instead
+        let common = |words: &[Option<Vec<String>>]| -> Vec<String> {
+            let named: Vec<&Vec<String>> = words.iter().flatten().filter(|w| !w.is_empty()).collect();
+            match named.first() {
+                Some(f) if named.len() >= 2 => f.iter().filter(|w| *w != "+" && named.iter().all(|x| x.iter().any(|y| y.eq_ignore_ascii_case(w)))).cloned().collect(),
+                _ => Vec::new(),
+            }
+        };
+        let mut shared = common(&words);
+        for i in 0..n {
+            if let Some(w) = &words[i]
+                && !w.iter().any(|x| x != "+" && !shared.iter().any(|c| c.eq_ignore_ascii_case(x)))
+            {
+                let own: Vec<&(u8, String)> = differs[i].iter().copied().filter(|r| (0..n).all(|j| j == i || !has(j, &r.1))).collect();
+                let s = shortest(&own);
+                if !s.is_empty() {
+                    words[i] = Some(s);
+                }
+            }
+        }
+        shared = common(&words);
+        // the value it starts at may be the bare thing the others add to ("Hair" next to "Hair Pony", "Hair Bun"):
+        // the default
+        let bare: Vec<usize> = (0..n).filter(|&i| words[i].as_ref().is_some_and(|w| !w.iter().any(|x| x != "+" && !shared.iter().any(|c| c.eq_ignore_ascii_case(x))))).collect();
+        let first = start.get(var).and_then(|s| values.iter().position(|v| (v - s).abs() < 1e-9)).unwrap_or(0);
+        let default = (bare.len() == 1 && words.iter().flatten().count() >= 3).then_some(bare.first().copied()).flatten();
+        if !bare.is_empty() && default.is_none() {
+            shared.clear();
+        }
+        let mut names: Vec<Option<String>> = words
+            .iter()
+            .map(|w| {
+                let w = w.as_ref()?;
+                let rest: Vec<&str> = w.iter().filter(|x| !shared.iter().any(|c| c.eq_ignore_ascii_case(x))).map(String::as_str).collect();
+                let mut s = rest.join(" ");
+                while s.contains("+ +") {
+                    s = s.replace("+ +", "+");
+                }
+                let s = s.trim_matches(|c| c == '+' || c == ' ').to_string();
+                (!s.is_empty()).then_some(s)
+            })
+            .collect();
+        // (named "Default" when it is the one the mod starts at, else after the thing itself)
+        if let Some(d) = default {
+            names[d] = Some(if d == first { "Default".into() } else { shared.join(" ") });
+        }
+        // what draws none of it is off
+        if names.iter().any(|x| x.is_some()) {
+            for x in names.iter_mut().filter(|x| x.is_none()) {
+                *x = Some("Off".into());
+            }
+        }
+        let got: Vec<&String> = names.iter().flatten().filter(|x| *x != "Off").collect();
+        // codes are no names ("P0", "T1", "02", "Arc000100"), nor notes ("Arm Hide If Gloves Is On"), nor names
+        // that differ only by their numbers ("Cloth1", "Cloth2"); two values by one name tell nothing apart
+        let code = |w: &str| {
+            let digits = w.chars().filter(char::is_ascii_digit).count();
+            digits >= 3 || (w.len() >= 6 && w.chars().all(|c| c.is_ascii_hexdigit()) && digits > 0)
+        };
+        let note = |x: &str| x.split(' ').any(|w| ["if", "when", "hide", "hides", "unless"].iter().any(|n| w.eq_ignore_ascii_case(n)));
+        let letters = |x: &str| x.chars().filter(|c| !c.is_ascii_digit() && *c != ' ').collect::<String>().to_lowercase();
+        if got.is_empty()
+            || got.iter().all(|x| x.chars().count() <= 3 && x.chars().any(|c| c.is_ascii_digit()))
+            || got.iter().any(|x| x.chars().count() > 40 || x.split(' ').any(code) || note(x))
+            // one letter names a cut only next to other letters ("V / H"), not next to words ("A / Claret2")
+            || (got.iter().any(|x| x.chars().count() < 2) && !got.iter().all(|x| x.chars().count() < 2))
+            || (got.len() >= 2 && got.iter().all(|x| letters(x) == letters(got[0])))
+            || got.iter().enumerate().any(|(i, x)| got[..i].contains(x))
+        {
+            return None;
+        }
+        // two values that draw nothing of their own differ by what this does not see: no names
+        if names.iter().filter(|x| x.as_deref() == Some("Off")).count() > 1 {
+            return None;
+        }
+        let subject = if shared.is_empty() { &every } else { &shared };
+        let label = (!subject.is_empty() && subject.join(" ").chars().count() <= 32).then(|| subject.join(" "));
+        Some((label, names))
+    }
+
+    /// What the model sections draw and bind while `$var` is `v` (see `option_names`): (rank, name), rank 0 a part
+    /// named above its draw, 1 an index buffer, 2 another resource.
+    fn refs_with(&self, var: &str, v: f64, start: &HashMap<String, f64>) -> Vec<(u8, String)> {
+        let mut vars = start.clone();
+        for (k, x) in self.frame_flags() {
+            vars.entry(k).or_insert(x);
+        }
+        vars.insert(var.to_string(), v);
+        let mut out = Vec::new();
+        for (si, s) in self.sections.iter().enumerate() {
+            let n = s.name.to_lowercase();
+            if n.starts_with("textureoverride") || n.starts_with("shaderoverride") {
+                let mut cx = RefWalk::default();
+                // (what is bound and never drawn with shows nowhere)
+                self.walk_refs(si, var, &vars, 0, &mut cx, &mut out);
+            }
+        }
+        out
+    }
+
+    fn walk_refs(&self, si: usize, var: &str, vars: &HashMap<String, f64>, depth: u32, cx: &mut RefWalk, out: &mut Vec<(u8, String)>) {
+        if depth > 6 {
+            return;
+        }
+        let tag = format!("${var}");
+        let names = |c: &str| {
+            let low = c.to_lowercase();
+            low.match_indices(&tag).any(|(i, _)| !low[i + tag.len()..].starts_with(|ch: char| ch.is_alphanumeric() || ch == '_'))
+        };
+        // per open block: (this branch on, some branch of it taken, taken both ways)
+        let mut stack: Vec<(bool, bool, bool)> = Vec::new();
+        for l in &self.sections[si].lines {
+            match l {
+                Line::If(c) => stack.push(if names(c) {
+                    match eval(c, vars) {
+                        Some(b) => (b, b, false),
+                        None => (true, false, true),
+                    }
+                } else {
+                    (true, false, true)
+                }),
+                Line::ElseIf(c) => {
+                    if let Some(top) = stack.pop() {
+                        stack.push(if top.2 {
+                            (true, false, true)
+                        } else {
+                            let t = !top.1 && (!names(c) || eval(c, vars) != Some(false));
+                            (t, top.1 || t, false)
+                        });
+                    }
+                }
+                Line::Else => {
+                    if let Some(top) = stack.pop() {
+                        stack.push(if top.2 { (true, false, true) } else { (!top.1, true, false) });
+                    }
+                }
+                Line::EndIf => {
+                    stack.pop();
+                }
+                Line::Comment(c) => {
+                    if let Some(n) = object_name(c) {
+                        cx.part = Some(n);
+                    }
+                }
+                Line::Set(k, val) => {
+                    let k = k.trim().to_lowercase();
+                    let on = stack.iter().all(|x| x.0);
+                    // (a compute dispatch uses what is bound as a draw does: a body shape's posed buffers)
+                    if k.starts_with("drawindexed") || k == "draw" || k == "dispatch" {
+                        let part = cx.part.take();
+                        if on {
+                            if let Some(n) = part {
+                                out.push((0, n));
+                            }
+                            // a resource bound for this draw counts with what it is drawn on (one picture on the
+                            // stockings or the pantyhose)
+                            let on_ib = cx.ib.clone().unwrap_or_default();
+                            out.extend(cx.bound.drain(..).map(|b| (2, format!("{b}@{on_ib}"))));
+                        }
+                        continue;
+                    }
+                    if !on {
+                        continue;
+                    }
+                    let val = val.trim();
+                    if k == "run" || k.ends_with(" run") {
+                        if let Some(&j) = self.by_name.get(&val.to_lowercase()) {
+                            self.walk_refs(j, var, vars, depth + 1, cx, out);
+                        }
+                    } else if k == "ib" {
+                        cx.ib = Some(val.to_string());
+                        if !val.eq_ignore_ascii_case("null") {
+                            out.push((1, val.to_string()));
+                        }
+                    } else if !k.starts_with('$') && !k.starts_with("post ") {
+                        let low = val.to_lowercase();
+                        let r = low.strip_prefix("ref ").or_else(|| low.strip_prefix("copy ")).map(|_| val[val.find(' ').unwrap_or(0)..].trim()).unwrap_or(val);
+                        if r.to_lowercase().starts_with("resource") && !r.contains('\\') && !cx.bound.iter().any(|b| b == r) {
+                            cx.bound.push(r.to_string());
+                        }
+                    }
+                }
+            }
+        }
     }
 
     /// How much drawing the branches for `$var == v` do: each draw counts one, each `ib = null` / skip takes one off.
@@ -573,9 +865,10 @@ fn key_said(c: &str, key: &str) -> Option<String> {
     let mut at: Vec<usize> = Vec::new();
     for (i, ch) in c.char_indices() {
         if !ch.is_whitespace() {
+            // (one entry per byte of the squeezed text, so its byte offsets index this)
             for l in ch.to_lowercase() {
                 sq.push(l);
-                at.push(i);
+                at.extend(std::iter::repeat_n(i, l.len_utf8()));
             }
         }
     }
@@ -584,7 +877,7 @@ fn key_said(c: &str, key: &str) -> Option<String> {
         let bare = !f.contains('+');
         let mut from = 0;
         while let Some(p) = sq[from..].find(f.as_str()).map(|p| p + from) {
-            from = p + 1;
+            from = p + sq[p..].chars().next().map_or(1, char::len_utf8);
             let end = p + f.len();
             if bare && p != lead {
                 continue;
@@ -601,7 +894,7 @@ fn key_said(c: &str, key: &str) -> Option<String> {
             let mut rest = c[i..].trim_start_matches(sep);
             // "[;] key : ..."
             for w in ["keys", "key", "button"] {
-                if rest.len() > w.len() && rest[..w.len()].eq_ignore_ascii_case(w) && rest[w.len()..].trim_start().starts_with([':', '-', '=', '\u{2192}']) {
+                if rest.len() > w.len() && rest.get(..w.len()).is_some_and(|h| h.eq_ignore_ascii_case(w)) && rest[w.len()..].trim_start().starts_with([':', '-', '=', '\u{2192}']) {
                     rest = rest[w.len()..].trim_start_matches(sep);
                 }
             }
@@ -975,8 +1268,70 @@ fn generic_key(label: &str) -> bool {
         || (rest.len() <= 2 && rest.chars().any(|c| c.is_ascii_digit()))
 }
 
+/// `generic_key`, also for a key named after its keys alone ("Swap altUP", "SwapaltDOWN", "Swap LOW").
+fn bare_key(label: &str) -> bool {
+    let l = label.to_lowercase().replace("alt", "").replace("ctrl", "").replace("shift", "").replace("low", "down");
+    generic_key(label) || generic_key(&l)
+}
+
 fn fmt(v: f64) -> String {
     if v.fract() == 0.0 { format!("{}", v as i64) } else { format!("{v}") }
+}
+
+/// What `Ini::walk_refs` carries across the command lists it follows: the part named above the next draw, the
+/// index buffer bound, the resources bound since the last draw.
+#[derive(Default)]
+struct RefWalk {
+    part: Option<String>,
+    ib: Option<String>,
+    bound: Vec<String>,
+}
+
+/// The words of a part or resource name, without the words that only say what kind of resource it is:
+/// "ResourceStkRippedBlackMatchedDiff" -> ["Stk", "Ripped", "Black", "Matched"], "20_Swimsuit.Base.Lower.T" ->
+/// ["Swimsuit", "Base", "Lower", "T"].
+fn name_words(n: &str) -> Vec<String> {
+    // "picture@index buffer": both names' words
+    if let Some((a, b)) = n.split_once('@') {
+        let mut w = name_words(a);
+        for x in name_words(b) {
+            if !w.iter().any(|y| y.eq_ignore_ascii_case(&x)) {
+                w.push(x);
+            }
+        }
+        return w;
+    }
+    let n = n.trim();
+    let n = if n.len() > 8 && n[..8].eq_ignore_ascii_case("resource") { &n[8..] } else { n };
+    const KIND: &[&str] = &[
+        "ib", "vb", "buf", "buffer", "diffuse", "diff", "lightmap", "lm", "materialmap", "mm", "normalmap", "nm", "normal", "map", "tex", "texture",
+        "texcoord", "position", "pos", "blend", "dds", "png", "glow", "glowmap", "mask", "lod",
+    ];
+    let mut words: Vec<String> = Vec::new();
+    for part in n.split(|c: char| !c.is_ascii_alphanumeric()) {
+        let mut w = String::new();
+        let mut prev: Option<char> = None;
+        let cs: Vec<char> = part.chars().collect();
+        for (i, &c) in cs.iter().enumerate() {
+            // a new word at a capital after a small letter or a digit, or at the last capital of a run before a
+            // small letter ("IBJacket" -> IB Jacket, "P0Diff" -> P0 Diff)
+            let next_low = cs.get(i + 1).is_some_and(|n| n.is_ascii_lowercase());
+            if c.is_ascii_uppercase() && prev.is_some_and(|p| p.is_ascii_lowercase() || p.is_ascii_digit() || (p.is_ascii_uppercase() && next_low)) {
+                words.push(std::mem::take(&mut w));
+            }
+            w.push(c);
+            prev = Some(c);
+        }
+        words.push(w);
+    }
+    // a kind numbered ("Diffuse2", "Map3") or lettered as the part's index buffer is ("AIB" of BodyAIB) is a kind too
+    let kind = |w: &str| {
+        let l = w.to_lowercase();
+        let bare = l.trim_end_matches(|c: char| c.is_ascii_digit());
+        KIND.contains(&bare) || (l.len() == 3 && l.ends_with("ib") && l.starts_with(|c: char| ('a'..='h').contains(&c)))
+    };
+    words.retain(|w| !w.is_empty() && !kind(w) && !w.chars().all(|c| c.is_ascii_digit()));
+    words
 }
 
 /// "SwapJacket_2" -> "Swap Jacket 2".
@@ -1061,6 +1416,11 @@ mod tests {
         assert_eq!(d.1, [(Some(0.0), "Bare".to_string()), (Some(1.0), "Sheer PH".to_string()), (Some(2.0), "Banded PH".to_string())]);
         assert_eq!(key_said("  ,        : Cycle Stocking Style", "no_modifiers ,").as_deref(), Some("Cycle Stocking Style"));
         assert_eq!(key_said("  [;] key  : Cycle Lace Panty Color", "no_modifiers VK_OEM_1").as_deref(), Some("Cycle Lace Panty Color"));
+        // notes with characters wider than a byte (a Chinese mod's arrows)
+        for k in ["VK_UP", "up", "1", "no_modifiers ,"] {
+            key_said("\u{2191}\u{2191} \u{5207}\u{6362} , 1 up: x", k);
+        }
+        assert_eq!(key_said("\u{2191} ctrl+1\u{ff1a}\u{53d1}\u{578b}", "ctrl 1").as_deref(), Some("\u{53d1}\u{578b}"));
     }
 
     #[test]

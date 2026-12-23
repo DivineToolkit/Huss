@@ -28,7 +28,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
 /// Bumped when the table's content or layout changes: older tables are built again.
-pub const TABLE_VERSION: u32 = 4;
+pub const TABLE_VERSION: u32 = 5;
 
 const COPIES: &str = include_str!("../zzz_mesh_copies.json");
 
@@ -411,6 +411,33 @@ pub fn can_build(agent: &str) -> bool {
     extract::can_extract(agent)
 }
 
+/// The outfit (or base) of `agent` a mod is for, when Huss took the wrong one: the mod draws over optional renderers
+/// of `table` (agent's: the base's body an outfit's prefab still lists), and another outfit of the same agent draws
+/// more of what the mod draws over as its own (the parts they share, like the hair, count for both). `drawn`: the
+/// index buffer hashes the mod draws over. That agent, its table built; None to keep `agent`.
+pub fn outfit_for(agent: &str, table: &Table, drawn: &std::collections::HashSet<String>, step: &dyn Fn(&str)) -> Option<String> {
+    let own = |t: &Table| t.comps.iter().filter(|c| !c.optional && drawn.contains(&c.hash.ib)).map(|c| c.hash.ib.as_str()).collect::<BTreeSet<_>>().len();
+    if !table.comps.iter().any(|c| c.optional && drawn.contains(&c.hash.ib)) {
+        return None;
+    }
+    let mine = own(table);
+    let e = extract::entry(agent)?;
+    let base = e.base.clone().unwrap_or_else(|| e.avatar.clone());
+    let mut best: Option<(usize, &str)> = None;
+    for (k, o) in extract::entries() {
+        if k == agent || (o.avatar != base && o.base.as_deref() != Some(base.as_str())) || (!can_build(k) && Table::load(&table_dir(k)).is_none()) {
+            continue;
+        }
+        let Ok(dir) = ensure(k, step) else { continue };
+        let Some(t) = Table::load(&dir) else { continue };
+        let n = own(&t);
+        if n > mine && best.is_none_or(|b| n > b.0) {
+            best = Some((n, k));
+        }
+    }
+    best.map(|b| b.1.to_string())
+}
+
 /// The agent's table, built (once) from the game files when it is not there. Returns its folder.
 pub fn ensure(agent: &str, step: &dyn Fn(&str)) -> Result<PathBuf, String> {
     let dir = table_dir(agent);
@@ -648,7 +675,7 @@ pub fn build(agent: &str, dir: &Path, step: &dyn Fn(&str)) -> Result<(), String>
     let mut prefab_mats: HashMap<String, Vec<String>> = HashMap::new();
     if let Some(p) = prefab::entry(agent) {
         let own = prefab::own_renderers(p, &known);
-        let on: HashMap<&str, bool> = own.iter().map(|r| (r.go.as_str(), r.active)).collect();
+        let on: HashMap<&str, bool> = own.iter().map(|r| (r.go.as_str(), p.drawn(r))).collect();
         for c in &mut copies {
             c.opt |= !on.get(c.r.as_str()).copied().unwrap_or(false);
         }
@@ -659,7 +686,7 @@ pub fn build(agent: &str, dir: &Path, step: &dyn Fn(&str)) -> Result<(), String>
             }
             match copies.iter_mut().find(|c| c.r == r.go && c.b == r.mesh_blk && c.a == r.mesh) {
                 Some(c) => c.prefab = true,
-                None => copies.push(CopyRow { r: r.go.clone(), a: r.mesh.clone(), b: r.mesh_blk.clone(), rig: false, lod: false, opt: !r.active, prefab: true }),
+                None => copies.push(CopyRow { r: r.go.clone(), a: r.mesh.clone(), b: r.mesh_blk.clone(), rig: false, lod: false, opt: !p.drawn(r), prefab: true }),
             }
             prefab_mats.insert(r.go.clone(), r.materials.iter().map(|m| m.name.clone()).collect());
         }

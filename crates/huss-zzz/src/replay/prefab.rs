@@ -35,6 +35,18 @@ pub struct Prefab {
     pub renderers: Vec<Renderer>,
     /// Texture PathID -> (name, Blocks file).
     pub textures: HashMap<String, (String, String)>,
+    /// The renderers the agent-screen prefab (`<avatar>_UI`) has on: the agent as the game shows it out of combat,
+    /// without battle-only parts (Remielle's cannons, Astra's weapon, effect meshes). None: no such prefab.
+    #[serde(default)]
+    pub show: Option<Vec<String>>,
+}
+
+impl Prefab {
+    /// Whether the game draws renderer `r` when it shows the agent: on in the battle prefab, and in the agent-screen
+    /// prefab when there is one.
+    pub fn drawn(&self, r: &Renderer) -> bool {
+        r.active && self.show.as_ref().is_none_or(|s| s.iter().any(|g| g == &r.go))
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -147,5 +159,13 @@ mod tests {
         // Norma's body colour map sits in a Blocks file the rig lists do not name
         let n = entry("Norma").unwrap();
         assert!(n.textures.values().any(|(name, blk)| name == "Norma_Body_Map1_D" && blk == "3433372715"));
+    }
+
+    #[test]
+    fn battle_only_parts_are_not_drawn_as_the_agent_screen_shows_her() {
+        let p = entry("Remielle").unwrap();
+        let r = |g: &str| p.renderers.iter().find(|r| r.go == g).unwrap();
+        assert!(r("Remielle_Cannon_L_01").active && !p.drawn(r("Remielle_Cannon_L_01")));
+        assert!(p.drawn(r("Remielle_Origin_Body_1")) && p.drawn(r("Remielle_Wings")) && p.drawn(r("Remielle_Hair")));
     }
 }

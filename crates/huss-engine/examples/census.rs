@@ -1,0 +1,206 @@
+//! Blind census of ZZZ mods: opens each mod through the same calls the app makes (prepare, then load_look per
+//! model and per toggle value), renders a posed full-body picture of every look and writes what happened.
+//!
+//! cargo run -p huss-engine --example census --release -- <out dir> [--ini] [--no-toggles] <mod>...
+//!
+//! Per mod (`<out>/<mod folder name>/`):
+//! - `census.tsv`: one line per look: model, look, path (replay / ini reader), parts, ms, changed pixels, notes;
+//! - `<model>_rep.png`: the default look as the app opens it; `<model>_ini.png` with `--ini` (the ini reader alone);
+//! - `<model>_t<k>_<v>.png`: toggle k at value v (every other toggle at its start);
+//! - `toggles.txt`: the toggles with their labels and value names, `parts.txt`: every part of the default look.
+//!
+//! The path comes from the replay log (`replay.log` in the replay cache): a load that wrote "ini reader used" fell
+//! back. Run with HUSS_REPLAY_CACHE / HUSS_ZZZ_CACHE / LOCALAPPDATA pointed off C: for tests.
+//! CENSUS_W / CENSUS_H set the picture size (360 x 540); CENSUS_REST=1 renders the rest pose.
+
+use huss_core::settings::{self, Settings};
+use huss_engine::cine::{Cine, encode_png};
+use huss_engine::{Caps, jobs, readback::block_on};
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::io::Write;
+use std::path::PathBuf;
+use std::time::Instant;
+
+fn log_path() -> PathBuf {
+    huss_zzz::replay::table::replay_dir().join("replay.log")
+}
+
+fn log_len() -> u64 {
+    std::fs::metadata(log_path()).map(|m| m.len()).unwrap_or(0)
+}
+
+/// The replay log written since `from`.
+fn log_since(from: u64) -> String {
+    let b = std::fs::read(log_path()).unwrap_or_default();
+    String::from_utf8_lossy(b.get(from as usize..).unwrap_or(&[])).into_owned()
+}
+
+fn safe(s: &str, n: usize) -> String {
+    s.chars().filter(|c| c.is_ascii_alphanumeric()).take(n).collect()
+}
+
+struct Shot {
+    px: Vec<u8>,
+}
+
+fn render(cine: &RefCell<Cine>, l: &huss_zzz::mesh::Loaded, w: u32, h: u32) -> Option<Shot> {
+    let model = &l.model;
+    cine.borrow_mut().set_model(model);
+    let named: Vec<(&str, &huss_core::anim::Clip)> = l.clips.iter().map(|c| (c.name.as_str(), c)).collect();
+    let mut rig = huss_engine::pose::Rig::new(model);
+    if let Some(ci) = huss_engine::pose::find_idle(&named).filter(|_| std::env::var("CENSUS_REST").is_err()) {
+        let clip = std::sync::Arc::new(l.clips[ci].clone());
+        let best = huss_engine::pose::best_time(&mut rig, &clip, true);
+        rig.pose_from(Some(&clip), best.time, None);
+    }
+    {
+        let mut c = cine.borrow_mut();
+        for (i, p) in model.parts.iter().enumerate() {
+            c.set_part_visible(i, p.visible);
+        }
+        c.set_skin_matrices(rig.skin_matrices());
+        c.set_morphed(rig.morphed());
+        let lm = rig.landmarks();
+        c.focus_point = Some(lm.head.as_vec3());
+        c.set_landmarks(Some(lm.into()));
+        let mut s = settings::defaults();
+        settings::apply_look(&mut s, "Cinematic");
+        c.set_settings(Settings::from_value(&s));
+        c.frame_shot("Full body", true);
+    }
+    block_on(jobs::auto_exposure(cine));
+    block_on(jobs::render_still(cine, w, h, 4, |_| {})).ok().map(|px| Shot { px })
+}
+
+/// Pixels that differ clearly between two pictures of one size.
+fn changed(a: &Shot, b: &Shot) -> usize {
+    a.px.chunks(4).zip(b.px.chunks(4)).filter(|(x, y)| x.iter().zip(y.iter()).any(|(p, q)| (*p as i32 - *q as i32).abs() > 24)).count()
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let out = PathBuf::from(&args[0]);
+    let with_ini = args.iter().any(|a| a == "--ini");
+    let toggles = !args.iter().any(|a| a == "--no-toggles");
+    let mods: Vec<PathBuf> = args[1..].iter().filter(|a| !a.starts_with("--")).map(PathBuf::from).collect();
+    std::fs::create_dir_all(&out).unwrap();
+    let num = |k: &str, d: u32| std::env::var(k).ok().and_then(|v| v.parse().ok()).unwrap_or(d);
+    let (w, h) = (num("CENSUS_W", 360), num("CENSUS_H", 540));
+
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor { backends: wgpu::Backends::PRIMARY, ..wgpu::InstanceDescriptor::new_without_display_handle() });
+    let adapter = block_on(instance.request_adapter(&wgpu::RequestAdapterOptions { power_preference: wgpu::PowerPreference::HighPerformance, ..Default::default() })).expect("adapter");
+    let features = adapter.features() & Caps::wanted();
+    let (device, queue) = block_on(adapter.request_device(&wgpu::DeviceDescriptor { label: None, required_features: features, required_limits: adapter.limits(), ..Default::default() })).expect("device");
+    let caps = Caps::from(device.features());
+    let cine = RefCell::new(Cine::new(device, queue, caps));
+    let mut all = std::fs::OpenOptions::new().create(true).append(true).open(out.join("census.tsv")).unwrap();
+
+    for m in &mods {
+        let tag = m.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+        let dir = out.join(safe(&tag, 40));
+        let _ = std::fs::create_dir_all(&dir);
+        let mut tsv = std::fs::File::create(dir.join("census.tsv")).unwrap();
+        let mut line = |s: String| {
+            println!("{s}");
+            let _ = writeln!(tsv, "{s}");
+            let _ = writeln!(all, "{tag}\t{s}");
+        };
+        let t = Instant::now();
+        let prep = match huss_zzz::prepare(m) {
+            Ok(p) => p,
+            Err(e) => {
+                line(format!("-\t-\tPREPARE\t0\t{}\t-\t{e}", t.elapsed().as_millis()));
+                continue;
+            }
+        };
+        let mut tog_txt = String::new();
+        let mut parts_txt = String::new();
+        for (i, e) in prep.models.iter().enumerate() {
+            let mname = format!("{i}{}", safe(&e.label, 20));
+            if with_ini {
+                // SAFETY: single-threaded between loads
+                unsafe { std::env::set_var("HUSS_ZZZ_REPLAY", "0") };
+                let t = Instant::now();
+                match prep.load_look(i, None, &HashMap::new()) {
+                    Ok(l) => {
+                        let ms = t.elapsed().as_millis();
+                        if let Some(s) = render(&cine, &l, w, h) {
+                            std::fs::write(dir.join(format!("{mname}_ini.png")), encode_png(&s.px, w, h).unwrap()).unwrap();
+                        }
+                        line(format!("{}\tdefault\tini\t{}\t{ms}\t-\t{}", e.label, l.model.parts.len(), l.warnings.join(" | ")));
+                    }
+                    Err(err) => line(format!("{}\tdefault\tini-FAIL\t0\t{}\t-\t{err}", e.label, t.elapsed().as_millis())),
+                }
+                unsafe { std::env::remove_var("HUSS_ZZZ_REPLAY") };
+            }
+            let from = log_len();
+            let t = Instant::now();
+            let base = match prep.load_look(i, None, &HashMap::new()) {
+                Ok(l) => {
+                    let ms = t.elapsed().as_millis();
+                    let log = log_since(from);
+                    let path = if log.contains("ini reader used") { "INI-FALLBACK" } else { "replay" };
+                    let why = log.lines().find(|l| l.contains("ini reader used")).map(|l| l.splitn(2, ' ').nth(1).unwrap_or("").to_string()).unwrap_or_default();
+                    let shot = render(&cine, &l, w, h);
+                    if let Some(s) = &shot {
+                        std::fs::write(dir.join(format!("{mname}_rep.png")), encode_png(&s.px, w, h).unwrap()).unwrap();
+                    }
+                    parts_txt += &format!("== {} (agent {:?})\n", e.label, l.agent);
+                    for p in &l.model.parts {
+                        parts_txt += &format!("  {:40} {:7} idx{}{}\n", p.name, p.index_count, if p.visible { "" } else { " (hidden)" }, if p.texture.is_none() { " (notex)" } else { "" });
+                    }
+                    let vis = l.model.parts.iter().filter(|p| p.visible).count();
+                    line(format!("{}\tdefault\t{path}\t{vis}/{}\t{ms}\t-\t{} {why}", e.label, l.model.parts.len(), l.warnings.join(" | ")));
+                    shot
+                }
+                Err(err) => {
+                    line(format!("{}\tdefault\tFAIL\t0\t{}\t-\t{err}", e.label, t.elapsed().as_millis()));
+                    None
+                }
+            };
+            let looks = prep.looks(i);
+            tog_txt += &format!("== {}\n", e.label);
+            for (k, tg) in looks.iter().enumerate() {
+                tog_txt += &format!("  t{k} {:30} var={} start={} values={:?} names={:?}\n", tg.label, tg.var, tg.start, tg.values, tg.names);
+            }
+            if !toggles {
+                continue;
+            }
+            for (k, tg) in looks.iter().enumerate() {
+                for (vi, &v) in tg.values.iter().enumerate() {
+                    if (v - tg.start).abs() < 1e-9 {
+                        continue;
+                    }
+                    let look: HashMap<String, f64> = [(tg.var.clone(), v)].into();
+                    let from = log_len();
+                    let t = Instant::now();
+                    let vname = tg.names.get(vi).cloned().unwrap_or_default();
+                    match prep.load_look(i, None, &look) {
+                        Ok(l) => {
+                            let ms = t.elapsed().as_millis();
+                            let log = log_since(from);
+                            let path = if log.contains("ini reader used") { "INI-FALLBACK" } else { "replay" };
+                            let missed = log.lines().find(|l| l.contains("could not reach")).map(|s| s.to_string()).unwrap_or_default();
+                            let shot = render(&cine, &l, w, h);
+                            let diff = match (&shot, &base) {
+                                (Some(a), Some(b)) => changed(a, b).to_string(),
+                                _ => "-".into(),
+                            };
+                            if let Some(s) = &shot {
+                                std::fs::write(dir.join(format!("{mname}_t{k}_{v}.png")), encode_png(&s.px, w, h).unwrap()).unwrap();
+                            }
+                            let vis = l.model.parts.iter().filter(|p| p.visible).count();
+                            line(format!("{}\tt{k} {}={} ({vname})\t{path}\t{vis}/{}\t{ms}\t{diff}\t{missed}", e.label, tg.label, v, l.model.parts.len()));
+                        }
+                        Err(err) => line(format!("{}\tt{k} {}={} ({vname})\tFAIL\t0\t{}\t-\t{err}", e.label, tg.label, v, t.elapsed().as_millis())),
+                    }
+                }
+            }
+        }
+        let _ = std::fs::write(dir.join("toggles.txt"), tog_txt);
+        let _ = std::fs::write(dir.join("parts.txt"), parts_txt);
+        println!("{tag}: done in {} s", t.elapsed().as_secs());
+    }
+    huss_zzz::replay::helper::stop();
+}
