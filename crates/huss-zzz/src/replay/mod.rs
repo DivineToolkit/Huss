@@ -386,20 +386,16 @@ impl Mod {
         let mut got = capture::build(&out, &inp, &self.name, step);
         // a mod that only adds a library's effect (a glow) to the game's draws: the character as the game draws it
         let mut fx_note = None;
-        // a mod that only hides parts of the character (`handling = skip`, no draw of its own): the game's draws XXMI
-        // let through
-        let skips = || {
-            self.inis.iter().any(|m| {
-                m.ini.sections.iter().any(|s| s.name.to_lowercase().starts_with("textureoverride") && s.lines.iter().any(|l| matches!(l, crate::ini::Line::Set(k, v) if k.eq_ignore_ascii_case("handling") && v.trim().eq_ignore_ascii_case("skip"))))
-            })
+        // (for an effect mod, the game's draws alone stand for it only when most of the character is in them: a mod
+        // that skips the body to draw it its own way, and drew nothing here, is better read from its ini)
+        let most = |g: Result<crate::mesh::Loaded, String>, e: String| match g {
+            Ok(l) if l.model.parts.len() * 4 < self.scene_draws.len() * 3 => Err(e),
+            g => g,
         };
-        if self.calls.is_empty() && got.as_ref().err().is_some_and(|e| e.contains("drew nothing of the mod")) && skips() {
-            inp.game_only = true;
-            got = capture::build(&out, &inp, &self.name, None);
-        }
         if !self.calls.is_empty() && got.as_ref().err().is_some_and(|e| e.contains("drew nothing of the mod")) {
             inp.game_only = true;
-            got = capture::build(&out, &inp, &self.name, None);
+            let e = got.err().unwrap_or_default();
+            got = most(capture::build(&out, &inp, &self.name, None), e);
             fx_note = Some(match &self.missing_libs[..] {
                 [] => format!("This mod adds an effect through {} that Huss cannot show, so the character is shown without it.", self.calls.join(" and ")),
                 m => format!(

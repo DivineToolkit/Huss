@@ -456,7 +456,9 @@ impl Ini {
         let letters = |x: &str| x.chars().filter(|c| !c.is_ascii_digit() && *c != ' ').collect::<String>().to_lowercase();
         if got.is_empty()
             || got.iter().all(|x| x.chars().count() <= 3 && x.chars().any(|c| c.is_ascii_digit()))
-            || got.iter().any(|x| x.chars().count() > 40 || x.chars().count() < 2 || x.split(' ').any(code) || note(x))
+            || got.iter().any(|x| x.chars().count() > 40 || x.split(' ').any(code) || note(x))
+            // one letter names a cut only next to other letters ("V / H"), not next to words ("A / Claret2")
+            || (got.iter().any(|x| x.chars().count() < 2) && !got.iter().all(|x| x.chars().count() < 2))
             || (got.len() >= 2 && got.iter().all(|x| letters(x) == letters(got[0])))
             || got.iter().enumerate().any(|(i, x)| got[..i].contains(x))
         {
