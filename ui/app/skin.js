@@ -69,6 +69,7 @@ export async function openSkin(path) {
     else if (fetching) { ctx.busy('Opening skin' + (deadlockStep ? ' · ' + deadlockStep : '')); fetching = false; }
   }, 500);
   try {
+    clipMemo = null; // a skin opened again may have changed on disk
     const opened = await ctx.invoke('open_skin', { path }).finally(() => { clearInterval(watch); opening = false; });
     if (!opened.models?.length) throw new Error('No champion model was found in there. Open the .modpkg / .fantome file of the skin, or its unpacked folder.');
     const otherSkin = opened.root !== S.root;
@@ -120,6 +121,19 @@ function buildModelRow() {
   $('btn-live').hidden = S.game !== 'deadlock';
 }
 
+/** League models of one skin mostly share their animations (chromas, skin slots): the last clips sent are kept and
+ *  used again while the model's animation list is the same, instead of reading and sending them again. */
+let clipMemo = null;
+async function clipsOf(id) {
+  if (S.game === 'deadlock') return ctx.invokeBig('deadlock_load_animations', { id });
+  const list = await ctx.invoke('list_animations', { modelId: id });
+  const key = S.root + '\n' + JSON.stringify(list);
+  if (clipMemo?.key === key) return clipMemo.bytes;
+  const bytes = await ctx.invokeBig('load_animations', { modelId: id });
+  clipMemo = { key, bytes };
+  return bytes;
+}
+
 let loadSeq = 0;
 /** Loads one model of the open skin (only the newest of overlapping loads goes on screen). */
 export async function loadModel(id, { restored = false, otherSkin = false } = {}) {
@@ -129,13 +143,21 @@ export async function loadModel(id, { restored = false, otherSkin = false } = {}
   ctx.holdPose?.();
   ctx.busy('Loading ' + label);
   try {
-    const bytes = await ctx.invoke('load_model', { id: Number(id) });
-    // a ZZZ mod has no skeleton of its own: Huss fits one and makes a few standing loops for it
-    const clipBytes = await (S.game === 'zzz' ? ctx.invoke('zzz_load_animations') : S.game === 'deadlock' ? ctx.invoke('deadlock_load_animations', { id: Number(id) }) : ctx.invoke('load_animations', { modelId: Number(id) })).catch((e) => { ctx.toast('The animations could not be read: ' + e, 'error'); return null; });
+    const clipsFailed = (e) => { ctx.toast('The animations could not be read: ' + e, 'error'); return null; };
+    let bytes, clipBytes;
+    if (S.game === 'zzz') {
+      bytes = await ctx.invokeBig('load_model', { id: Number(id) });
+      // a ZZZ mod has no skeleton of its own: Huss fits one (while loading the model) and makes a few standing loops for it
+      clipBytes = await ctx.invoke('zzz_load_animations').catch(clipsFailed);
+    } else {
+      // the model and its clips are read at the same time
+      [bytes, clipBytes] = await Promise.all([ctx.invokeBig('load_model', { id: Number(id) }), clipsOf(Number(id)).catch(clipsFailed)]);
+    }
     if (stale()) return false;
     S.thumbToken++;
     if (S.poseMode) ctx.setPoseMode(false);
     const info = ctx.engine.setModel(new Uint8Array(bytes));
+    ctx.releaseBig(bytes); // the engine has its own copy
     const clips = clipBytes ? ctx.engine.setClips(new Uint8Array(clipBytes), S.game === 'zzz') : [];
     // a focus point picked on the last character means nothing for this one: every new model starts sharp on its face
     if (settings.dof.focus === 'point') settings.dof.focus = 'face';
@@ -171,6 +193,7 @@ export async function loadModel(id, { restored = false, otherSkin = false } = {}
     ctx.emit('model', { restored });
     if (S.game === 'zzz') zzzFace(S.root).then((src) => { if (!stale() && src) showFace(src, S.name || skinTitle(S.root)); });
     generatePoseThumbs();
+    if (S.game === 'league') ctx.invoke('league_warm', { modelId: Number(id) }).catch(() => {});
     return true;
   } catch (err) {
     console.error(err);

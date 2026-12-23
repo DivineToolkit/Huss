@@ -45,6 +45,17 @@ pub async fn open(app: &tauri::AppHandle, path: String) -> Result<(String, Strin
     .await
     .map_err(|e| e.to_string())??;
     let out = (prep.root.clone(), prep.name.clone(), prep.models.iter().map(|m| (m.label.clone(), m.hero.clone())).collect());
+    // a skin with several heroes: the others are converted in the background, so switching to one is quick
+    if prep.models.len() > 1 {
+        let p = prep.clone();
+        std::thread::spawn(move || {
+            for (i, m) in p.models.iter().enumerate().skip(1) {
+                if let Some(glb) = p.glb_path(i) {
+                    hero::ensure_cached(&glb, &m.hero, &m.label, m.mesh_visible.as_deref(), m.constraints.as_deref());
+                }
+            }
+        });
+    }
     let st = app.state::<DeadlockState>();
     *st.skin.lock().unwrap() = Some(prep);
     *st.hero.lock().unwrap() = None;
@@ -83,12 +94,13 @@ pub async fn deadlock_load_model(id: usize, app: tauri::AppHandle) -> Result<tau
     Ok(tauri::ipc::Response::new(load_model_bytes(&app, id).await?))
 }
 
-/// Hero `id`'s animation clips, packed (huss_core::pack::pack_clips), sorted by name like 1.2.7's list.
+/// Hero `id`'s animation clips, packed (huss_core::pack::pack_clips), sorted by name like 1.2.7's list; through
+/// shared memory when `shared` (bigreply.rs).
 #[tauri::command]
-pub async fn deadlock_load_animations(id: usize, app: tauri::AppHandle) -> Result<tauri::ipc::Response, String> {
+pub async fn deadlock_load_animations(id: usize, shared: Option<bool>, app: tauri::AppHandle, window: tauri::WebviewWindow) -> Result<tauri::ipc::Response, String> {
     let app2 = app.clone();
     let bytes = tauri::async_runtime::spawn_blocking(move || with_hero(&app2, id, |h| huss_core::pack::pack_clips(&h.clips))).await.map_err(|e| e.to_string())??;
-    Ok(tauri::ipc::Response::new(bytes))
+    Ok(crate::bigreply::reply(&window, bytes, shared.unwrap_or(false)).await)
 }
 
 /// The open Deadlock skin as prepared (`{root, cache, game, name, models:[{hero, label, glb, meshVisible, constraints}]}`), or null.

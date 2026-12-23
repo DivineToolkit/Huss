@@ -15,12 +15,40 @@ import { settings, saveSettings, merge } from './settings.js';
 const tauri = window.__TAURI__;
 export const invoke = (cmd, args, opts) => (tauri ? tauri.core.invoke(cmd, args, opts) : Promise.reject('Not running inside Huss (no Tauri bridge).'));
 export const listen = (name, fn) => tauri?.event.listen(name, fn);
+
+/*
+ * Large replies (a model with its textures, a skin's clips) come through WebView2 shared memory: the command gets
+ * `shared: true` and, when the reply is big, answers with a 24-byte note (HUSSHARE, token, length) while the bytes
+ * arrive as a 'sharedbufferreceived' event (src-tauri bigreply.rs). invokeBig gives back the bytes either way.
+ */
+const sharedIn = new Map(); // token -> ArrayBuffer that arrived before its note
+const sharedWait = new Map(); // token -> resolve, for a note that arrived first
+window.chrome?.webview?.addEventListener('sharedbufferreceived', (e) => {
+  if (e.additionalData?.huss !== 'reply') return;
+  const id = e.additionalData.id, buf = e.getBuffer();
+  const w = sharedWait.get(id);
+  if (w) { sharedWait.delete(id); w(buf); } else sharedIn.set(id, buf);
+});
+const NOTE = [0x48, 0x55, 0x53, 0x53, 0x48, 0x41, 0x52, 0x45]; // HUSSHARE
+export async function invokeBig(cmd, args = {}) {
+  const r = await ctx.invoke(cmd, { ...args, shared: !!window.chrome?.webview });
+  if (!(r instanceof ArrayBuffer) || r.byteLength !== 24) return r;
+  const v = new DataView(r);
+  if (!NOTE.every((b, i) => v.getUint8(i) === b)) return r;
+  const id = Number(v.getBigUint64(8, true));
+  if (sharedIn.has(id)) { const b = sharedIn.get(id); sharedIn.delete(id); return b; }
+  return new Promise((resolve) => sharedWait.set(id, resolve));
+}
+/** Lets go of a reply's shared memory now instead of when it is collected (only once it is no longer needed). */
+export function releaseBig(buf) {
+  try { if (buf && window.chrome?.webview?.releaseBuffer && buf.byteLength >= 4 << 20) window.chrome.webview.releaseBuffer(buf); } catch {}
+}
 export const $ = (id) => document.getElementById(id);
 export const nextFrame = () => new Promise((r) => requestAnimationFrame(r));
 
 const handlers = new Map();
 export const ctx = {
-  tauri, invoke, listen, ui, settings,
+  tauri, invoke, listen, ui, settings, invokeBig, releaseBig,
   engine: null,
   state: {
     game: null, root: null, name: '', models: [], modelId: null, modelLabel: '', loaded: false,

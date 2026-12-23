@@ -2,6 +2,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod aftereffects;
+mod bigreply;
 mod encoder;
 mod framebuf;
 mod export;
@@ -22,13 +23,20 @@ mod zzz;
 use huss_core::adapter::{self, GameAdapter};
 use serde::Serialize;
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use tauri::{Emitter, Manager, WindowEvent};
 
 struct App {
     adapters: Vec<Box<dyn GameAdapter>>,
+    /// The open League skin (shared, so a model and its clips can be read at the same time).
+    league: Mutex<Option<Arc<huss_league::skin::Library>>>,
+}
+
+impl App {
     /// The open League skin.
-    league: Mutex<Option<huss_league::skin::Library>>,
+    fn league_lib(&self) -> Result<Arc<huss_league::skin::Library>, String> {
+        self.league.lock().unwrap().clone().ok_or_else(|| "No skin is open.".to_string())
+    }
 }
 
 #[derive(Serialize, Clone)]
@@ -114,25 +122,25 @@ async fn open_skin(path: String, app: tauri::AppHandle) -> Result<Opened, String
         name: PathBuf::from(&path).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default(),
         models: lib.models.iter().map(|m| ModelInfo { id: m.id, label: m.label.clone(), duplicates: m.duplicates, champion: (!m.champion.is_empty()).then(|| m.champion.clone()) }).collect(),
     };
-    *app.state::<App>().league.lock().unwrap() = Some(lib);
+    *app.state::<App>().league.lock().unwrap() = Some(Arc::new(lib));
     Ok(opened)
 }
 
-/// Reads one model of the open skin; the reply is the packed model (huss_core::pack).
-/// Warnings (missing textures, repaired normals) arrive as `huss://warn` events.
+/// Reads one model of the open skin; the reply is the packed model (huss_core::pack), through shared memory when
+/// `shared` (bigreply.rs). Warnings (missing textures, repaired normals) arrive as `huss://warn` events.
 #[tauri::command]
-async fn load_model(id: usize, app: tauri::AppHandle) -> Result<tauri::ipc::Response, String> {
+async fn load_model(id: usize, shared: Option<bool>, app: tauri::AppHandle, window: tauri::WebviewWindow) -> Result<tauri::ipc::Response, String> {
+    let shared = shared.unwrap_or(false);
     if deadlock::active(&app) {
-        return Ok(tauri::ipc::Response::new(deadlock::load_model_bytes(&app, id).await?));
+        return Ok(bigreply::reply(&window, deadlock::load_model_bytes(&app, id).await?, shared).await);
     }
     if zzz::active(&app) {
-        return Ok(tauri::ipc::Response::new(zzz::load_model_bytes(&app, id).await?));
+        return Ok(bigreply::reply(&window, zzz::load_model_bytes(&app, id).await?, shared).await);
     }
     let app2 = app.clone();
     let (bytes, warnings) = tauri::async_runtime::spawn_blocking(move || {
         let st = app2.state::<App>();
-        let guard = st.league.lock().unwrap();
-        let lib = guard.as_ref().ok_or("No skin is open.")?;
+        let lib = st.league_lib()?;
         let (model, warnings) = lib.load(id).map_err(|e| e.to_string())?;
         Ok::<_, String>((huss_core::pack::pack(&model), warnings))
     })
@@ -141,7 +149,7 @@ async fn load_model(id: usize, app: tauri::AppHandle) -> Result<tauri::ipc::Resp
     for w in warnings {
         let _ = app.emit("huss://warn", w);
     }
-    Ok(tauri::ipc::Response::new(bytes))
+    Ok(bigreply::reply(&window, bytes, shared).await)
 }
 
 /// A skin to open at startup: the first command-line argument, or HUSS_OPEN (for tests).
@@ -268,6 +276,7 @@ fn main() {
             league::list_animations,
             league::load_animations,
             league::load_animation,
+            league::league_warm,
             league::league_game,
             league::load_map,
             league::champions,

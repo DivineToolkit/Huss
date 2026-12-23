@@ -24,6 +24,7 @@ import { openSkin, loadRecent, pickSkin } from './app/skin.js';
 import './app/exporter.js';
 import './app/turntable.js';
 import { setupWhatsNew } from './app/whatsnew.js';
+import { prepareEnv } from './app/envcache.js';
 
 const S = ctx.state;
 ctx.Engine = Engine;
@@ -39,6 +40,7 @@ async function boot() {
     const canvas = $('view');
     canvas.width = 640; canvas.height = 360;
     ctx.engine = await Engine.create(canvas);
+    prepareEnv(ctx.engine); // in the background: the first Deadlock hero then opens without building them
     const i = ctx.engine.info();
     $('st-gpu').textContent = `GPU: ${i.adapter || '(name hidden)'}${i.float32Blendable ? '' : ' · half-float'}${i.bc ? '' : ' · no BC'}`;
   } catch (e) {

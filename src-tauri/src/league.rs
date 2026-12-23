@@ -49,8 +49,7 @@ pub struct AnimEntry {
 pub async fn list_animations(model_id: usize, app: tauri::AppHandle) -> Result<Vec<AnimEntry>, String> {
     blocking(move || {
         let st = app.state::<App>();
-        let guard = st.league.lock().unwrap();
-        let lib = guard.as_ref().ok_or("No skin is open.")?;
+        let lib = st.league_lib()?;
         let list = lib.animations(model_id).map_err(|e| e.to_string())?;
         Ok(list.into_iter().enumerate().map(|(index, a)| AnimEntry { index, name: a.name, path: a.path }).collect())
     })
@@ -58,14 +57,13 @@ pub async fn list_animations(model_id: usize, app: tauri::AppHandle) -> Result<V
 }
 
 /// Every animation of a model as packed clips (pack_clips, in `list_animations` order minus clips that
-/// could not be read; each of those sends a `huss://warn`).
+/// could not be read; each of those sends a `huss://warn`), through shared memory when `shared` (bigreply.rs).
 #[tauri::command]
-pub async fn load_animations(model_id: usize, app: tauri::AppHandle) -> Result<tauri::ipc::Response, String> {
+pub async fn load_animations(model_id: usize, shared: Option<bool>, app: tauri::AppHandle, window: tauri::WebviewWindow) -> Result<tauri::ipc::Response, String> {
     let app2 = app.clone();
     let (bytes, warnings) = blocking(move || {
         let st = app2.state::<App>();
-        let guard = st.league.lock().unwrap();
-        let lib = guard.as_ref().ok_or("No skin is open.")?;
+        let lib = st.league_lib()?;
         let (clips, warnings) = lib.load_clips(model_id).map_err(|e| e.to_string())?;
         Ok((huss_core::pack::pack_clips(&clips), warnings))
     })
@@ -73,7 +71,7 @@ pub async fn load_animations(model_id: usize, app: tauri::AppHandle) -> Result<t
     for w in warnings {
         let _ = app.emit("huss://warn", w);
     }
-    Ok(tauri::ipc::Response::new(bytes))
+    Ok(crate::bigreply::reply(&window, bytes, shared.unwrap_or(false)).await)
 }
 
 /// One animation (`index` from `list_animations`) as pack_clips bytes holding one clip.
@@ -81,14 +79,22 @@ pub async fn load_animations(model_id: usize, app: tauri::AppHandle) -> Result<t
 pub async fn load_animation(model_id: usize, index: usize, app: tauri::AppHandle) -> Result<tauri::ipc::Response, String> {
     blocking(move || {
         let st = app.state::<App>();
-        let guard = st.league.lock().unwrap();
-        let lib = guard.as_ref().ok_or("No skin is open.")?;
+        let lib = st.league_lib()?;
         let list = lib.animations(model_id).map_err(|e| e.to_string())?;
         let a = list.get(index).ok_or("No such animation.")?;
         let clip = lib.load_clip(a).map_err(|e| format!("The pose \"{}\" could not be read ({e}).", a.name))?;
         Ok(tauri::ipc::Response::new(huss_core::pack::pack_clips(&[clip])))
     })
     .await
+}
+
+/// Once a model is on screen: reads the open skin's other models ahead in the background (chromas, other skin
+/// slots), so switching to one does not wait for the disk.
+#[tauri::command]
+pub async fn league_warm(model_id: usize, app: tauri::AppHandle) -> Result<(), String> {
+    let lib = app.state::<App>().league_lib()?;
+    std::thread::spawn(move || lib.warm_others(model_id, 128 << 20));
+    Ok(())
 }
 
 /* ---------------- the installed game ---------------- */
@@ -339,8 +345,7 @@ pub async fn ability_icons(c: String, sc: Option<String>, app: tauri::AppHandle)
         let mut skin: BTreeMap<String, AbilityIcon> = BTreeMap::new();
         {
             let st = app.state::<App>();
-            let guard = st.league.lock().unwrap();
-            if let Some(lib) = guard.as_ref() {
+            if let Ok(lib) = st.league_lib() {
                 let mut best: Vec<(String, f64, usize)> = Vec::new();
                 let needle = format!("/characters/{skin_champ}/");
                 for (i, f) in lib.pkg.files.iter().enumerate() {
