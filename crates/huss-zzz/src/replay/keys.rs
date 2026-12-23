@@ -24,13 +24,53 @@ pub struct ModIni {
     pub ini: Ini,
     /// Its namespace, lower case (`namespace =`, else its path in the sandbox's Mods folder, as XXMI names it).
     pub ns: String,
+    /// The variables it declares (`global $x`, `global persist $x = 1` in [Constants]), by global name.
+    pub declared: HashSet<String>,
 }
 
 impl ModIni {
     pub fn new(rel: &str, text: &str) -> ModIni {
         let ns = crate::mesh::ini_namespace(text).unwrap_or_else(|| format!("mods\\huss\\{rel}")).to_lowercase().replace('/', "\\");
-        ModIni { rel: rel.to_string(), ini: Ini::parse(text), ns }
+        // as XXMI reads [Constants]: a line whose first words are `global` / `persist` declares the variable after
+        let mut declared = HashSet::new();
+        let mut in_constants = false;
+        for line in text.lines().map(str::trim) {
+            if line.starts_with('[') {
+                in_constants = line.trim_matches(['[', ']']).trim().eq_ignore_ascii_case("constants");
+                continue;
+            }
+            if !in_constants {
+                continue;
+            }
+            let decl = line.split('=').next().unwrap_or("").to_lowercase();
+            let words: Vec<&str> = decl.split_whitespace().collect();
+            if let [flags @ .., var] = &words[..]
+                && var.starts_with('$')
+                && flags.contains(&"global")
+                && flags.iter().all(|f| matches!(*f, "global" | "persist"))
+            {
+                declared.insert(global(&ns, var));
+            }
+        }
+        ModIni { rel: rel.to_string(), ini: Ini::parse(text), ns, declared }
     }
+}
+
+/// Whether XXMI takes a key's `condition`: it refuses one naming a variable no ini declares ("Invalid condition"
+/// in its log) and the key then works without it.
+fn condition_holds_up(inis: &[ModIni], ns: &str, cond: &str) -> bool {
+    let lower = cond.to_lowercase();
+    let mut rest = lower.as_str();
+    while let Some(at) = rest.find('$') {
+        let tail = &rest[at + 1..];
+        let end = tail.find(|c: char| !(c.is_alphanumeric() || c == '_' || c == '\\')).unwrap_or(tail.len());
+        let var = global(ns, &tail[..end]);
+        if !inis.iter().any(|m| m.declared.contains(&var)) {
+            return false;
+        }
+        rest = &tail[end..];
+    }
+    true
 }
 
 /// The key a toggle presses: its virtual keys (with modifiers) and the presses that open its gate first.
@@ -387,7 +427,8 @@ fn keys_of(inis: &[ModIni]) -> Vec<Key> {
                 continue;
             }
             let flag = |k: &str, d: bool| kv.get(k).map_or(d, |v| !matches!(v.trim().to_lowercase().as_str(), "0" | "false" | "no"));
-            out.push(Key { ini: i, section: s.name.clone(), vks, kind, condition: kv.get("condition").cloned(), wrap: flag("wrap", true), smart: flag("smart", true), sets, runs });
+            let condition = kv.get("condition").filter(|c| condition_holds_up(inis, &m.ns, c)).cloned();
+            out.push(Key { ini: i, section: s.name.clone(), vks, kind, condition, wrap: flag("wrap", true), smart: flag("smart", true), sets, runs });
         }
     }
     out
@@ -672,6 +713,20 @@ mod tests {
         let look: HashMap<String, f64> = [("hair".to_string(), 1.0)].into();
         let (p, _) = presses_for(&m, &t, &look);
         assert_eq!(p, vec![vec![b'H'], vec![b'5'], vec![b'H']]);
+    }
+
+    #[test]
+    fn a_condition_on_an_undeclared_variable_is_left_out_as_xxmi_does() {
+        // $object_detected is declared nowhere: XXMI logs "Invalid condition" and the key works without it
+        let ini = "[Constants]\nglobal persist $form = 0\n[KeyForm]\nkey = 5\ntype = cycle\ncondition = $object_detected == 1\n$form = 0,1\n\
+                   [TextureOverrideBody]\nhash = 0badf00d\nif $form == 1\nib = null\nendif\n";
+        let m = mods(&[("Aria/a.ini", ini)]);
+        let t = toggles(&m);
+        assert_eq!(t.len(), 1);
+        assert!(t[0].key.pre.is_empty());
+        // a declared one stays a gate
+        assert!(condition_holds_up(&m, &m[0].ns, "$form == 1"));
+        assert!(!condition_holds_up(&m, &m[0].ns, "$form == 1 && $object_detected == 1"));
     }
 
     #[test]

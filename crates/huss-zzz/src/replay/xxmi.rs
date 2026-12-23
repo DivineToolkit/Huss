@@ -132,8 +132,10 @@ fn copy_tree(from: &Path, to: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// d3dx.ini for the helper: loads into it (not the game), hunting on (its reload keys), no foreground check (its
-/// window is never shown), a log; and in [Include] one `exclude_recursive` per name in `exclude`.
+/// d3dx.ini for the helper: loads into it (not the game), hunting off as in the game (with it on, 3DMigoto takes the
+/// numpad keys mods use for toggles to step through and skip shaders; its reload keys work either way), no
+/// foreground check (its window is never shown), a log; and in [Include] one `exclude_recursive` per name in
+/// `exclude`. Everything else stays as the user's XXMI has it.
 pub fn sandbox_ini(text: &str, exclude: &[String]) -> String {
     let mut out = String::with_capacity(text.len() + 256);
     let mut section = String::new();
@@ -153,7 +155,7 @@ pub fn sandbox_ini(text: &str, exclude: &[String]) -> String {
         let key = line.split_once('=').map(|(k, _)| k.trim().to_lowercase());
         let set = match (section.as_str(), key.as_deref()) {
             ("loader", Some("target")) => Some(format!("target = {HELPER}")),
-            ("hunting", Some("hunting")) => Some("hunting = 1".into()),
+            ("hunting", Some("hunting")) => Some("hunting = 0".into()),
             ("system", Some("check_foreground_window")) | (_, Some("check_foreground_window")) => Some("check_foreground_window = 0".into()),
             (_, Some("log_level")) => Some("log_level = info".into()),
             // the helper loads d3d11.dll itself; hooking would be for injected loading
@@ -340,10 +342,10 @@ mod tests {
     #[test]
     fn sandbox_ini_targets_the_helper() {
         let base = "[Loader]\ntarget = ZenlessZoneZero.exe\nloader = XXMI Launcher.exe\n[Include]\ninclude = Core\\ZZMI\\main.ini\ninclude_recursive = Mods\n\
-                    [Hunting]\nhunting = 0\n[System]\n;hook=recommended\nhook = except_set_rasterizer_state\ncheck_foreground_window = 1\n[Logging]\nlog_level = disabled\n";
+                    [Hunting]\nhunting = 1\n[System]\n;hook=recommended\nhook = except_set_rasterizer_state\ncheck_foreground_window = 1\n[Logging]\nlog_level = disabled\n";
         let s = sandbox_ini(base, &["Other.ini".into()]);
         assert!(s.contains("target = huss-replay.exe\n"));
-        assert!(s.contains("hunting = 1\n") && s.contains("check_foreground_window = 0\n") && s.contains("log_level = info\n"));
+        assert!(s.contains("hunting = 0\n") && s.contains("check_foreground_window = 0\n") && s.contains("log_level = info\n"));
         assert!(s.contains(";hook = except_set_rasterizer_state\n") && s.contains(";hook=recommended\n"));
         assert!(s.contains("[Include]\nexclude_recursive = Other.ini\ninclude = Core"));
     }
