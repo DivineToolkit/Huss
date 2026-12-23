@@ -44,10 +44,8 @@ fn kept_key(id: usize, look: &std::collections::HashMap<String, f64>) -> String 
 pub fn init(app: &tauri::AppHandle) {
     // the looks one toggle away are captured while the page shows a mod, so switching one is quick
     huss_zzz::replay::set_ahead(true);
-    // a player who has opened ZZZ mods before gets the replay helper started now, off the window's thread
-    if huss_zzz::replay::set_up_before() {
-        huss_zzz::replay::warm();
-    }
+    // the ZZZ cache (unpacked archives, agent files, rigs, replay captures) kept to its size, off the window's thread
+    std::thread::spawn(huss_zzz::cachetrim::trim_all);
     let app = app.clone();
     huss_zzz::set_progress(move |s| {
         let _ = app.emit("zzz://unpack", s.to_string());
@@ -123,6 +121,15 @@ pub async fn load_model_bytes(app: &tauri::AppHandle, id: usize) -> Result<Arc<V
         let _ = app.emit("huss://warn", w);
     }
     Ok(bytes)
+}
+
+/// Called by the page once its start-up GPU work is done: a player who has opened ZZZ mods before gets the replay
+/// helper started then (started alongside the page's own start, creating its device took 10-15 s).
+#[tauri::command]
+pub fn zzz_warm() {
+    if huss_zzz::replay::set_up_before() {
+        huss_zzz::replay::warm();
+    }
 }
 
 /// The looks model `id` of the open mod can switch between (its toggles), as JSON.

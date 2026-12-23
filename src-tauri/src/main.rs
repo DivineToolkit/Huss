@@ -306,6 +306,7 @@ fn main() {
             zzz::zzz_agent_icon,
             zzz::zzz_looks,
             zzz::zzz_set_look,
+            zzz::zzz_warm,
             deadlock::deadlock_skin,
             deadlock::deadlock_decoder_status,
             deadlock::deadlock_maps,
