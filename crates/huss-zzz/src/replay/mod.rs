@@ -56,6 +56,8 @@ pub struct Mod {
     key: String,
     dir: PathBuf,
     exclude: Vec<String>,
+    /// The other models' inis, left out by a view of the mod (`xxmi::install_view`) when names cannot leave them out.
+    hide: Vec<String>,
     inis: Vec<keys::ModIni>,
     pub toggles: Vec<keys::KeyToggle>,
     agent: String,
@@ -83,6 +85,8 @@ fn mod_dir(root: &Path, source: &Source, texts: &[(String, String)]) -> Result<P
     let m = std::fs::metadata(root).map_err(|e| format!("{}: {e}", root.display()))?;
     let key = hash64(&[root.to_string_lossy().as_bytes(), &m.len().to_le_bytes(), format!("{:?}", m.modified().ok()).as_bytes()]);
     let dir = table::replay_dir().join("mods").join(format!("{key:016x}"));
+    let _ = std::fs::create_dir_all(&dir);
+    crate::cachetrim::touch(&dir);
     let mut want: Vec<String> = source.files().iter().filter(|f| f.to_lowercase().ends_with(".ini")).cloned().collect();
     for f in named_files(source, texts) {
         if !want.contains(&f) {
@@ -192,7 +196,10 @@ impl Mod {
         let all: Vec<String> = source.files().iter().filter(|f| f.to_lowercase().ends_with(".ini") && !f.to_lowercase().ends_with("desktop.ini") && !disabled(f)).cloned().collect();
         let unwanted: Vec<String> = unwanted.iter().filter(|u| !want.contains(u) && all.contains(u)).cloned().collect();
         let loaded: Vec<String> = all.iter().filter(|f| !unwanted.contains(f)).cloned().collect();
-        let exclude = exclusions(&unwanted, &loaded)?;
+        let (exclude, hide) = match exclusions(&unwanted, &loaded) {
+            Ok(x) => (x, Vec::new()),
+            Err(_) => (Vec::new(), unwanted.clone()),
+        };
         let mut tl = Instant::now();
         let mut texts: Vec<(String, String)> = Vec::new();
         for f in &loaded {
@@ -264,14 +271,14 @@ impl Mod {
                 parts.push(r.as_bytes());
                 parts.push(t.as_bytes());
             }
-            let ex = exclude.join("|");
+            let ex = format!("{}|{}", exclude.join("|"), hide.join("|"));
             parts.push(ex.as_bytes());
             format!("{:016x}", hash64(&parts))
         };
         lap("prepare: toggles", &mut tl);
         let dir = mod_dir(root, source, &texts)?;
         lap("prepare: mod dir", &mut tl);
-        Ok(Mod { name: name.to_string(), key, dir, exclude, inis, toggles, agent, table_dir, table, scene, scene_draws, scene_textures, names })
+        Ok(Mod { name: name.to_string(), key, dir, exclude, hide, inis, toggles, agent, table_dir, table, scene, scene_draws, scene_textures, names })
     }
 
     /// The model with `look` (toggle var -> value; see `toggles`), from the cache when this look was replayed before.
@@ -285,6 +292,11 @@ impl Mod {
             note(&format!("{}: could not reach {} by its keys", self.name, missed.join(", ")));
         }
         let out = self.result_dir(&presses);
+        // when this model was last used, for trimming the cache
+        if let Some(d) = out.parent() {
+            let _ = std::fs::create_dir_all(d);
+            crate::cachetrim::touch(d);
+        }
         let say = |s: &str| {
             if let Some(f) = &step {
                 f(s)
@@ -329,13 +341,25 @@ impl Mod {
     /// look, another mod) ends them, waiting for at most the one being captured.
     pub fn capture_ahead(self: &std::sync::Arc<Self>, look: &HashMap<String, f64>) {
         let run = AHEAD.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+        // each toggle's next value first, then the values after it, round by round
+        let others: Vec<(&keys::KeyToggle, Vec<f64>)> = self
+            .toggles
+            .iter()
+            .map(|t| {
+                let now = look.get(&t.toggle.var).copied().unwrap_or(t.toggle.start);
+                let at = t.toggle.values.iter().position(|v| (v - now).abs() < 1e-9).unwrap_or(0);
+                let n = t.toggle.values.len();
+                (t, (1..n).map(|k| t.toggle.values[(at + k) % n]).collect())
+            })
+            .collect();
         let mut looks: Vec<HashMap<String, f64>> = Vec::new();
-        for t in &self.toggles {
-            let now = look.get(&t.toggle.var).copied().unwrap_or(t.toggle.start);
-            for &v in t.toggle.values.iter().filter(|&&v| (v - now).abs() > 1e-9) {
-                let mut l = look.clone();
-                l.insert(t.toggle.var.clone(), v);
-                looks.push(l);
+        for round in 0..others.iter().map(|o| o.1.len()).max().unwrap_or(0) {
+            for (t, vals) in &others {
+                if let Some(&v) = vals.get(round) {
+                    let mut l = look.clone();
+                    l.insert(t.toggle.var.clone(), v);
+                    looks.push(l);
+                }
             }
         }
         looks.truncate(AHEAD_MAX);
@@ -400,7 +424,11 @@ impl Mod {
                     }
                     if s.open_mod().is_none_or(|o| o.0 != self.key) {
                         s.set_open(None);
-                        xxmi::install_mod(&sandbox, &self.dir, &self.exclude)?;
+                        if self.hide.is_empty() {
+                            xxmi::install_mod(&sandbox, &self.dir, &self.exclude)?;
+                        } else {
+                            xxmi::install_view(&sandbox, &self.dir, &self.hide)?;
+                        }
                     }
                     let t = Instant::now();
                     s.call(serde_json::json!({ "op": "open", "scene": self.scene, "reload": true }), Duration::from_secs(240))?;
@@ -514,8 +542,11 @@ fn write_scene(table: &Table, dir: &Path, comps: &[usize]) -> Result<(PathBuf, V
 
 /// The newest `capture_ahead` run: an older one stops.
 static AHEAD: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-/// At most this many looks are captured ahead after each load.
-const AHEAD_MAX: usize = 16;
+/// At most this many looks are captured ahead after each load (each capture is some 10-30 MB on disk).
+const AHEAD_MAX: usize = 8;
+/// The replay cache (captures and unpacked zips) is trimmed to this when Huss starts, least recently used first
+/// (`cachetrim`).
+pub(crate) const BUDGET_MB: u64 = 1536;
 
 static AHEAD_ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
@@ -548,6 +579,16 @@ pub fn lap(what: &str, t: &mut Instant) {
         eprintln!("[prof] {what}: {} ms", t.elapsed().as_millis());
     }
     *t = Instant::now();
+}
+
+/// Trims the replay cache to `budget` bytes: whole models' captures (`results\\<model>`) and zips unpacked for XXMI
+/// (`mods\\<zip>`), the least recently used first (see `cachetrim`). Run before any mod opens.
+pub fn trim_cache(budget: u64) {
+    let root = table::replay_dir();
+    let freed = crate::cachetrim::trim(&[root.join("results"), root.join("mods")], budget);
+    if freed > 0 {
+        note(&format!("replay cache trimmed by {} MB", freed >> 20));
+    }
 }
 
 /// Whether the replay ran on this machine before (its sandbox is set up): Huss then starts the helper with the app.

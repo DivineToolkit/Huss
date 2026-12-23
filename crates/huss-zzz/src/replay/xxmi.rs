@@ -204,26 +204,90 @@ pub fn sandbox(helper_exe: &Path, step: &dyn Fn(&str)) -> Result<PathBuf, String
 /// Points the sandbox's Mods\huss at `mod_dir` (a junction, no copying) and leaves out `exclude` (file or folder names).
 pub fn install_mod(sandbox: &Path, mod_dir: &Path, exclude: &[String]) -> Result<(), String> {
     let link = sandbox.join("Mods").join("huss");
-    if link.exists() || std::fs::symlink_metadata(&link).is_ok() {
-        // a junction is removed as a folder, without touching what it points at
-        std::fs::remove_dir(&link).map_err(|e| format!("{}: {e}", link.display()))?;
-    }
+    clear_link(&link)?;
+    junction(&link, mod_dir)?;
+    let base = std::fs::read_to_string(sandbox.join("d3dx.base.ini")).map_err(|e| format!("d3dx.base.ini: {e}"))?;
+    std::fs::write(sandbox.join("d3dx.ini"), sandbox_ini(&base, exclude)).map_err(|e| e.to_string())
+}
+
+fn junction(link: &Path, target: &Path) -> Result<(), String> {
     // cmd wants backslashes
     let win = |p: &Path| p.to_string_lossy().replace('/', "\\");
     let st = std::process::Command::new("cmd")
         .args(["/C", "mklink", "/J"])
-        .arg(win(&link))
-        .arg(win(mod_dir))
+        .arg(win(link))
+        .arg(win(target))
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .creation_flags_no_window()
         .status()
         .map_err(|e| format!("mklink: {e}"))?;
     if !st.success() {
-        return Err(format!("could not link the mod into the sandbox ({})", mod_dir.display()));
+        return Err(format!("could not link {} into the sandbox", target.display()));
     }
+    Ok(())
+}
+
+/// Empties the sandbox's Mods\huss: a junction is removed as a link, a view (`install_view`) as its own folders,
+/// links and copies, never touching what they point at.
+fn clear_link(link: &Path) -> Result<(), String> {
+    let Ok(m) = std::fs::symlink_metadata(link) else { return Ok(()) };
+    #[cfg(windows)]
+    let reparse = {
+        use std::os::windows::fs::MetadataExt;
+        m.file_attributes() & 0x400 != 0
+    };
+    #[cfg(not(windows))]
+    let reparse = m.file_type().is_symlink();
+    if reparse {
+        std::fs::remove_dir(link).map_err(|e| format!("{}: {e}", link.display()))
+    } else {
+        // std's remove_dir_all does not go into junctions: it removes them as links
+        std::fs::remove_dir_all(link).map_err(|e| format!("{}: {e}", link.display()))
+    }
+}
+
+/// Points the sandbox's Mods\huss at `mod_dir` with the inis `hide` (paths under it, `/`) left out, when names
+/// cannot leave them out (`exclude_recursive` matches names, and a pack can repeat its folder and file names): the
+/// folders that hold a hidden ini are made anew, every other folder linked (a junction), every other file of theirs
+/// linked (a hard link) or, on another drive, copied.
+pub fn install_view(sandbox: &Path, mod_dir: &Path, hide: &[String]) -> Result<(), String> {
+    let link = sandbox.join("Mods").join("huss");
+    clear_link(&link)?;
+    let low = |s: &str| s.replace('\\', "/").to_lowercase();
+    let hidden: std::collections::HashSet<String> = hide.iter().map(|h| low(h)).collect();
+    // every folder above a hidden ini ("" the mod's own)
+    let mut dirty: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for h in &hidden {
+        let mut d = h.as_str();
+        while let Some((parent, _)) = d.rsplit_once('/') {
+            dirty.insert(parent.to_string());
+            d = parent;
+        }
+        dirty.insert(String::new());
+    }
+    fn mirror(src: &Path, dst: &Path, rel: &str, hidden: &std::collections::HashSet<String>, dirty: &std::collections::HashSet<String>) -> Result<(), String> {
+        std::fs::create_dir_all(dst).map_err(|e| format!("{}: {e}", dst.display()))?;
+        for e in std::fs::read_dir(src).map_err(|e| format!("{}: {e}", src.display()))?.flatten() {
+            let name = e.file_name().to_string_lossy().into_owned();
+            let r = if rel.is_empty() { name.clone() } else { format!("{rel}/{name}") };
+            let r_low = r.to_lowercase();
+            let (from, to) = (e.path(), dst.join(&name));
+            if e.file_type().is_ok_and(|t| t.is_dir()) {
+                if dirty.contains(&r_low) {
+                    mirror(&from, &to, &r, hidden, dirty)?;
+                } else {
+                    junction(&to, &from)?;
+                }
+            } else if !hidden.contains(&r_low) && std::fs::hard_link(&from, &to).is_err() {
+                std::fs::copy(&from, &to).map_err(|e| format!("{}: {e}", from.display()))?;
+            }
+        }
+        Ok(())
+    }
+    mirror(mod_dir, &link, "", &hidden, &dirty)?;
     let base = std::fs::read_to_string(sandbox.join("d3dx.base.ini")).map_err(|e| format!("d3dx.base.ini: {e}"))?;
-    std::fs::write(sandbox.join("d3dx.ini"), sandbox_ini(&base, exclude)).map_err(|e| e.to_string())
+    std::fs::write(sandbox.join("d3dx.ini"), sandbox_ini(&base, &[])).map_err(|e| e.to_string())
 }
 
 trait NoWindow {
@@ -245,6 +309,33 @@ impl NoWindow for std::process::Command {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn a_view_leaves_out_inis_whose_names_repeat() {
+        let t = std::env::temp_dir().join(format!("huss-view-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&t);
+        let (m, sb) = (t.join("mod"), t.join("sandbox"));
+        for (f, b) in [("Pack/Mic/Robin.ini", "a"), ("Pack/Other/Mic/Robin.ini", "b"), ("Pack/Other/Mic/Mic.buf", "c"), ("Pack/Other/Other/Robin.ini", "d")] {
+            std::fs::create_dir_all(m.join(f).parent().unwrap()).unwrap();
+            std::fs::write(m.join(f), b).unwrap();
+        }
+        std::fs::create_dir_all(sb.join("Mods")).unwrap();
+        std::fs::write(sb.join("d3dx.base.ini"), "[Include]\n").unwrap();
+        install_view(&sb, &m, &["Pack/Other/Mic/Robin.ini".to_string()]).unwrap();
+        let v = sb.join("Mods").join("huss");
+        assert_eq!(std::fs::read_to_string(v.join("Pack/Mic/Robin.ini")).unwrap(), "a");
+        assert!(!v.join("Pack/Other/Mic/Robin.ini").exists());
+        assert_eq!(std::fs::read_to_string(v.join("Pack/Other/Mic/Mic.buf")).unwrap(), "c");
+        assert_eq!(std::fs::read_to_string(v.join("Pack/Other/Other/Robin.ini")).unwrap(), "d");
+        // made again over the last view, and taken down, the mod's own files stay
+        install_view(&sb, &m, &["Pack/Mic/Robin.ini".to_string()]).unwrap();
+        assert!(!v.join("Pack/Mic/Robin.ini").exists() && v.join("Pack/Other/Mic/Robin.ini").exists());
+        install_mod(&sb, &m, &[]).unwrap();
+        clear_link(&v).unwrap();
+        assert!(m.join("Pack/Mic/Robin.ini").exists() && m.join("Pack/Other/Mic/Robin.ini").exists() && m.join("Pack/Other/Mic/Mic.buf").exists());
+        std::fs::remove_dir_all(&t).unwrap();
+    }
 
     #[test]
     fn sandbox_ini_targets_the_helper() {
