@@ -147,6 +147,13 @@ pub struct RigMesh {
     /// The renderer's bone list, as the game skins it (a vertex's blend index is a place in it): the bone index of
     /// each, `u16::MAX` for one this rig lacks. Empty when the rig does not know it (meshes from the FBX).
     pub palette: Vec<u16>,
+    /// Where its renderer stands in the rig (column-major, metres, its scale taken out as `scale` says): the mesh's
+    /// own points (as a mod's buffer for it has them) go to `positions` through it.
+    pub at: [f64; 16],
+    /// Per palette slot, where that bone puts the mesh's own points in the rig's bind pose (the bone's bind times
+    /// the renderer's bind pose for it, as `at`): `at` itself but for a renderer bound where the rig binds its bones
+    /// otherwise (a weapon skinned away from the hand bone the body binds). Empty when the rig does not know it.
+    pub slots: Vec<Option<[f64; 16]>>,
 }
 
 #[derive(Clone)]
@@ -310,6 +317,8 @@ pub fn load_rig(path: &Path, extra: &[JsonMesh]) -> Result<GameRig, String> {
     let mut drawn_scaled: HashMap<usize, f32> = HashMap::new();
     // each dumped mesh's bone list (bone model ids, in the renderer's order), by its geometry id
     let mut palettes: HashMap<i64, Vec<Option<i64>>> = HashMap::new();
+    // and each one's bind poses, in the same order
+    let mut bindposes: HashMap<i64, Vec<M>> = HashMap::new();
     if !extra.is_empty() {
         let mut path_hash: HashMap<u32, i64> = HashMap::new();
         let mut path_of: HashMap<usize, String> = HashMap::new();
@@ -349,6 +358,7 @@ pub fn load_rig(path: &Path, extra: &[JsonMesh]) -> Result<GameRig, String> {
             g.model = Some(scene.models[mi].id);
             // Unity's bindpose = bone world^-1 * renderer world, so the bone's bind world = renderer world * bindpose^-1
             palettes.insert(g.id, jm.bone_hashes.iter().map(|h| path_hash.get(h).copied()).collect());
+            bindposes.insert(g.id, jm.bindposes.clone());
             g.clusters = g
                 .clusters
                 .iter()
@@ -444,6 +454,11 @@ pub fn load_rig(path: &Path, extra: &[JsonMesh]) -> Result<GameRig, String> {
             let mi = *by_id.get(&g.model?)?;
             let mut m = mesh(g, &scene.models[mi].name, &world[mi], &by_id, &index_of);
             m.scale = drawn_scaled.get(&mi).copied().unwrap_or(1.0);
+            // where each slot's bone (bound by whichever renderer the rig took its bind from) puts this mesh
+            if let (Some(p), Some(bps)) = (palettes.get(&g.id), bindposes.get(&g.id)) {
+                m.slots = p.iter().zip(bps).map(|(id, bp)| id.and_then(|id| by_id.get(&id)).map(|&i| mul(&bw[i], bp))).collect();
+                rebind(&mut m, p, &by_id, &index_of);
+            }
             m.palette = palettes
                 .get(&g.id)
                 .map(|p| p.iter().map(|id| id.and_then(|id| by_id.get(&id)).and_then(|i| index_of.get(i)).map_or(u16::MAX, |&b| b as u16)).collect())
@@ -467,6 +482,52 @@ pub fn load_rig(path: &Path, extra: &[JsonMesh]) -> Result<GameRig, String> {
     Ok(GameRig { bones, meshes, paths })
 }
 
+/// Puts a mesh where the rig's bind pose has it when that is not where its renderer stands (`slots` differ from
+/// `at`): each vertex as its bones carry it (bone bind x bind pose x its own point), so the rig poses it as the game
+/// does (the game skins through the bind poses alone).
+fn rebind(m: &mut RigMesh, palette: &[Option<i64>], by_id: &HashMap<i64, usize>, index_of: &HashMap<usize, usize>) {
+    let off = |q: &M| (0..16).any(|i| (q[i] - m.at[i]).abs() > 1e-3);
+    if !m.slots.iter().flatten().any(off) {
+        return;
+    }
+    if std::env::var("HUSS_ZZZ_DIAG").is_ok() {
+        let d = m.slots.iter().flatten().flat_map(|q| (12..15).map(|i| (q[i] - m.at[i]).abs())).fold(0.0, f64::max);
+        let r = m.slots.iter().flatten().flat_map(|q| (0..12).map(|i| (q[i] - m.at[i]).abs())).fold(0.0, f64::max);
+        eprintln!("HUSSREBIND {} slots={} off_by={d:.3}m turn_by={r:.4}", m.name, m.slots.len());
+    }
+    let mut of_bone: HashMap<u16, M> = HashMap::new();
+    for (id, q) in palette.iter().zip(&m.slots) {
+        if let (Some(b), Some(q)) = (id.and_then(|id| by_id.get(&id)).and_then(|i| index_of.get(i)), q) {
+            of_bone.insert(*b as u16, *q);
+        }
+    }
+    let s = ZZZ_SCALE as f64;
+    let back = inverse(&m.at);
+    for v in 0..m.positions.len() {
+        let own = xform(&back, m.positions[v].map(|x| x as f64 / s));
+        let (mut w, mut sum) = ([0.0f64; 3], 0.0f64);
+        for &(bn, wt) in &m.skin[v] {
+            let q = of_bone.get(&bn).unwrap_or(&m.at);
+            let p = xform(q, own);
+            for k in 0..3 {
+                w[k] += p[k] * wt as f64;
+            }
+            sum += wt as f64;
+        }
+        if sum <= 1e-9 {
+            continue;
+        }
+        m.positions[v] = w.map(|x| (x / sum * s) as f32);
+        if let Some(&(bn, _)) = m.skin[v].first()
+            && let Some(q) = of_bone.get(&bn)
+        {
+            let nn = rotate(q, rotate(&back, m.normals[v].map(f64::from)));
+            let l = len3(nn).max(1e-12);
+            m.normals[v] = nn.map(|x| (x / l) as f32);
+        }
+    }
+}
+
 fn mesh(g: &Geometry, name: &str, at: &M, by_id: &HashMap<i64, usize>, index_of: &HashMap<usize, usize>) -> RigMesh {
     let s = ZZZ_SCALE as f64;
     let mut skin: Vec<Vec<(u16, f32)>> = vec![Vec::new(); g.points.len()];
@@ -483,7 +544,7 @@ fn mesh(g: &Geometry, name: &str, at: &M, by_id: &HashMap<i64, usize>, index_of:
     for v in &mut skin {
         v.sort_by(|a, b| b.1.total_cmp(&a.1));
     }
-    let mut out = RigMesh { name: name.to_string(), ..Default::default() };
+    let mut out = RigMesh { name: name.to_string(), at: *at, ..Default::default() };
     let mut seen: HashMap<(usize, [u32; 2], [u32; 3]), u32> = HashMap::new();
     let mut corner = 0usize;
     let mut point_of: Vec<usize> = Vec::new();
@@ -1503,6 +1564,63 @@ fn slot_bones(rig: &GameRig, votes: &HashMap<(u32, u32), HashMap<u16, f32>>, gro
     (map, renderers)
 }
 
+/// Where each renderer stands against the one most of the rig's renderers share (the body's), when that differs:
+/// the transform (column-major, metres) from what its own draw holds (the replay's skin pass runs in the bind pose, so
+/// a draw holds its mesh as the renderer has it, as a mod's buffer for it does) to the rig. The game skins a renderer
+/// with its own bone list and its bind poses, which carry where it stands: a weapon or prop renderer placed off the
+/// root (Piper's saw 73 cm beside her, Hugo's scythe a metre off, Yuzuha's umbrella overhead) is drawn there, and its
+/// bones put it in the hand. Renderers standing where the body does, with bind poses that agree with the rig: None.
+pub(crate) fn placements(rig: &GameRig) -> Vec<Option<M>> {
+    let Some(common) = common_at(rig) else { return Vec::new() };
+    let back = inverse(&common);
+    rig.meshes
+        .iter()
+        .map(|m| {
+            let p = mul(&m.at, &back);
+            let off = (0..16).any(|i| (p[i] - ident()[i]).abs() > 1e-4) || m.slots.iter().flatten().any(|q| (0..16).any(|i| (q[i] - m.at[i]).abs() > 1e-3));
+            off.then_some(p)
+        })
+        .collect()
+}
+
+/// Where most of the rig's renderers stand (by vertices: the body's place, however many small pieces stand elsewhere).
+fn common_at(rig: &GameRig) -> Option<M> {
+    let key = |m: &M| m.map(|x| (x * 1000.0).round() as i64);
+    let mut counts: HashMap<[i64; 16], (usize, M)> = HashMap::new();
+    for m in &rig.meshes {
+        counts.entry(key(&m.at)).or_insert((0, m.at)).0 += m.positions.len().max(1);
+    }
+    counts.values().max_by_key(|c| c.0).map(|c| c.1)
+}
+
+/// The groups whose blend indices are read in the bone list of the renderer the replay saw draw them (`drawn`): those
+/// moved to where that renderer stands (`placed`) that the votes found no list for (`voted`; a mod's own weapon does
+/// not lie on the game's). A group with a slot past the list, or on a bone the rig lacks, keeps its votes. Returns (group, rig mesh, slot -> bone).
+fn drawn_by(rig: &GameRig, drawn: &HashMap<u32, String>, group: &[u32], blend: &[Option<crate::mesh::Blend>], voted: &HashMap<u32, usize>, placed: &[u32]) -> Vec<(u32, usize, Vec<(u32, u16)>)> {
+    let mut slots: HashMap<u32, std::collections::BTreeSet<u32>> = HashMap::new();
+    for (v, bl) in blend.iter().enumerate() {
+        if let (Some((i, w)), Some(&g)) = (bl, group.get(v)) {
+            slots.entry(g).or_default().extend((0..4).filter(|&k| w[k] > 1e-4).map(|k| i[k]));
+        }
+    }
+    let mut out = Vec::new();
+    for (&g, name) in drawn {
+        let Some(mi) = rig.meshes.iter().position(|m| !name.is_empty() && m.name == *name) else { continue };
+        // a part on the body the votes could not tie to one list keeps its votes (a mod may skin it on bones of
+        // its own choosing, its blend indices then reading no renderer's list)
+        if voted.contains_key(&g) || !placed.contains(&g) {
+            continue;
+        }
+        let m = &rig.meshes[mi];
+        let Some(used) = slots.get(&g) else { continue };
+        let bones: Option<Vec<(u32, u16)>> = used.iter().map(|&s| m.palette.get(s as usize).filter(|&&bn| (bn as usize) < rig.bones.len()).map(|&bn| (s, bn))).collect();
+        if let Some(bones) = bones {
+            out.push((g, mi, bones));
+        }
+    }
+    out
+}
+
 /// `f(0..n)` worked out on all cores, in order (`min` items at least per thread).
 fn par_map<T: Send>(n: usize, min: usize, f: impl Fn(usize) -> T + Sync) -> Vec<T> {
     let workers = std::thread::available_parallelism().map_or(4, |c| c.get()).min(16).min(n.div_ceil(min.max(1))).max(1);
@@ -1519,6 +1637,88 @@ fn par_map<T: Send>(n: usize, min: usize, f: impl Fn(usize) -> T + Sync) -> Vec<
     })
 }
 
+/// Moves each vertex group the replay saw drawn by a renderer that stands off the body (`placements`) to where that
+/// renderer's bones put it in the rig's bind pose (per vertex, its slots' `slots` by weight; the renderer's place for
+/// a slot the rig does not know), its scale as the rig's mesh has it or not, whichever lies on the game's mesh better.
+/// A group already lying nearer its renderer's own game mesh where it is stays. Returns the groups moved.
+fn place_by_renderer(b: &mut crate::mesh::Builder, rig: &GameRig, grid: &Grid) -> Vec<u32> {
+    let places = placements(rig);
+    let back = common_at(rig).map(|c| inverse(&c)).unwrap_or_else(ident);
+    let s = ZZZ_SCALE as f64;
+    let n = b.model.positions.len().min(b.group.len());
+    let mut moved = Vec::new();
+    for (&g, name) in &b.renderer.clone() {
+        let Some(mi) = rig.meshes.iter().position(|m| !name.is_empty() && m.name == *name) else { continue };
+        let Some(p) = places.get(mi).copied().flatten() else { continue };
+        let vs: Vec<usize> = (0..n).filter(|&v| b.group[v] == g).collect();
+        if vs.is_empty() {
+            continue;
+        }
+        let k = rig.meshes[mi].scale as f64;
+        // each slot's bone carries the part as it carries the game's mesh (the renderer's place, unless its bind
+        // poses put it elsewhere); a vertex goes as its slots' weights say
+        let qs: Vec<M> = rig.meshes[mi].slots.iter().map(|q| q.map_or(p, |q| mul(&q, &back))).collect();
+        let blend = &b.blend;
+        let at_v = |v: usize, q: [f32; 3], k: f64| -> [f32; 3] {
+            let o = [q[0] as f64 / s * k, q[1] as f64 / s * k, q[2] as f64 / s * k];
+            let (mut w, mut sum) = ([0.0f64; 3], 0.0f64);
+            if let Some(Some((i, wt))) = blend.get(v) {
+                for j in 0..4 {
+                    if wt[j] > 1e-4 {
+                        let x = xform(qs.get(i[j] as usize).unwrap_or(&p), o);
+                        for c in 0..3 {
+                            w[c] += x[c] * wt[j] as f64;
+                        }
+                        sum += wt[j] as f64;
+                    }
+                }
+            }
+            let w = if sum > 1e-9 { w.map(|x| x / sum) } else { xform(&p, o) };
+            [(w[0] * s) as f32, (w[1] * s) as f32, (w[2] * s) as f32]
+        };
+        let turn_v = |v: usize| -> M {
+            match blend.get(v) {
+                Some(Some((i, wt))) => (0..4).max_by(|&a, &c| wt[a].total_cmp(&wt[c])).and_then(|j| qs.get(i[j] as usize)).copied().unwrap_or(p),
+                _ => p,
+            }
+        };
+        let at = |v: usize, k: f64| at_v(v, b.model.positions[v], k);
+        let step = (vs.len() / 300).max(1);
+        let far = 8.0 * CELL;
+        let fit = |k: f64| vs.iter().step_by(step).map(|&v| grid.nearest_at(at(v, k)).map_or(far, |x| x.0.min(far))).sum::<f32>();
+        let k = if k > 1e-3 && (k - 1.0).abs() > 1e-3 && fit(k) < fit(1.0) { k } else { 1.0 };
+        // some renderers' parts already come in standing where the renderer stands (their bind poses carry the
+        // offset): a part that lies on its renderer's own game mesh better where it is stays there
+        let own = &rig.meshes[mi].positions;
+        if !own.is_empty() {
+            let ostep = (own.len() / 4000).max(1);
+            let off = |q: [f32; 3]| own.iter().step_by(ostep).map(|o| (o[0] - q[0]).powi(2) + (o[1] - q[1]).powi(2) + (o[2] - q[2]).powi(2)).fold(f32::MAX, f32::min).sqrt().min(far);
+            let here: f32 = vs.iter().step_by(step).map(|&v| off(b.model.positions[v])).sum();
+            let there: f32 = vs.iter().step_by(step).map(|&v| off(at(v, k))).sum();
+            if std::env::var("HUSS_ZZZ_DIAG").is_ok() {
+                eprintln!("HUSSPLACE {name} here={:.1} there={:.1} k={k}", here / vs.len().div_ceil(step) as f32, there / vs.len().div_ceil(step) as f32);
+            }
+            if here <= there {
+                continue;
+            }
+        }
+        let new: Vec<([f32; 3], M)> = vs.iter().map(|&v| (at(v, k), turn_v(v))).collect();
+        for (&v, (np, q)) in vs.iter().zip(new) {
+            b.model.positions[v] = np;
+            if let Some(nv) = b.model.normals.get_mut(v) {
+                let r = rotate(&q, nv.map(f64::from));
+                let l = len3(r).max(1e-12);
+                *nv = r.map(|x| (x / l) as f32);
+            }
+        }
+        moved.push(g);
+    }
+    if std::env::var("HUSS_ZZZ_DIAG").is_ok() {
+        eprintln!("HUSSPLACE moved={moved:?}");
+    }
+    moved
+}
+
 /// Puts the mod on the game's skeleton (each palette slot voted to a bone), adds the face, and returns the clips.
 pub(crate) fn apply(b: &mut crate::mesh::Builder, dir: &Path) -> Result<Vec<Clip>, String> {
     b.say("Reading the game rig");
@@ -1526,6 +1726,7 @@ pub(crate) fn apply(b: &mut crate::mesh::Builder, dir: &Path) -> Result<Vec<Clip
     let rig = load_dir(dir)?;
     let grid = Grid::new(&rig);
     let n = b.model.positions.len();
+    let placed = place_by_renderer(b, &rig, &grid);
 
     // a part the mod draws in its renderer's own space is off from the game's mesh by that renderer's scale (the
     // weapons, 2.54) or turn (Alice's swimwear body): a part that lies on the game's vertices clearly better scaled
@@ -1629,7 +1830,16 @@ pub(crate) fn apply(b: &mut crate::mesh::Builder, dir: &Path) -> Result<Vec<Clip
             }
         }
     }
-    let (map, renderers) = slot_bones(&rig, &votes, &b.group, &b.blend);
+    let (mut map, mut renderers) = slot_bones(&rig, &votes, &b.group, &b.blend);
+    // a part the replay saw drawn by one renderer reads its blend indices in that renderer's bone list, as the game's
+    // skin pass does, when the votes found no list (it lies off the game's mesh: a remade weapon) or it was placed by
+    // that renderer above
+    for (g, mi, bones) in drawn_by(&rig, &b.renderer, &b.group[..n], &b.blend[..n], &renderers, &placed) {
+        for (slot, bone) in bones {
+            map.insert((g, slot), bone);
+        }
+        renderers.insert(g, mi);
+    }
     let pack = |l: &mut Vec<(u16, f32)>| -> ([u16; 4], [f32; 4]) {
         l.sort_by(|a, c| c.1.total_cmp(&a.1));
         l.truncate(4);
@@ -2452,4 +2662,154 @@ mod tests {
         assert!(!hidden(&clips[0], 3) && !hidden(&clips[0], 1));
         assert!(!hidden(&clips[1], 2));
     }
+    #[test]
+    fn a_renderer_placed_off_the_body_is_found_against_the_common_placement() {
+        // the rig's renderers lie on their backs (a quarter turn about x, as AnimeStudio's meshes come); the weapon's
+        // also stands 0.73 m to the side
+        let mut turn = ident();
+        turn[5] = 0.0;
+        turn[6] = -1.0;
+        turn[9] = 1.0;
+        turn[10] = 0.0;
+        let mut off = turn;
+        off[12] = -0.73;
+        let m = |name: &str, at: M| RigMesh { name: name.into(), at, ..Default::default() };
+        let r = rig(vec![m("Body", turn), m("Hair", turn), m("Weapon", off)]);
+        let p = placements(&r);
+        assert!(p[0].is_none() && p[1].is_none());
+        let w = p[2].expect("the weapon stands apart");
+        assert!((w[12] + 0.73).abs() < 1e-9 && w[13].abs() < 1e-9 && w[14].abs() < 1e-9);
+        assert!((0..12).all(|i| (w[i] - ident()[i]).abs() < 1e-9));
+        // all in one place: none apart
+        assert!(placements(&rig(vec![m("Body", turn), m("Hair", turn)])).iter().all(|x| x.is_none()));
+    }
+
+    #[test]
+    fn a_part_reads_its_slots_in_the_list_of_the_renderer_that_drew_it() {
+        let r = rig(vec![RigMesh { name: "Body".into(), palette: vec![1, 2], ..Default::default() }, RigMesh { name: "Weapon".into(), palette: vec![5, 4, u16::MAX], ..Default::default() }]);
+        let drawn: HashMap<u32, String> = [(0, "Weapon".to_string()), (1, "Weapon".to_string()), (2, "Body".to_string()), (3, String::new())].into();
+        let one = |s: u32| Some(([s, 0, 0, 0], [1.0, 0.0, 0.0, 0.0]));
+        // group 0: slots 0, 1; group 1: slot 2 (a bone the rig lacks); group 2: voted to Body; group 3: two renderers
+        let blend = vec![one(0), one(1), one(2), one(1), one(0)];
+        let group = vec![0, 0, 1, 2, 3];
+        let voted: HashMap<u32, usize> = [(2, 0)].into();
+        let mut got = drawn_by(&r, &drawn, &group, &blend, &voted, &[0, 1, 2, 3]);
+        got.sort_by_key(|x| x.0);
+        assert_eq!(got, vec![(0, 1, vec![(0, 5), (1, 4)])]);
+        // a part left where it was keeps its votes (a mod may skin it on bones of its own choosing)
+        assert!(drawn_by(&r, &drawn, &group, &blend, &voted, &[]).is_empty());
+    }
+
+    #[test]
+    fn a_part_drawn_in_its_renderers_space_is_moved_to_where_the_renderer_stands() {
+        // the game's weapon lies 70 units to the side of the body in the rig; the replay holds it at the origin
+        let s = ZZZ_SCALE as f64;
+        let weapon: Vec<[f32; 3]> = (0..20).map(|i| [-70.0, i as f32 * 5.0, 0.0]).collect();
+        let body: Vec<[f32; 3]> = (0..20).map(|i| [0.0, i as f32 * 5.0, 0.0]).collect();
+        let mut at = ident();
+        at[12] = -70.0 / s;
+        let r = GameRig {
+            meshes: vec![
+                RigMesh { name: "Body".into(), skin: vec![vec![(0, 1.0)]; 20], positions: body.clone(), at: ident(), ..Default::default() },
+                RigMesh { name: "Hair".into(), skin: vec![vec![(1, 1.0)]; 20], positions: body.iter().map(|p| [p[0] + 1.0, p[1], 0.0]).collect(), at: ident(), ..Default::default() },
+                RigMesh { name: "Weapon".into(), skin: vec![vec![(5, 1.0)]; 20], positions: weapon.clone(), at, scale: 1.0, ..Default::default() },
+            ],
+            ..rig(Vec::new())
+        };
+        let grid = Grid::new(&r);
+        let mut b = crate::mesh::Builder::new("t");
+        let n0 = [0.0, 0.0, 1.0];
+        let f = |h: [f32; 3]| [-h[0] / s as f32, -h[2] / s as f32, h[1] / s as f32];
+        // the body as drawn (on the rig), then the weapon at the origin (as its renderer holds it)
+        b.vertices(&body.iter().map(|&p| f(p)).collect::<Vec<_>>(), &vec![n0; 20], &vec![[0.0; 2]; 20], None);
+        b.vertices(&body.iter().map(|&p| f(p)).collect::<Vec<_>>(), &vec![n0; 20], &vec![[0.0; 2]; 20], None);
+        b.renderer.insert(0, "Body".into());
+        b.renderer.insert(1, "Weapon".into());
+        let moved = place_by_renderer(&mut b, &r, &grid);
+        assert_eq!(moved, vec![1]);
+        for v in 0..20 {
+            assert!((b.model.positions[v][0] - body[v][0]).abs() < 1e-3);
+            assert!((b.model.positions[20 + v][0] - weapon[v][0]).abs() < 1e-3 && (b.model.positions[20 + v][1] - weapon[v][1]).abs() < 1e-3);
+        }
+    }
+
+    #[test]
+    fn a_mesh_bound_away_from_its_renderer_goes_where_its_bones_carry_it() {
+        // the renderer stands at the origin, but its bind pose for bone 3 says the bone sees the mesh 10 units to
+        // the side (the rig took that bone's bind from another renderer): the game skins through the bind pose
+        let s = ZZZ_SCALE as f64;
+        let mut q = ident();
+        q[12] = 10.0 / s;
+        let pts: Vec<[f32; 3]> = (0..4).map(|i| [0.0, i as f32, 0.0]).collect();
+        let mut m = RigMesh { name: "Weapon".into(), positions: pts.clone(), normals: vec![[0.0, 0.0, 1.0]; 4], skin: vec![vec![(3, 1.0)]; 4], at: ident(), slots: vec![Some(q)], ..Default::default() };
+        let by_id: HashMap<i64, usize> = [(77, 9)].into_iter().collect();
+        let index_of: HashMap<usize, usize> = [(9, 3)].into_iter().collect();
+        rebind(&mut m, &[Some(77)], &by_id, &index_of);
+        for (p, o) in m.positions.iter().zip(&pts) {
+            assert!((p[0] - 10.0).abs() < 1e-4 && (p[1] - o[1]).abs() < 1e-4);
+        }
+        // one whose bones agree with its renderer stays as it is
+        let mut same = RigMesh { slots: vec![Some(ident())], ..m.clone() };
+        same.positions = pts.clone();
+        rebind(&mut same, &[Some(77)], &by_id, &index_of);
+        assert_eq!(same.positions, pts);
+    }
+
+    #[test]
+    fn a_part_drawn_by_a_renderer_bound_elsewhere_follows_its_slots_bones() {
+        // the renderer stands with the body, but its slot's bone carries its points 70 units to the side
+        let s = ZZZ_SCALE as f64;
+        let weapon: Vec<[f32; 3]> = (0..20).map(|i| [-70.0, i as f32 * 5.0, 0.0]).collect();
+        let body: Vec<[f32; 3]> = (0..20).map(|i| [0.0, i as f32 * 5.0, 0.0]).collect();
+        let mut q = ident();
+        q[12] = -70.0 / s;
+        let r = GameRig {
+            meshes: vec![
+                RigMesh { name: "Body".into(), skin: vec![vec![(0, 1.0)]; 20], positions: body.clone(), at: ident(), ..Default::default() },
+                RigMesh { name: "Hair".into(), skin: vec![vec![(1, 1.0)]; 20], positions: body.iter().map(|p| [p[0] + 1.0, p[1], 0.0]).collect(), at: ident(), ..Default::default() },
+                RigMesh { name: "Weapon".into(), skin: vec![vec![(5, 1.0)]; 20], positions: weapon.clone(), at: ident(), slots: vec![Some(q)], palette: vec![5], scale: 1.0, ..Default::default() },
+            ],
+            ..rig(Vec::new())
+        };
+        let grid = Grid::new(&r);
+        let mut b = crate::mesh::Builder::new("t");
+        let n0 = [0.0, 0.0, 1.0];
+        let f = |h: [f32; 3]| [-h[0] / s as f32, -h[2] / s as f32, h[1] / s as f32];
+        let one: Vec<crate::mesh::Blend> = vec![([0, 0, 0, 0], [1.0, 0.0, 0.0, 0.0]); 20];
+        b.vertices(&body.iter().map(|&p| f(p)).collect::<Vec<_>>(), &vec![n0; 20], &vec![[0.0; 2]; 20], Some(&one));
+        b.vertices(&body.iter().map(|&p| f(p)).collect::<Vec<_>>(), &vec![n0; 20], &vec![[0.0; 2]; 20], Some(&one));
+        b.renderer.insert(0, "Body".into());
+        b.renderer.insert(1, "Weapon".into());
+        assert_eq!(place_by_renderer(&mut b, &r, &grid), vec![1]);
+        for v in 0..20 {
+            assert!((b.model.positions[v][0] - body[v][0]).abs() < 1e-3);
+            assert!((b.model.positions[20 + v][0] - weapon[v][0]).abs() < 1e-3 && (b.model.positions[20 + v][1] - weapon[v][1]).abs() < 1e-3);
+        }
+    }
+
+    #[test]
+    fn a_part_already_standing_on_its_renderers_mesh_is_not_moved() {
+        // the replay already holds this weapon where the rig has it: moving it by the renderer's place would take it off
+        let s = ZZZ_SCALE as f64;
+        let weapon: Vec<[f32; 3]> = (0..20).map(|i| [-70.0, i as f32 * 5.0, 0.0]).collect();
+        let body: Vec<[f32; 3]> = (0..20).map(|i| [0.0, i as f32 * 5.0, 0.0]).collect();
+        let mut at = ident();
+        at[12] = -70.0 / s;
+        let r = GameRig {
+            meshes: vec![
+                RigMesh { name: "Body".into(), skin: vec![vec![(0, 1.0)]; 20], positions: body.clone(), at: ident(), ..Default::default() },
+                RigMesh { name: "Hair".into(), skin: vec![vec![(1, 1.0)]; 20], positions: body.iter().map(|p| [p[0] + 1.0, p[1], 0.0]).collect(), at: ident(), ..Default::default() },
+                RigMesh { name: "Weapon".into(), skin: vec![vec![(5, 1.0)]; 20], positions: weapon.clone(), at, scale: 1.0, ..Default::default() },
+            ],
+            ..rig(Vec::new())
+        };
+        let grid = Grid::new(&r);
+        let mut b = crate::mesh::Builder::new("t");
+        let f = |h: [f32; 3]| [-h[0] / s as f32, -h[2] / s as f32, h[1] / s as f32];
+        b.vertices(&weapon.iter().map(|&p| f(p)).collect::<Vec<_>>(), &vec![[0.0, 0.0, 1.0]; 20], &vec![[0.0; 2]; 20], None);
+        b.renderer.insert(0, "Weapon".into());
+        assert!(place_by_renderer(&mut b, &r, &grid).is_empty());
+        assert!((b.model.positions[0][0] + 70.0).abs() < 1e-3);
+    }
+
 }

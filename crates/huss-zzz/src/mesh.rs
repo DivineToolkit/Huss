@@ -80,13 +80,16 @@ pub(crate) struct Builder {
     still: bool,
     /// Textures decoded ahead, side by side (`prefetch`), by file identity: held for this load.
     pre: HashMap<String, std::sync::Arc<Image>>,
+    /// Vertex group -> the game renderer whose draw drew it (the replay knows it; empty: drawn by more than one), so
+    /// its vertices are placed where that renderer stands and its blend indices read in that renderer's bone list.
+    pub(crate) renderer: HashMap<u32, String>,
 }
 
 impl Builder {
     pub(crate) fn new(name: &str) -> Self {
         // cel shaded with outlines, as the game draws its characters
         let model = Model { name: name.to_string(), game: "zzz".into(), lit: false, toon: true, ..Default::default() };
-        Builder { model, blend: Vec::new(), group: Vec::new(), groups: 0, step: None, images: HashMap::new(), warnings: Vec::new(), agent: None, face_tex: None, game_body: None, swaps: Vec::new(), pieces: None, missing: Vec::new(), pre: HashMap::new(), part_first: HashMap::new(), links: Vec::new(), world: false, still: false }
+        Builder { model, blend: Vec::new(), group: Vec::new(), groups: 0, step: None, images: HashMap::new(), warnings: Vec::new(), agent: None, face_tex: None, game_body: None, swaps: Vec::new(), pieces: None, missing: Vec::new(), pre: HashMap::new(), part_first: HashMap::new(), links: Vec::new(), world: false, still: false, renderer: HashMap::new() }
     }
 
     /// One bone at the origin holding every vertex: a model that does not move.

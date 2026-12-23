@@ -308,6 +308,13 @@ pub fn build(dir: &Path, inp: &Inputs, name: &str, step: Option<Box<dyn Fn(&str)
             }
         };
         let Some((first, vcount)) = set else { continue };
+        // which renderer drew these vertices (a set drawn by two is neither's)
+        if let (Some(c), Some(&g)) = (comp, b.group.get(first as usize)) {
+            let r = b.renderer.entry(g).or_insert_with(|| c.group.clone());
+            if *r != c.group {
+                r.clear();
+            }
+        }
         let idx: Vec<u32> = if d.indexed {
             let Some((ib, fmt, ioff)) = d.ib else { continue };
             let Some(ibytes) = buf(ib) else { continue };
