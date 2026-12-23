@@ -114,7 +114,8 @@ fn compressor() -> Option<zstd::bulk::Compressor<'static>> {
 /// The pieces of `px` compressed side by side.
 fn pack_pieces(px: &[u8]) -> Option<Vec<Vec<u8>>> {
     let pieces: Vec<&[u8]> = px.chunks(PIECE).collect();
-    let threads = std::thread::available_parallelism().map_or(4, |n| n.get()).clamp(1, 8).min(pieces.len().max(1));
+    // a few threads: this runs in the background while the next look may be building
+    let threads = std::thread::available_parallelism().map_or(2, |n| n.get() / 4).clamp(1, 3).min(pieces.len().max(1));
     let out: Vec<Option<Vec<(usize, Vec<u8>)>>> = std::thread::scope(|s| {
         let hs: Vec<_> = (0..threads)
             .map(|t| {
@@ -199,6 +200,9 @@ fn read_picture(dir: &Path, key: &Key, len: usize) -> Option<Vec<u8>> {
 
 /// Keeps a built model: its pictures into the mod's store (those not there yet), then the model itself.
 pub fn write(slot: &Slot, wire: &Wire, clips: &[huss_core::anim::Clip], agent: &Option<String>, warnings: &[String], links: &[(String, Option<String>, Option<String>)]) {
+    // one model kept at a time (looks opened quickly one after another would otherwise share the disk)
+    static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
     if std::fs::create_dir_all(&slot.pictures).is_err() {
         return;
     }
