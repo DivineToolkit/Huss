@@ -13,7 +13,7 @@ import * as ui from '../app/ui.js';
 // sketch(g, w, h): what the card shows before the style was ever opened
 const STYLES = [
   { id: 'template', label: 'Template', title: 'Template\nYour thumbnail template, with its own layers, text and colours', sketch: sketchTemplate },
-  { id: 'showcase', label: 'Showcase', title: 'Showcase\nTwo shots of the character, a big word and a glowing title. Works for any game', sketch: sketchShowcase },
+  { id: 'showcase', label: 'Showcase', title: 'Showcase\nA close-up and a second shot of the character on a warm gradient, with a glowing script title. Works for any game', sketch: sketchShowcase },
 ];
 const PV_W = 256, PV_H = 144;
 
@@ -30,23 +30,35 @@ function sketchTemplate(g, w, h) {
   g.fillStyle = '#71717a'; g.fillRect(w * 0.08, h * 0.63, w * 0.16, h * 0.06);
 }
 function sketchShowcase(g, w, h) {
-  g.fillStyle = '#0c0605'; g.fillRect(0, 0, w, h);
-  g.save(); g.beginPath(); g.rect(0, 0, w, h); g.clip();
-  g.fillStyle = '#3a1710';
-  g.font = `${Math.round(h * 0.78)}px Impact, "Arial Black", sans-serif`;
-  g.textBaseline = 'top'; g.rotate(-0.12); g.fillText('WORD', -w * 0.06, h * 0.02);
+  // warm at the top, black at the bottom
+  const bg = g.createLinearGradient(0, 0, 0, h);
+  bg.addColorStop(0, '#5a4a31'); bg.addColorStop(0.62, '#0a0806'); bg.addColorStop(1, '#010101');
+  g.fillStyle = bg; g.fillRect(0, 0, w, h);
+  // the second shot on the right, fading into the dark, then the close-up on the left
+  g.fillStyle = '#4a443d';
+  g.beginPath(); g.ellipse(w * 0.69, h * 0.3, w * 0.075, w * 0.075, 0, 0, Math.PI * 2); g.fill();
+  g.beginPath(); g.ellipse(w * 0.69, h * 0.86, w * 0.2, h * 0.38, 0, 0, Math.PI * 2); g.fill();
+  const fade = g.createLinearGradient(0, h * 0.49, 0, h);
+  fade.addColorStop(0, 'rgba(1,1,1,0)'); fade.addColorStop(1, 'rgba(1,1,1,1)');
+  g.fillStyle = fade; g.fillRect(w * 0.4, 0, w * 0.6, h);
+  g.fillStyle = '#6b655d';
+  g.beginPath(); g.ellipse(w * 0.22, h * 0.36, w * 0.13, w * 0.13, 0, 0, Math.PI * 2); g.fill();
+  g.beginPath(); g.ellipse(w * 0.24, h * 1.12, w * 0.28, h * 0.5, 0, 0, Math.PI * 2); g.fill();
+  // soft light streaks
+  g.save(); g.globalCompositeOperation = 'lighter'; g.translate(w * 0.4, h * 0.32); g.rotate(0.4); g.scale(1, 0.16);
+  const st = g.createRadialGradient(0, 0, 0, 0, 0, w * 0.32);
+  st.addColorStop(0, 'rgba(255,255,255,.1)'); st.addColorStop(1, 'rgba(255,255,255,0)');
+  g.fillStyle = st; g.fillRect(-w, -w, 2 * w, 2 * w); g.restore();
+  // the script title, gold to white, with a warm glow, and the line under it
+  g.save();
+  g.font = `italic ${Math.round(h * 0.25)}px "Segoe Script", "Brush Script MT", cursive`;
+  g.textAlign = 'right'; g.textBaseline = 'alphabetic';
+  const tg = g.createLinearGradient(0, h * 0.6, 0, h * 0.82);
+  tg.addColorStop(0, '#e6b567'); tg.addColorStop(1, '#f3f9ff');
+  g.shadowColor = 'rgba(172,85,15,.8)'; g.shadowBlur = h * 0.08;
+  g.fillStyle = tg; g.fillText('Title', w * 0.93, h * 0.8);
   g.restore();
-  const gr = g.createRadialGradient(w * 0.9, h * 0.3, 0, w * 0.9, h * 0.3, w * 0.4);
-  gr.addColorStop(0, 'rgba(255,90,42,.45)'); gr.addColorStop(1, 'rgba(255,90,42,0)');
-  g.fillStyle = gr; g.fillRect(0, 0, w, h);
-  g.fillStyle = '#55545c';
-  g.beginPath(); g.ellipse(w * 0.27, h * 0.48, w * 0.12, w * 0.12, 0, 0, Math.PI * 2); g.fill();
-  g.beginPath(); g.ellipse(w * 0.27, h * 1.1, w * 0.24, h * 0.42, 0, 0, Math.PI * 2); g.fill();
-  g.fillStyle = '#fcfcfc';
-  g.font = `italic ${Math.round(h * 0.2)}px "Segoe Script", "Brush Script MT", cursive`;
-  g.textAlign = 'right'; g.textBaseline = 'alphabetic'; g.fillText('Title', w * 0.94, h * 0.56);
-  g.fillStyle = '#c9a6a2'; g.fillRect(w * 0.66, h * 0.66, w * 0.28, h * 0.05);
-  g.fillStyle = '#fff'; g.fillRect(0, 0, w, h * 0.04); g.fillRect(0, h * 0.96, w, h * 0.04);
+  g.fillStyle = '#e9eeff'; g.fillRect(w * 0.73, h * 0.84, w * 0.2, h * 0.05);
 }
 
 /* ---------- the cards ---------- */
