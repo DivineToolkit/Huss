@@ -1,7 +1,7 @@
-// Per-skin pose memory: the clip and moment, sliders, joint turns, expression, hands, camera and framing are saved with
+// Per-skin pose memory: the clip and moment, sliders, joint turns, hands, camera and framing are saved with
 // the skin's own settings (settings.js skinPart) and come back when the skin is opened again.
 //
-//   saved block (skin.<key>.pose): { model, clip, time, adjust, tweaks, morphs, look, camera: { eye, target }, framing, angle }
+//   saved block (skin.<key>.pose): { model, clip, time, adjust, tweaks, look, camera: { eye, target }, framing, angle }
 //   Old saves have no `pose`: the skin opens on its usual first pose.
 import { ctx } from './core.js';
 import { settings, saveSettings, flushSettings, poseHook } from './settings.js';
@@ -19,7 +19,6 @@ poseHook.save = () => {
     time: +S.time.toFixed(4),
     adjust: { ...S.adjust },
     tweaks: e.tweaks(),
-    morphs: e.morphs(),
     look: JSON.parse(JSON.stringify(S.look)),
     camera: e.camera(),
     framing: S.framing,
@@ -43,7 +42,7 @@ ctx.restoreSkinPose = () => {
   const p = poseHook.saved;
   poseHook.saved = null;
   const e = ctx.engine;
-  S.look = { expression: null, hands: { left: null, right: null } };
+  S.look = { hands: { left: null, right: null } };
   try {
     if (p && e && String(p.model) === String(S.modelId)) {
       const i = S.clips.findIndex((c) => c.name === p.clip);
@@ -51,8 +50,7 @@ ctx.restoreSkinPose = () => {
       else if (i >= 0) selectAnimation(i, Math.min(Math.max(+p.time || 0, 0), S.clips[i].duration));
       if (p.adjust) { Object.assign(S.adjust, p.adjust); e.setAdjust(S.adjust); }
       if (p.tweaks) e.setTweaks(p.tweaks);
-      if (p.morphs) e.setMorphs(p.morphs);
-      if (p.look) S.look = { expression: p.look.expression ?? null, hands: { left: p.look.hands?.left ?? null, right: p.look.hands?.right ?? null } };
+      if (p.look) S.look = { hands: { left: p.look.hands?.left ?? null, right: p.look.hands?.right ?? null } };
       if (p.camera?.eye && p.camera?.target) e.setCamera(...p.camera.eye, ...p.camera.target);
       if (p.framing) S.framing = p.framing;
       S.angle = p.angle ?? null;

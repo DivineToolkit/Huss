@@ -197,7 +197,6 @@ pub fn auto_idle(clips: &[Arc<Clip>], deadlock: bool) -> Option<usize> {
 /// The page does this with web_pose::push; native tools with this.
 pub fn push_pose(cine: &mut Cine, rig: &mut Rig, smooth: f64) {
     cine.set_skin_matrices(rig.skin_matrices());
-    cine.set_morphed(rig.morphed());
     if rig.refine(smooth) {
         cine.set_deformed(rig.refined_mesh());
     } else {

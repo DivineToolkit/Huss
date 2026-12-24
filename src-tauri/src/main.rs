@@ -18,7 +18,6 @@ mod thumb;
 mod deadlock;
 mod live;
 mod scene;
-mod zzz;
 
 use huss_core::adapter::{self, GameAdapter};
 use serde::Serialize;
@@ -48,10 +47,6 @@ struct Identified {
 
 fn identify_path(app: &App, path: PathBuf) -> Identified {
     let found = adapter::pick(&app.adapters, &path);
-    // a ZZZ mod about to open: the replay helper starts meanwhile
-    if found.is_some_and(|a| a.id() == "zzz") {
-        huss_zzz::replay::warm();
-    }
     Identified {
         path: path.to_string_lossy().into_owned(),
         game: found.map(|a| a.id()),
@@ -62,7 +57,7 @@ fn identify_path(app: &App, path: PathBuf) -> Identified {
 /// Which game a path belongs to.
 #[tauri::command]
 async fn identify(path: String, app: tauri::AppHandle) -> Result<Identified, String> {
-    // off the window's thread: a .rar or .7z is unpacked to look inside
+    // off the window's thread: a zip is opened to look inside
     tauri::async_runtime::spawn_blocking(move || identify_path(&app.state::<App>(), PathBuf::from(path))).await.map_err(|e| e.to_string())
 }
 
@@ -98,19 +93,9 @@ async fn open_skin(path: String, app: tauri::AppHandle) -> Result<Opened, String
         adapter::pick(&st.adapters, &p).map(|a| a.id())
     };
     match game {
-        Some("league") => {
-            deadlock::set_inactive(&app);
-            zzz::set_inactive(&app);
-        }
-        Some("zzz") => {
-            let (root, name, labels) = zzz::open(&app, path).await?;
-            deadlock::set_inactive(&app);
-            let models = labels.into_iter().enumerate().map(|(id, label)| ModelInfo { id, label, duplicates: 0, champion: None }).collect();
-            return Ok(Opened { game: "zzz", root, name, models });
-        }
+        Some("league") => deadlock::set_inactive(&app),
         Some("deadlock") => {
             let (root, name, labels) = deadlock::open(&app, path).await?;
-            zzz::set_inactive(&app);
             let models = labels.into_iter().enumerate().map(|(id, (label, hero))| ModelInfo { id, label, duplicates: 0, champion: (!hero.is_empty()).then_some(hero) }).collect();
             return Ok(Opened { game: "deadlock", root, name, models });
         }
@@ -141,11 +126,6 @@ async fn load_model(id: usize, shared: Option<bool>, have: Option<Vec<String>>, 
         if deadlock::active(&app) {
             return Ok(bigreply::reply(&window, deadlock::load_model_bytes(&app, id).await?, shared).await);
         }
-        if zzz::active(&app) {
-            let wire = zzz::load_model_wire(&app, id).await?;
-            let bytes = tauri::async_runtime::spawn_blocking(move || wire.to_model().map(|m| huss_core::pack::pack(&m))).await.map_err(|e| e.to_string())??;
-            return Ok(bigreply::reply(&window, bytes, shared).await);
-        }
         let (model, warnings) = league_model(&app, id).await?;
         for w in warnings {
             let _ = app.emit("huss://warn", w);
@@ -153,11 +133,8 @@ async fn load_model(id: usize, shared: Option<bool>, have: Option<Vec<String>>, 
         let bytes = tauri::async_runtime::spawn_blocking(move || huss_core::pack::pack(&model)).await.map_err(|e| e.to_string())?;
         return Ok(bigreply::reply(&window, bytes, shared).await);
     };
-    let t = std::time::Instant::now();
     let wire = if deadlock::active(&app) {
         Arc::new(deadlock::load_model_wire(&app, id).await?)
-    } else if zzz::active(&app) {
-        zzz::load_model_wire(&app, id).await?
     } else {
         let (model, warnings) = league_model(&app, id).await?;
         for w in warnings {
@@ -167,11 +144,7 @@ async fn load_model(id: usize, shared: Option<bool>, have: Option<Vec<String>>, 
     };
     let have: std::collections::HashSet<huss_core::wire::Key> = have.iter().filter_map(|k| huss_core::wire::key_from_hex(k)).collect();
     let len = wire.len(&|k| have.contains(k));
-    let t_model = t.elapsed().as_millis();
-    let sent = wire.big.iter().filter(|b| !have.contains(&b.key)).count();
-    let reply = bigreply::reply_fill(&window, len, shared, Arc::new(move |dst: &mut [u8]| wire.write(&|k| have.contains(k), dst))).await;
-    zzz::prof(&format!("load_model {id}: model {t_model} ms, reply {} ms ({} MB, {sent} pictures)", t.elapsed().as_millis() - t_model, len >> 20));
-    Ok(reply)
+    Ok(bigreply::reply_fill(&window, len, shared, Arc::new(move |dst: &mut [u8]| wire.write(&|k| have.contains(k), dst))).await)
 }
 
 /// Model `id` of the open League skin, with its notes.
@@ -201,7 +174,7 @@ async fn pick_skin(folder: bool, app: tauri::AppHandle) -> Option<String> {
         if folder {
             d.blocking_pick_folder()
         } else {
-            d.add_filter("Skins", &["fantome", "modpkg", "zip", "rar", "7z", "client", "wad", "vpk", "ini"]).blocking_pick_file()
+            d.add_filter("Skins", &["fantome", "modpkg", "zip", "client", "wad", "vpk"]).blocking_pick_file()
         }
     })
     .await
@@ -246,19 +219,17 @@ fn main() {
             shell::create_main(app.handle())?;
             updater::setup(app.handle());
             live::init(app.handle());
-            zzz::init(app.handle());
             Ok(())
         })
         .manage(thumb::ThumbState::default())
         .manage(App {
-            adapters: vec![Box::new(huss_league::League), Box::new(huss_deadlock::Deadlock), Box::new(huss_zzz::Zzz)],
+            adapters: vec![Box::new(huss_league::League), Box::new(huss_deadlock::Deadlock)],
             league: Mutex::new(None),
         })
         .manage(deadlock::DeadlockState::default())
-        .manage(zzz::ZzzState::default())
         .on_window_event(|window, event| {
             // Dropped files arrive here with real paths; tell the page which game each is.
-            // Off the window's thread: a dropped .rar or .7z is unpacked to look inside, which can take a while.
+            // Off the window's thread: a dropped zip is opened to look inside, which can take a while.
             if let WindowEvent::DragDrop(tauri::DragDropEvent::Drop { paths, .. }) = event {
                 let (paths, window) = (paths.clone(), window.clone());
                 std::thread::spawn(move || {
@@ -332,11 +303,6 @@ fn main() {
             thumb::thumb_names,
             deadlock::deadlock_load_model,
             deadlock::deadlock_load_animations,
-            zzz::zzz_load_animations,
-            zzz::zzz_agent_icon,
-            zzz::zzz_looks,
-            zzz::zzz_set_look,
-            zzz::zzz_warm,
             deadlock::deadlock_skin,
             deadlock::deadlock_decoder_status,
             deadlock::deadlock_maps,
@@ -357,7 +323,6 @@ fn main() {
                 // no ffmpeg left running, nothing unsaved, and a downloaded update goes in now
                 app.state::<encoder::EncoderState>().stop_all();
                 live::shutdown(app);
-                huss_zzz::replay::helper::stop();
                 app.state::<settings_store::Store>().flush();
                 updater::install_on_quit(app);
             }

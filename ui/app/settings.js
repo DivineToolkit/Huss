@@ -60,7 +60,7 @@ export async function getKey(key) { try { return await invoke('settings_get', { 
 export function setKey(key, value) { return invoke('settings_set', { key, value }).catch((e) => console.warn('settings_set', key, e)); }
 
 /* per skin (settings.js useSkinSettings / skinPart) */
-const SKIN_GROUPS = ['light', 'highlights', 'grade', 'fx', 'camera', 'dof', 'model'];
+const SKIN_GROUPS = ['light', 'highlights', 'toon', 'grade', 'fx', 'camera', 'dof', 'model'];
 const SHARED_VIDEO = ['size', 'fps', 'quality', 'format', 'mapDetail', 'gameDir'];
 /** app/persist.js plugs in here: save() gives the pose block stored with the skin, `saved` is what the last opened skin had. */
 export const poseHook = { save: null, saved: null, keep: null, hold: false };

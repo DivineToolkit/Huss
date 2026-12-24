@@ -78,7 +78,6 @@ pub fn push(e: &mut Engine) {
     let Some(rig) = e.pose.rig.as_mut() else { return };
     let mut c = e.cine.borrow_mut();
     c.set_skin_matrices(rig.skin_matrices());
-    c.set_morphed(rig.morphed());
     if rig.refine(strength) {
         c.set_deformed(rig.refined_mesh());
         e.pose.deformed = true;
@@ -199,11 +198,10 @@ impl Engine {
     /// Takes the backend's packed clips (`load_animations` / `deadlock_load_animations`, huss_core::pack_clips).
     /// Returns `[{ name, path, duration, fps, group }]` in the same order; the pose goes back to rest.
     #[wasm_bindgen(js_name = setClips)]
-    pub fn set_clips(&mut self, data: &[u8], picked: Option<bool>) -> Result<JsValue, JsError> {
+    pub fn set_clips(&mut self, data: &[u8]) -> Result<JsValue, JsError> {
         let mut clips = huss_core::pack::unpack_clips(data).map_err(|e| JsError::new(&e))?;
-        // Huss 2.0 works with idle animations only; a skin without any idle keeps everything so it still poses, and
-        // so does a list the backend already `picked` (a ZZZ agent's idles, story and agent-screen poses)
-        if !picked.unwrap_or(false) && clips.iter().any(|c| pose::pose_group(&c.name) == pose::PoseGroup::Idle) {
+        // Huss 2.0 works with idle animations only; a skin without any idle keeps everything so it still poses.
+        if clips.iter().any(|c| pose::pose_group(&c.name) == pose::PoseGroup::Idle) {
             clips.retain(|c| pose::pose_group(&c.name) == pose::PoseGroup::Idle);
         }
         let out = js_sys::Array::new();
@@ -274,52 +272,6 @@ impl Engine {
         r.pose_from(ca.as_deref(), ta, next);
         push(self);
         Ok(())
-    }
-
-    /// Names of the model's blend shapes (ZZZ: the `Fac_*` face shapes). Empty when the model has none.
-    #[wasm_bindgen(js_name = morphNames)]
-    pub fn morph_names(&self) -> Vec<String> {
-        self.pose.rig.as_ref().map_or_else(Vec::new, |r| r.morph_names().into_iter().map(String::from).collect())
-    }
-
-    /// Sets the expression: `{ name: weight }` replaces what the clip drives on those shapes (the clip keeps driving
-    /// the rest). ZZZ weights are clamped to 0 and up. An empty object clears it. Re-poses.
-    #[wasm_bindgen(js_name = setMorphs)]
-    pub fn set_morphs(&mut self, json: &str) -> Result<(), JsError> {
-        let v: Value = serde_json::from_str(json).map_err(|e| JsError::new(&e.to_string()))?;
-        let over: Vec<(String, f32)> =
-            v.as_object().map(|o| o.iter().filter_map(|(k, x)| x.as_f64().map(|w| (k.clone(), w as f32))).collect()).unwrap_or_default();
-        let r = self.rig()?;
-        r.set_morph_overrides(&over);
-        r.apply_pose();
-        push(self);
-        Ok(())
-    }
-
-    /// The expression overrides now in force, as `{ name: weight }`.
-    #[wasm_bindgen(js_name = morphs)]
-    pub fn morphs(&self) -> String {
-        let Some(r) = self.pose.rig.as_ref() else { return "{}".into() };
-        let m: serde_json::Map<String, Value> = r.morph_overrides().into_iter().map(|(n, w)| (n.to_string(), json!(w))).collect();
-        Value::Object(m).to_string()
-    }
-
-    /// Takes the expression overrides off and re-poses.
-    #[wasm_bindgen(js_name = clearMorphs)]
-    pub fn clear_morphs(&mut self) -> Result<(), JsError> {
-        let r = self.rig()?;
-        r.set_morph_overrides(&[]);
-        r.apply_pose();
-        push(self);
-        Ok(())
-    }
-
-    /// The weights on the model right now (clip + overrides), `{ name: weight }`, for the shapes that are not 0.
-    #[wasm_bindgen(js_name = morphWeights)]
-    pub fn morph_weights(&self) -> String {
-        let Some(r) = self.pose.rig.as_ref() else { return "{}".into() };
-        let m: serde_json::Map<String, Value> = r.morph_weights().filter(|(_, w)| w.abs() > 1e-4).map(|(n, w)| (n.to_string(), json!(w))).collect();
-        Value::Object(m).to_string()
     }
 
     /// Re-poses with the current clip, time, sliders and tweaks (e.g. after settings.model.smooth changed).
@@ -698,7 +650,6 @@ impl Engine {
         let step = {
             let mut c = self.cine.borrow_mut();
             c.set_skin_matrices(rig.skin_matrices());
-            c.set_morphed(rig.morphed());
             if deformed {
                 c.set_deformed(None);
             }
@@ -709,7 +660,6 @@ impl Engine {
             rig.set_tweaks(keep.3);
             rig.apply_pose();
             c.set_skin_matrices(rig.skin_matrices());
-            c.set_morphed(rig.morphed());
             if deformed {
                 c.set_deformed(rig.refined_mesh());
             }
@@ -778,7 +728,6 @@ impl Engine {
         let step = {
             let mut c = self.cine.borrow_mut();
             c.set_skin_matrices(rig.skin_matrices());
-            c.set_morphed(rig.morphed());
             if deformed {
                 c.set_deformed(None);
             }
@@ -787,7 +736,6 @@ impl Engine {
             rig.time = keep;
             rig.apply_pose();
             c.set_skin_matrices(rig.skin_matrices());
-            c.set_morphed(rig.morphed());
             if deformed {
                 c.set_deformed(rig.refined_mesh());
             }
@@ -802,11 +750,6 @@ impl Engine {
     #[wasm_bindgen(js_name = frameOnPose)]
     pub fn frame_on_pose(&mut self, kind: &str, reset_angle: bool) {
         push(self);
-        if let Some(rig) = self.pose.rig.as_mut().filter(|r| !r.bones.is_empty()) {
-            // the body over the whole clip, so the shot holds it while it plays
-            let l = rig.framing_landmarks();
-            self.cine.borrow_mut().set_landmarks(Some(CineLandmarks::from(l)));
-        }
         self.cine.borrow_mut().frame_shot(kind, reset_angle);
     }
 

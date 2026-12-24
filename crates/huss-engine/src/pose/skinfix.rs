@@ -545,18 +545,15 @@ impl SkinFix {
         self.ok = vec![0; wn];
 
         self.solid = solid;
-        let height = self.rest_surface(mesh, true);
+        let height = self.rest_surface(mesh);
         self.link_followers(mesh, height * 0.05);
         self.built = true;
     }
 
-    /// The rest surface as it is now: smooth it and remember each vertex's offset in the local surface frame
-    /// (its detail), plus the authored shading normals in that frame. `demote` also drops the solid vertices
-    /// whose smoothed frame cannot be trusted (the build); later calls keep the set as it is.
-    /// Blend shapes move the rest surface, so the detail has to follow them: the posed surface is smoothed and
-    /// the remembered detail put back, which for a rest that is not the current one would smooth the shapes away.
+    /// The rest surface: smooth it and remember each vertex's offset in the local surface frame (its detail), plus
+    /// the authored shading normals in that frame; drops the solid vertices whose smoothed frame cannot be trusted.
     /// Returns the rest height.
-    fn rest_surface(&mut self, mesh: &SkinMesh, demote: bool) -> f64 {
+    fn rest_surface(&mut self, mesh: &SkinMesh) -> f64 {
         let p = &mesh.positions;
         let a = &mesh.normals;
         let n = p.len();
@@ -602,7 +599,7 @@ impl SkinFix {
             let o = w * 3;
             let av = a.get(self.rep[w] as usize).copied().unwrap_or([0.0; 3]);
             let d = self.n[o] as f64 * av[0] as f64 + self.n[o + 1] as f64 * av[1] as f64 + self.n[o + 2] as f64 * av[2] as f64;
-            if demote && (self.ok[w] == 0 || d < 0.3) {
+            if self.ok[w] == 0 || d < 0.3 {
                 solid[w] = 0;
             }
         }
@@ -640,13 +637,6 @@ impl SkinFix {
         self.local_normal = local;
         self.solid = solid;
         height
-    }
-
-    /// The rest changed (blend shapes moved it): refresh the remembered detail against the surface as it is now.
-    pub fn rest_changed(&mut self, mesh: &SkinMesh) {
-        if self.built {
-            self.rest_surface(mesh, false);
-        }
     }
 
     /// Every vertex that is not smoothed follows the nearest solid vertex, fading out with distance.

@@ -67,10 +67,11 @@ pub struct Look {
     pub rim_a: (Vec3, Vec3, f32), // colour, view-space direction, power
     pub rim_b: (Vec3, Vec3, f32),
     pub roughness: f32,
-    pub game_shine: f32,
-    pub game_edge: f32,
-    /// ZZZ parts shaded as skowt.cc does (else the game's own port); HUSS_ZZZ_SHADING=game turns it off.
-    pub game_skowt: bool,
+    /// Anime shading (cel shading, outlines, edge line), any game's model.
+    pub toon: bool,
+    /// Its light line round the silhouette (0..1) and outline width (0..2).
+    pub toon_edge: f32,
+    pub toon_outline: f32,
     // lights (three.js physical units: intensity PI lights a white surface to 1.0)
     pub key_color: Vec3,
     pub key_intensity: f32,
@@ -179,9 +180,9 @@ impl Look {
             rim_a: rim(&h.color_a, h.strength_a, h.angle_a),
             rim_b: rim(&h.color_b, h.strength_b, h.angle_b),
             roughness: 1.0 - 0.65 * h.shine,
-            game_shine: h.game_shine,
-            game_edge: h.game_edge,
-            game_skowt: h.game_skowt > 0.5 && std::env::var("HUSS_ZZZ_SHADING").map_or(true, |v| v != "game"),
+            toon: s.toon.on,
+            toon_edge: s.toon.edge.clamp(0.0, 1.0),
+            toon_outline: s.toon.outline.clamp(0.0, 2.0),
             key_color: v3(hex_linear(&l.key_color)),
             key_intensity: l.key * PI,
             key_shadow: l.shadows,

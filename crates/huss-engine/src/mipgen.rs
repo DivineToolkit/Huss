@@ -1,5 +1,5 @@
 //! Mip chains built on the GPU, byte for byte what the CPU box filter (`scene::mips`) made: building them in the
-//! page took most of a model's upload (a ZZZ mod's 4K maps: 0.6 s of a 1 s upload).
+//! page took most of a model's upload (a model's 4K maps: 0.6 s of a 1 s upload).
 //!
 //! Each level is a render pass that reads the level above it. Data maps average their four bytes as integers;
 //! sRGB colour averages in linear light with the same table and the same float sums as the CPU, but the float

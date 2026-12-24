@@ -7,7 +7,7 @@
 //   ctx.hands.current()        { left: id|null, right: id|null }
 //   ctx.hands.tweaksFor(id, side)  the finger tweaks alone, as { bone: [x,y,z,w] } (does not touch the engine)
 //
-// How it works with any rig (ZZZ "Bip001 L Finger11", League "L_Index2", Deadlock "finger_index_1_L"): the fingers are found
+// How it works with any rig (League "L_Index2", Deadlock "finger_index_1_L", other games "Bip001 L Finger11"): the fingers are found
 // by name and by their parent links, each finger's bend axis is worked out from the pose's geometry (so left and right
 // bend the right way whatever the bone axes are), and every joint is turned from where the animation has it to the
 // preset's angle. The turns are normal joint tweaks: they show in the joint editor, undo, and are saved with the skin.

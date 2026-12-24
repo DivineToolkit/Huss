@@ -44,20 +44,8 @@ fn main() {
     );
     let caps = Caps::from(device.features());
 
-    // a ZZZ mod or dump (folder, zip or ini) opens with the ZZZ adapter; anything else is a League skin
-    use huss_core::adapter::{Claim, GameAdapter};
-    let zzz = huss_zzz::Zzz.claim(Path::new(skin)) == Claim::Yes;
-    let lib = (!zzz).then(|| huss_league::skin::Library::open(Path::new(skin)).expect("open skin"));
-    let (model, zzz_clips) = match &lib {
-        Some(lib) => (lib.load(lib.models[0].id).expect("load model").0, Vec::new()),
-        None => {
-            let l = huss_zzz::prepare(Path::new(skin)).and_then(|p| p.load_full(0, None)).expect("load ZZZ model");
-            for w in &l.warnings {
-                println!("note: {w}");
-            }
-            (l.model, l.clips)
-        }
-    };
+    let lib = huss_league::skin::Library::open(Path::new(skin)).expect("open skin");
+    let model = lib.load(lib.models[0].id).expect("load model").0;
     println!(
         "model {}: {} verts, {} parts",
         model.name,
@@ -69,7 +57,7 @@ fn main() {
     cine.borrow_mut().set_model(&model);
     if std::env::var("HUSS_PARTS").is_ok() {
         for p in &model.parts {
-            println!("part {:24} {:6} tris role {:?} alpha {:?} front {}", p.name, p.index_count / 3, p.role, p.alpha, p.front);
+            println!("part {:24} {:6} tris alpha {:?}", p.name, p.index_count / 3, p.alpha);
         }
     }
     // HUSS_HIDE="a,b": hide the parts whose names hold any of these
@@ -84,10 +72,7 @@ fn main() {
 
     // HUSS_POSE=1: pose with the skin's idle at its calmest frame (the rig from pose/)
     if std::env::var("HUSS_POSE").is_ok() {
-        let clips = match lib.as_ref() {
-            Some(lib) => lib.load_clips(lib.models[0].id).expect("clips").0,
-            None => zzz_clips.clone(),
-        };
+        let clips = lib.load_clips(lib.models[0].id).expect("clips").0;
         if std::env::var("HUSS_CLIPS").is_ok() {
             for c in &clips {
                 println!("clip {}", c.name);
@@ -105,13 +90,8 @@ fn main() {
                     best.time = t;
                 }
                 rig.pose_from(Some(&clip), best.time, None);
-                let faces: Vec<String> = rig.morph_weights().filter(|w| w.1.abs() > 0.01).map(|(n, w)| format!("{n} {w:.2}")).collect();
-                if !faces.is_empty() {
-                    println!("face: {}", faces.join(", "));
-                }
                 let mut c = cine.borrow_mut();
                 c.set_skin_matrices(rig.skin_matrices());
-                c.set_morphed(rig.morphed());
                 let l = rig.landmarks();
                 c.focus_point = Some(l.head.as_vec3());
                 c.set_landmarks(Some(l.into()));

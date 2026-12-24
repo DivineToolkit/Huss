@@ -15,7 +15,6 @@ import { icon } from './app/icons.js';
 import { startLoop, layout } from './app/viewport.js';
 import './app/timeline.js';
 import './app/persist.js';
-import './app/face.js';
 import './app/hands.js';
 import './app/backdrop.js';
 import { initWidgets } from './app/widgets.js';
@@ -106,8 +105,6 @@ function prewarmPipelines(engine) {
     let more = false;
     try { more = engine.prewarm(step++); } catch (e) { console.warn('prewarm', e); }
     if (more) setTimeout(() => requestIdleCallback(next, { timeout: 500 }), 16);
-    // the ZZZ replay helper starts once the GPU is free of start-up work (started alongside it, it took 15 s)
-    else ctx.invoke('zzz_warm').catch(() => {});
   };
   requestIdleCallback(next, { timeout: 1000 });
 }

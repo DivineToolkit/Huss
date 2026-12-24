@@ -1,6 +1,6 @@
 // The View controls of Picture mode.
 //   buildCameraView(host)  Camera tab: camera presets (with the number-pad keys), saved views, backdrop, guides
-//   buildLightView(host)   Lighting tab: the Look switch (ZZZ), key light directions
+//   buildLightView(host)   Lighting tab: key light directions
 //   lightDial(host)        the ruler that sets the key light's side (settings.light.keyAz)
 import { ctx, $ } from './core.js';
 import { settings, DEFAULTS, saveSettings, viewsHook } from './settings.js';
@@ -129,7 +129,7 @@ export function buildCameraView(host) {
       const list = await bd.ensureScenes();
       scenesFor = S.game;
       holder.replaceChildren();
-      if (list.length && S.game !== 'zzz') { ui.select(holder, 'Scene', sceneBox, 'v', [['', 'None'], ...list.map((x) => [x.id, x.label])], { title: 'Puts a map or studio behind the character' }); }
+      if (list.length) { ui.select(holder, 'Scene', sceneBox, 'v', [['', 'None'], ...list.map((x) => [x.id, x.label])], { title: 'Puts a map or studio behind the character' }); }
       holder.hidden = !holder.childElementCount;
     } catch (e) { console.info('scenes:', e); scenesFor = S.game; }
     finally { scenesLoading = false; }
@@ -161,17 +161,7 @@ const near = (a, b) => Math.abs(a - b) < 0.5;
 
 export function buildLightView(host) {
   const s = settings;
-  let g = ui.group(host, 'Look');
-  // ZZZ only: skowt.cc's game shading, or the older simpler shading (settings.highlights.gameSkowt 1 / 0)
-  const look = { v: 1 };
-  ui.buttons(g, [
-    { label: 'Game-accurate', onClick: () => { s.highlights.gameSkowt = 1; ctx.changed(); }, isOn: () => s.highlights.gameSkowt > 0.5, title: 'Shades the model the way the game does (a bit heavier on the graphics card)' },
-    { label: 'Simple', onClick: () => { s.highlights.gameSkowt = 0; ctx.changed(); }, isOn: () => !(s.highlights.gameSkowt > 0.5), title: 'The older, lighter shading' },
-  ], { seg: true });
-  void look;
-  ui.showWhen(g, () => S.game === 'zzz');
-
-  g = ui.group(host, 'Light direction');
+  const g = ui.group(host, 'Light direction');
   ui.buttons(g, LIGHT_DIRS.map((d) => ({
     label: d.label, title: `${d.label}: side ${d.az}°, height ${d.el}°`,
     onClick: () => { s.light.keyAz = d.az; s.light.keyEl = d.el; ctx.changed(); },

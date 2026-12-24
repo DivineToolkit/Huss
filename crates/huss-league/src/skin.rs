@@ -402,10 +402,6 @@ impl Library {
                     normal_tex: None,
                     orm_tex: None,
                     vertex_color: false,
-                    front: 0.0,
-                    flat: false,
-                    role: Default::default(),
-            game_material: None,
                 }
             })
             .collect();
@@ -473,8 +469,6 @@ impl Library {
             images,
             constraints: Vec::new(),
             lit: false,
-            toon: false,
-            morphs: Vec::new(),
             game: "league".into(),
         };
         for note in model.repair_normals() {

@@ -6,7 +6,7 @@ Branch: `tauri`. Source of truth for behaviour: Huss 1.2.7 on `main`, mapped in
 ## Goal and order
 1. **Stable Tauri + Rust Huss** with everything 1.2.7 does for League and Deadlock.
 2. **UI/UX rework** (the UI in this phase is a plain functional shell, made to be replaced).
-3. **More games**: Genshin Impact, Honkai: Star Rail, Zenless Zone Zero, Wuthering Waves. Planned only, nothing built until 1 and 2 are done.
+3. **More games**: Genshin Impact, Honkai: Star Rail, Wuthering Waves. Planned only, nothing built until 1 and 2 are done.
 
 ## Architecture
 
@@ -74,7 +74,7 @@ M9 is the last "everything in Rust" step. Until then s2v (the .NET Source 2 deco
 - Render parity: same skin + settings exported from 1.2.7 and from the new build, compared side by side (and by pixel diff for stills).
 
 ## Phase 3: more games (planning only)
-Genshin Impact, Honkai: Star Rail, Zenless Zone Zero, Wuthering Waves. Each becomes a `GameAdapter` crate. What it will need, to work out then:
-- **Input:** these games ship encrypted/proprietary asset bundles (Unity for the HoYoverse three, Unreal for Wuthering Waves), and mods are usually distributed as extracted meshes and textures (e.g. 3DMigoto-style buffers) or community model exports. The adapter will read the formats creators actually share, rather than the game files themselves.
+Genshin Impact, Honkai: Star Rail, Wuthering Waves. Each becomes a `GameAdapter` crate. What it will need, to work out then:
+- **Input:** these games ship encrypted/proprietary asset bundles (Unity for the HoYoverse two, Unreal for Wuthering Waves), and mods are usually distributed as extracted meshes and textures (e.g. 3DMigoto-style buffers) or community model exports. The adapter will read the formats creators actually share, rather than the game files themselves.
 - **Shading:** anime toon shading: ramp textures, light maps, face SDF shadow maps, outlines (inverted hull), rim light. Added as a `Toon` material model in the engine.
 - **Templates:** each game gets its own thumbnail and After Effects template, same as Deadlock did.

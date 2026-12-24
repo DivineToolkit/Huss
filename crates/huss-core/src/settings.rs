@@ -113,9 +113,10 @@ pub fn load(saved: Option<&Value>) -> Value {
 
 const LOOK_GROUPS: [&str; 4] = ["light", "highlights", "grade", "fx"];
 /// The groups each skin keeps its own copy of (settings.js SKIN_GROUPS).
-pub const SKIN_GROUPS: [&str; 7] = [
+pub const SKIN_GROUPS: [&str; 8] = [
     "light",
     "highlights",
+    "toon",
     "grade",
     "fx",
     "camera",
@@ -298,17 +299,17 @@ pub struct Highlights {
     pub color_b: String,
     pub angle_b: f32,
     pub strength_b: f32,
-    /// Game-shaded parts (ZZZ): how strong the game's shine bands are (1 = the game's own).
-    pub game_shine: f32,
-    /// Game-shaded parts (ZZZ): a thin light line round the silhouette, in each part's rim colour.
-    pub game_edge: f32,
-    /// Game-shaded parts (ZZZ): 1 draws them as skowt.cc's viewer does, 0 as the game's own shader port.
-    #[serde(default = "one")]
-    pub game_skowt: f32,
 }
-
-fn one() -> f32 {
-    1.0
+/// Anime shading: cel shading (a sharp light/shadow edge, tinted shadows) with outlines and a thin light line
+/// round the silhouette, for any game's model. Off: the model is lit as usual.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Toon {
+    pub on: bool,
+    /// The light line round the silhouette, 0..1.
+    pub edge: f32,
+    /// Outline width, 0..2 (1: about a pixel at 1080 tall).
+    pub outline: f32,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -373,6 +374,7 @@ pub struct Settings {
     pub dof: Dof,
     pub light: Light,
     pub highlights: Highlights,
+    pub toon: Toon,
     pub grade: Grade,
     pub fx: Fx,
     pub model: ModelOpts,
@@ -390,7 +392,7 @@ macro_rules! from_defaults {
         }
     )*};
 }
-from_defaults!(View => "view", Camera => "camera", Dof => "dof", Light => "light", Highlights => "highlights", Grade => "grade", Fx => "fx", ModelOpts => "model", Quality => "quality", Export => "export");
+from_defaults!(View => "view", Camera => "camera", Dof => "dof", Light => "light", Highlights => "highlights", Toon => "toon", Grade => "grade", Fx => "fx", ModelOpts => "model", Quality => "quality", Export => "export");
 
 impl Default for Settings {
     fn default() -> Self {
@@ -410,6 +412,7 @@ impl Settings {
             dof: serde_json::from_value(g("dof")).unwrap_or_default(),
             light: serde_json::from_value(g("light")).unwrap_or_default(),
             highlights: serde_json::from_value(g("highlights")).unwrap_or_default(),
+            toon: serde_json::from_value(g("toon")).unwrap_or_default(),
             grade: serde_json::from_value(g("grade")).unwrap_or_default(),
             fx: serde_json::from_value(g("fx")).unwrap_or_default(),
             model: serde_json::from_value(g("model")).unwrap_or_default(),

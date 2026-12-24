@@ -1,7 +1,7 @@
 //! A model as sent to the page, with its large pictures kept apart from the rest: the page's renderer copies only
 //! the small part (the `pack` of the model with those pictures left empty) into its own memory and hands each
 //! picture to the GPU straight from the reply, and a picture the page already holds (by its content key) is not
-//! sent again (a ZZZ toggle changes a few parts, rarely a picture).
+//! sent again (another model of the same skin often shares most of its pictures).
 //!
 //! Layout (little-endian):
 //! ```text
@@ -113,7 +113,7 @@ pub fn usable(m: &Model, t: Option<u32>) -> Option<u32> {
 }
 
 /// Every (picture, as sRGB colour) the renderer puts on the GPU for `m`, in the order its parts first use them:
-/// colour maps as sRGB; normal, ORM and the game's light and material maps as data.
+/// colour maps as sRGB; normal and ORM maps as data.
 pub fn wanted_views(m: &Model) -> Vec<(u32, bool)> {
     let mut out: Vec<(u32, bool)> = Vec::new();
     let mut add = |t: Option<u32>, srgb: bool| {
@@ -127,10 +127,6 @@ pub fn wanted_views(m: &Model) -> Vec<(u32, bool)> {
         add(p.texture, true);
         add(p.normal_tex, false);
         add(p.orm_tex, false);
-        if let Some(g) = p.game_material.as_deref().filter(|_| m.toon) {
-            add(g.light_tex, false);
-            add(g.material_tex, false);
-        }
     }
     out
 }

@@ -515,10 +515,6 @@ fn convert_with_sources(
             normal_tex,
             orm_tex,
             vertex_color: mp.as_ref().is_some_and(|m| m.vertex_color) && any_colors,
-            front: 0.0,
-            flat: false,
-            role: Default::default(),
-            game_material: None,
         });
     }
 
@@ -568,7 +564,6 @@ fn convert_with_sources(
                 fps: 30.,
                 interp: Interp::Linear,
                 tracks: by_joint.into_iter().map(|(_, t)| t).collect(),
-                morphs: Vec::new(),
             });
         }
     }
@@ -656,8 +651,6 @@ fn convert_with_sources(
         images,
         constraints: driven.into_iter().map(|d| d.1).collect(),
         lit: true,
-        toon: false,
-        morphs: Vec::new(),
         game: "deadlock".into(),
     };
     for note in model.repair_normals() {

@@ -1,13 +1,13 @@
 //! Compact binary form of a [`Model`], sent from the backend to the renderer in one buffer.
 //! Little-endian; arrays are a u32 count then raw element bytes.
 
-use crate::anim::{Clip, Interp, Keys, MorphTrack, Track};
-use crate::model::{Alpha, Bone, Constraint, ConstraintKind, ConstraintTarget, GameMaterial, GameShader, Image, Model, Morph, Part, Role};
+use crate::anim::{Clip, Interp, Keys, Track};
+use crate::model::{Alpha, Bone, Constraint, ConstraintKind, ConstraintTarget, Image, Model, Part};
 
 const MAGIC: &[u8; 4] = b"HUSM";
-const VERSION: u32 = 6;
-/// Clips did not change with the model's game materials: their files stay at 3.
-const CLIP_VERSION: u32 = 3;
+const VERSION: u32 = 7;
+/// Clips have their own number: files written by older builds (with blend shape tracks) are read as stale.
+const CLIP_VERSION: u32 = 4;
 
 struct W(Vec<u8>);
 
@@ -42,7 +42,6 @@ pub fn pack(m: &Model) -> Vec<u8> {
     w.str(&m.name);
     w.str(&m.game);
     w.u8(m.lit as u8);
-    w.u8(m.toon as u8);
     w.pod(&m.positions);
     w.pod(&m.normals);
     w.pod(&m.uvs);
@@ -66,18 +65,6 @@ pub fn pack(m: &Model) -> Vec<u8> {
         w.i32(p.normal_tex.map_or(-1, |t| t as i32));
         w.i32(p.orm_tex.map_or(-1, |t| t as i32));
         w.u8(p.vertex_color as u8);
-        w.f32(p.front);
-        w.u8(p.flat as u8);
-        w.u8(p.role as u8);
-        match &p.game_material {
-            None => w.u8(0),
-            Some(g) => {
-                w.u8(g.shader as u8);
-                w.i32(g.light_tex.map_or(-1, |t| t as i32));
-                w.i32(g.material_tex.map_or(-1, |t| t as i32));
-                w.pod(&g.params);
-            }
-        }
     }
     w.u32(m.bones.len() as u32);
     for b in &m.bones {
@@ -109,13 +96,6 @@ pub fn pack(m: &Model) -> Vec<u8> {
             }
         }
     }
-    w.u32(m.morphs.len() as u32);
-    for x in &m.morphs {
-        w.str(&x.name);
-        w.u32(x.hash);
-        w.pod(&x.vertices);
-        w.pod(&x.deltas);
-    }
     w.0
 }
 
@@ -142,12 +122,6 @@ pub fn pack_clips(clips: &[Clip]) -> Vec<u8> {
             w.pod(&t.r.values);
             w.pod(&t.s.times);
             w.pod(&t.s.values);
-        }
-        w.u32(c.morphs.len() as u32);
-        for m in &c.morphs {
-            w.u32(m.hash);
-            w.pod(&m.keys.times);
-            w.pod(&m.keys.values);
         }
     }
     w.0
@@ -178,12 +152,7 @@ pub fn unpack_clips(b: &[u8]) -> Result<Vec<Clip>, String> {
             let s = Keys { times: r.pod()?, values: r.pod()? };
             tracks.push(Track { bone_hash, t, r: rr, s });
         }
-        let mut morphs = Vec::new();
-        for _ in 0..r.u32()? {
-            let hash = r.u32()?;
-            morphs.push(MorphTrack { hash, keys: Keys { times: r.pod()?, values: r.pod()? } });
-        }
-        out.push(Clip { name, path, duration, fps, interp, tracks, morphs });
+        out.push(Clip { name, path, duration, fps, interp, tracks });
     }
     Ok(out)
 }
@@ -235,7 +204,6 @@ pub fn unpack(b: &[u8]) -> Result<Model, String> {
         name: r.str()?,
         game: r.str()?,
         lit: r.u8()? != 0,
-        toon: r.u8()? != 0,
         positions: r.pod()?,
         normals: r.pod()?,
         uvs: r.pod()?,
@@ -269,27 +237,6 @@ pub fn unpack(b: &[u8]) -> Result<Model, String> {
             normal_tex: u32::try_from(r.i32()?).ok(),
             orm_tex: u32::try_from(r.i32()?).ok(),
             vertex_color: r.u8()? != 0,
-            front: r.f32()?,
-            flat: r.u8()? != 0,
-            role: match r.u8()? {
-                1 => Role::EyeWhite,
-                2 => Role::Eye,
-                3 => Role::Multiply,
-                4 => Role::Highlight,
-                5 => Role::SeeThrough,
-                6 => Role::EyeShadow,
-                7 => Role::EyeLayer,
-                _ => Role::Normal,
-            },
-            game_material: match r.u8()? {
-                0 => None,
-                k => Some(Box::new(GameMaterial {
-                    shader: if k == 2 { GameShader::Face } else { GameShader::Standard },
-                    light_tex: u32::try_from(r.i32()?).ok(),
-                    material_tex: u32::try_from(r.i32()?).ok(),
-                    params: r.pod()?,
-                })),
-            },
         });
     }
     for _ in 0..r.u32()? {
@@ -319,37 +266,12 @@ pub fn unpack(b: &[u8]) -> Result<Model, String> {
         }
         m.constraints.push(Constraint { kind, bone, targets });
     }
-    for _ in 0..r.u32()? {
-        let (name, hash) = (r.str()?, r.u32()?);
-        m.morphs.push(Morph { name, hash, vertices: r.pod()?, deltas: r.pod()? });
-    }
     Ok(m)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn game_material_round_trip() {
-        let params: Vec<[f32; 4]> = (0..crate::model::GAME_PARAMS).map(|i| [i as f32, 0.5, -1.0, 2.0]).collect();
-        let m = Model {
-            positions: vec![[0.0; 3]; 3],
-            normals: vec![[0.0, 1.0, 0.0]; 3],
-            uvs: vec![[0.0; 2]; 3],
-            indices: vec![0, 1, 2],
-            parts: vec![
-                Part { name: "Face".into(), index_count: 3, game_material: Some(Box::new(GameMaterial { shader: GameShader::Face, light_tex: Some(2), material_tex: None, params: params.clone() })), ..Default::default() },
-                Part { name: "Plain".into(), index_count: 3, ..Default::default() },
-            ],
-            ..Default::default()
-        };
-        let back = unpack(&pack(&m)).unwrap();
-        let g = back.parts[0].game_material.as_deref().unwrap();
-        assert_eq!((g.shader, g.light_tex, g.material_tex), (GameShader::Face, Some(2), None));
-        assert_eq!(g.params, params);
-        assert!(back.parts[1].game_material.is_none());
-    }
 
     #[test]
     fn round_trip() {
@@ -364,16 +286,9 @@ mod tests {
             parts: vec![Part { name: "Body".into(), index_count: 3, vertex_count: 3, texture: Some(0), visible: true, alpha: Alpha::Cutout, cutoff: 0.3, ..Default::default() }],
             bones: vec![Bone { name: "Root".into(), hash: 7, parent: -1, r: [0.0, 0.0, 0.0, 1.0], s: [1.0; 3], ..Default::default() }],
             images: vec![Image { width: 1, height: 1, has_alpha: false, linear: false, rgba: vec![1, 2, 3, 4] }],
-            morphs: vec![Morph { name: "Fac_Eye_Close".into(), hash: 929843489, vertices: vec![1, 2], deltas: vec![[0.0, -1.0, 0.0]; 2] }],
             ..Default::default()
         };
-        let mut m = m;
-        m.parts[0].role = Role::EyeShadow;
         let back = unpack(&pack(&m)).unwrap();
-        assert_eq!(back.parts[0].role, Role::EyeShadow);
-        assert_eq!(back.morphs[0].name, "Fac_Eye_Close");
-        assert_eq!(back.morphs[0].vertices, vec![1, 2]);
-        assert_eq!(back.morphs[0].deltas[1], [0.0, -1.0, 0.0]);
         assert_eq!(back.name, "Ezreal");
         assert_eq!(back.indices, m.indices);
         assert_eq!(back.parts[0].texture, Some(0));
@@ -390,11 +305,9 @@ mod tests {
             fps: 30.0,
             interp: Interp::LeagueCurve,
             tracks: vec![Track { bone_hash: 9, r: Keys { times: vec![0.0, 1.0], values: vec![[0.0, 0.0, 0.0, 1.0]; 2] }, ..Default::default() }],
-            morphs: vec![MorphTrack { hash: 929843489, keys: Keys { times: vec![0.0, 1.0], values: vec![0.0, 1.0] } }],
             ..Default::default()
         };
         let back = unpack_clips(&pack_clips(&[c])).unwrap();
-        assert_eq!(back[0].sample_morph(0, 0.25), 0.25);
         assert_eq!(back[0].interp, Interp::LeagueCurve);
         assert_eq!(back[0].tracks[0].r.times, vec![0.0, 1.0]);
         assert_eq!(back[0].sample(0, 0.5).r, Some([0.0, 0.0, 0.0, 1.0]));

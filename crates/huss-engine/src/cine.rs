@@ -145,13 +145,6 @@ pub struct Landmarks {
     pub height: f32,
     pub center: Vec3,
     pub head: Vec3,
-    /// How far the body reaches from `center` along the ground-plane directions of pose::Landmarks::spread (zero:
-    /// not measured).
-    pub spread: [f32; crate::pose::SPREAD_DIRS],
-    /// Lowest and highest point of the whole model over the clip (`feet`, `top` when not measured).
-    pub reach: (f32, f32),
-    /// The yaw the hips face (0: the front at bind), when measured.
-    pub front: Option<f32>,
 }
 
 impl From<crate::pose::Landmarks> for Landmarks {
@@ -169,9 +162,6 @@ impl From<crate::pose::Landmarks> for Landmarks {
             height: l.height as f32,
             center,
             head: l.head.as_vec3(),
-            spread: l.spread.map(|v| v as f32),
-            reach: (l.reach.0 as f32, l.reach.1 as f32),
-            front: l.front.map(|v| v as f32),
         }
     }
 }
@@ -193,9 +183,6 @@ impl Landmarks {
             height: h,
             center: c,
             head: Vec3::new(c.x, at(0.93), c.z),
-            spread: [0.0; crate::pose::SPREAD_DIRS],
-            reach: (lo.y, hi.y),
-            front: None,
         }
     }
 }
@@ -205,19 +192,6 @@ impl Landmarks {
 pub fn follow_shift(old: &Landmarks, new: &Landmarks) -> Option<Vec3> {
     let d = new.center - old.center;
     (d.is_finite() && d.length() > 0.5 * old.height.max(new.height)).then_some(d)
-}
-
-/// Twice the farthest the body reaches to either side of the screen for a camera at `yaw` (0 when not measured):
-/// the camera's right is the ground direction yaw + 90°, its left yaw - 90°; the two measured directions around
-/// each are taken, so it never comes out short.
-fn posed_width(spread: &[f32; crate::pose::SPREAD_DIRS], yaw: f32) -> f32 {
-    let n = spread.len() as f32;
-    let side = |a: f32| {
-        let k = (a / std::f32::consts::TAU * n).rem_euclid(n);
-        let (lo, hi) = (k.floor() as usize % spread.len(), k.ceil() as usize % spread.len());
-        spread[lo].max(spread[hi])
-    };
-    2.0 * side(yaw + std::f32::consts::FRAC_PI_2).max(side(yaw - std::f32::consts::FRAC_PI_2))
 }
 
 fn v4(v: Vec3, w: f32) -> [f32; 4] {
@@ -390,14 +364,6 @@ impl Cine {
         self.dirty = true;
     }
 
-    /// The rig's morphed vertex span (face expressions), if it has one.
-    pub fn set_morphed(&mut self, data: Option<(usize, &[[f32; 3]])>) {
-        if let Some((first, p)) = data {
-            self.scene.set_morphed(&self.queue, first, p);
-            self.dirty = true;
-        }
-    }
-
     pub fn set_deformed(&mut self, data: Option<(&[[f32; 3]], &[[f32; 3]])>) {
         self.scene.set_deformed(&self.device, &self.queue, data);
         self.dirty = true;
@@ -450,7 +416,7 @@ impl Cine {
             self.landmarks = None;
             return;
         };
-        let finite = [new.top, new.head_top, new.chin, new.chest, new.pelvis, new.knee, new.feet, new.height].iter().all(|v| v.is_finite()) && new.center.is_finite() && new.head.is_finite() && new.reach.0.is_finite() && new.reach.1.is_finite() && new.spread.iter().all(|v| v.is_finite()) && new.front.is_none_or(f32::is_finite);
+        let finite = [new.top, new.head_top, new.chin, new.chest, new.pelvis, new.knee, new.feet, new.height].iter().all(|v| v.is_finite()) && new.center.is_finite() && new.head.is_finite();
         if !finite {
             return;
         }
@@ -485,14 +451,7 @@ impl Cine {
         let head_h = (l.head_top - l.chin).max(1e-3);
         // (top, bottom, toHead, wide)
         let (top, bottom, to_head, wide) = match kind {
-            // the whole model over the clip: what reaches past the body's margin while it plays (a raised weapon,
-            // a floating mech) is taken in, with a small margin of its own
-            "Full body" => {
-                let (top, bottom) = (l.top + 0.05 * h, l.feet - 0.05 * h);
-                let top = if l.reach.1 > top { l.reach.1 + 0.02 * h } else { top };
-                let bottom = if l.reach.0 < bottom { l.reach.0 - 0.02 * h } else { bottom };
-                (top, bottom, 0.0, true)
-            }
+            "Full body" => (l.top + 0.05 * h, l.feet - 0.05 * h, 0.0, true),
             "Thumbnail" => (
                 l.head_top + 0.06 * h,
                 l.feet + 0.5 * (l.knee - l.feet),
@@ -524,18 +483,8 @@ impl Cine {
             (top + bottom) / 2.0,
             l.center.z + (l.head.z - l.center.z) * to_head,
         );
-        // The default view is 18° right of the front; a pose that turns the hips away from it (a Main menu
-        // seated sideways or with the back to the scene) is seen from 18° right of where the hips face instead.
-        let view = 18.0 * DEG;
-        let behind = |f: f32| (view - f + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI;
-        let yaw = match l.front {
-            _ if !reset_angle => self.orbit.yaw,
-            Some(f) if behind(f).abs() > 90.0 * DEG => f + view,
-            _ => view,
-        };
         let fit_h = top - bottom;
-        // as wide as the model at bind, or as the posed model across the screen when it spreads wider
-        let fit_w = if wide { size.x.max(size.z).max(posed_width(&l.spread, yaw)) * 1.1 } else { 0.0 };
+        let fit_w = if wide { size.x.max(size.z) * 1.1 } else { 0.0 };
         self.orbit.focal = self.settings.camera.focal;
         let tan = (self.orbit.fov_y() / 2.0).tan();
         let (ew, eh) = self.settings.export_size();
@@ -545,7 +494,7 @@ impl Cine {
             dist = h * 4.0;
         }
         if reset_angle {
-            self.orbit.yaw = yaw;
+            self.orbit.yaw = 18.0 * DEG;
             self.orbit.pitch = 4.0 * DEG;
         }
         self.orbit.target = target;
@@ -597,6 +546,7 @@ impl Cine {
         self.sky_visible = self.look.sky_visible;
         self.ambient_intensity = self.look.ambient_intensity;
         self.target_samples = self.look.target_samples;
+        self.scene.toon = self.look.toon;
         self.dirty = true;
     }
 
@@ -880,7 +830,7 @@ impl Cine {
                 sub.anchor.z,
             ],
             ground2: [sub.radius * 30.0, 1.0, self.scene_lit as u32 as f32, 0.0],
-            game: [l.game_shine, l.game_edge, l.game_skowt as u32 as f32, 0.0],
+            toon: [l.toon as u32 as f32, l.toon_edge, l.toon_outline, sub.height],
         }
     }
 
@@ -904,8 +854,10 @@ impl Cine {
     }
 
     fn encode_sample(&mut self, enc: &mut wgpu::CommandEncoder, slot: u64, u: &FrameUniform) {
-        let (tw, th) = self.targets.as_ref().map_or((1, 1), |t| (t.width, t.height));
-        self.scene.ensure_rim(&self.device, tw, th);
+        if self.scene.toon {
+            let (tw, th) = self.targets.as_ref().map_or((1, 1), |t| (t.width, t.height));
+            self.scene.ensure_rim(&self.device, tw, th);
+        }
         let t = self.targets.as_ref().unwrap();
         if u.key_dir[3] > 0.5 {
             self.scene.draw_shadow(enc, 1, slot);
@@ -1727,28 +1679,10 @@ mod tests {
         let at = |x: f32, y: f32| Landmarks { center: Vec3::new(x, y, 0.0), ..Landmarks::from_box(Vec3::new(x - 20.0, y - 65.0, -10.0), Vec3::new(x + 20.0, y + 65.0, 10.0)) };
         // a step aside: the camera stays
         assert_eq!(follow_shift(&at(0.0, 65.0), &at(10.0, 65.0)), None);
-        // carried metres away (a clip placing the agent in its scene): the camera moves with it
+        // carried metres away (a clip that moves the character far off): the camera moves with it
         assert_eq!(follow_shift(&at(0.0, 65.0), &at(1160.0, 65.0)), Some(Vec3::new(1160.0, 0.0, 0.0)));
         assert_eq!(follow_shift(&at(0.0, 65.0), &at(0.0, 3000.0)), Some(Vec3::new(0.0, 2935.0, 0.0)));
         // a non-finite pose: never followed
         assert_eq!(follow_shift(&at(0.0, 65.0), &at(f32::NAN, 65.0)), None);
-    }
-}
-
-#[cfg(test)]
-mod framing_tests {
-    use super::posed_width;
-
-    #[test]
-    fn posed_width_takes_the_side_the_camera_sees() {
-        // a pose reaching 3 to the +X side (direction 4 of 16, yaw 90°) and 1 elsewhere
-        let mut s = [1.0f32; crate::pose::SPREAD_DIRS];
-        s[4] = 3.0;
-        // seen from the front (yaw 0) +X is across the screen: twice the far side
-        assert!((posed_width(&s, 0.0) - 6.0).abs() < 1e-5);
-        // seen from the side (yaw 90°) it points at the camera: only the 1s count
-        assert!((posed_width(&s, std::f32::consts::FRAC_PI_2) - 2.0).abs() < 1e-5);
-        // not measured: nothing
-        assert_eq!(posed_width(&[0.0; crate::pose::SPREAD_DIRS], 0.3), 0.0);
     }
 }

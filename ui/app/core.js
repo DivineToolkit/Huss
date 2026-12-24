@@ -57,7 +57,7 @@ export const ctx = {
     poseMode: false, selectedBone: -1, hoverBone: -1, pickFocus: false,
     framing: 'Thumbnail', angle: null, tool: 'pose', mode: 'picture',
     // the face and hand presets in force (the weights and joint turns themselves live in the engine)
-    look: { expression: null, hands: { left: null, right: null } },
+    look: { hands: { left: null, right: null } },
     poseFilter: 'all', poseFilterTouched: false, posesRanked: false,
     autoEV: 0, orbiting: false, exporting: false, access: { video: true },
   },
@@ -95,13 +95,12 @@ export function pushSettings() {
 
 /* ------------------------------------------------------------ undo / redo (100 steps, 350 ms) */
 const history = { list: [], index: -1, timer: 0, restoring: false };
-/** Everything an undo step brings back: settings, sliders, joint turns, expression, hand presets and the camera. */
+/** Everything an undo step brings back: settings, sliders, joint turns, hand presets and the camera. */
 const snapshot = () => {
   const e = ctx.engine, S = ctx.state;
   return JSON.stringify({
     s: settings, a: S.adjust,
     t: e && S.loaded ? e.tweaks() : '{}',
-    m: e && S.loaded ? e.morphs() : '{}',
     l: S.look,
     c: e && S.loaded ? e.camera() : null,
     f: S.framing, g: S.angle,
@@ -147,7 +146,6 @@ ctx.restoreHistory = (dir) => {
   Object.assign(S.adjust, snap.a);
   if (e && S.loaded) {
     if (snap.t != null) e.setTweaks(snap.t);
-    if (snap.m != null) e.setMorphs(snap.m);
     e.setAdjust(S.adjust);
     const c = snap.c;
     if (c) e.setCamera(c.eye[0], c.eye[1], c.eye[2], c.target[0], c.target[1], c.target[2]);

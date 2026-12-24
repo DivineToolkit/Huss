@@ -1,8 +1,8 @@
-// Opening skins and loading models (app.js openSkin / loadModel): the backend reads the files (League, Deadlock or ZZZ),
+// Opening skins and loading models (app.js openSkin / loadModel): the backend reads the files (League or Deadlock),
 // the engine gets the packed model and clips, the skin's own settings come back, and the character opens on its
 // calmest idle, framed as a thumbnail, with auto exposure.
-import { ctx, $, skinTitle, prettyName, putPixels, nextFrame } from './core.js';
-import { settings, useSkinSettings, saveSettings, getKey, setKey, applyLook, clone } from './settings.js';
+import { ctx, $, skinTitle, prettyName } from './core.js';
+import { settings, useSkinSettings, saveSettings, getKey, setKey } from './settings.js';
 import * as ui from './ui.js';
 import { icon } from './icons.js';
 import { buildPoseTiles, selectAnimation, generatePoseThumbs, filterPoseTiles } from './poses.js';
@@ -20,10 +20,6 @@ export async function pickSkin(kind) {
 ctx.pickSkin = pickSkin;
 
 let deadlockStep = '';
-// a ZZZ mod that only changes some parts loads the original character too, fetched once
-ctx.listen('zzz://step', ({ payload }) => { if (payload) ctx.busy(String(payload)); });
-// a dropped .rar or .7z is unpacked once before it opens: its progress, cleared at the end unless a skin is opening
-ctx.listen('zzz://unpack', ({ payload }) => { if (S.exporting) return; if (payload) ctx.busy(String(payload)); else if (!opening) ctx.busy(null); });
 ctx.listen('deadlock://step', ({ payload }) => { deadlockStep = String(payload || ''); if (opening) ctx.busy('Opening skin · ' + deadlockStep); });
 let opening = false;
 
@@ -39,20 +35,6 @@ function openError(path, err) {
 }
 
 
-/** A ZZZ skin opens the first time in the game's own look (its shading, outlines and rims come from the game's
- *  materials): no cinematic light, rims, blur or film finish on top. The user can change it after.
- *  The key is versioned: a skin opened before the viewer-style shading (look "In game" 2) was left on the Cinematic
- *  look (colour grade, fringe, detail, grain), which is what made Huss's ZZZ characters look unlike skowt.cc's; it gets the
- *  game look once more. */
-async function gameLookOnce(root) {
-  const done = (await getKey('zzzGameLook2')) || [];
-  const key = root.toLowerCase();
-  if (done.includes(key)) return;
-  applyLook(settings, 'In game');
-  settings.dof.enabled = false;
-  saveSettings();
-  setKey('zzzGameLook2', [...done, key].slice(-500));
-}
 export async function openSkin(path) {
   if (!ctx.engine) return;
   if (opening || S.exporting) { ctx.toast(S.exporting ? 'Wait for the export to finish, then open the skin.' : 'Wait for the other skin to open first.'); return; }
@@ -73,10 +55,9 @@ export async function openSkin(path) {
     const opened = await ctx.invoke('open_skin', { path }).finally(() => { clearInterval(watch); opening = false; });
     if (!opened.models?.length) throw new Error('No champion model was found in there. Open the .modpkg / .fantome file of the skin, or its unpacked folder.');
     const otherSkin = opened.root !== S.root;
-    Object.assign(S, { game: opened.game, root: opened.root, name: opened.name, models: opened.models, zzzLook: {} });
+    Object.assign(S, { game: opened.game, root: opened.root, name: opened.name, models: opened.models });
     await rememberRecent(opened.root, opened.game, opened.models.find((m) => m.champion)?.champion);
     const restored = otherSkin && await useSkinSettings(settings, opened.root);
-    if (otherSkin && opened.game === 'zzz') await gameLookOnce(opened.root);
     buildModelRow();
     await loadModel(opened.models[0].id, { restored, otherSkin });
   } catch (err) {
@@ -106,11 +87,7 @@ function buildModelRow() {
   if (S.models.length > 1) {
     const pick = { id: S.models[0].id };
     ui.select(row, 'Model', pick, 'id', S.models.map((m) => [m.id, m.label, m.duplicates ? `${m.duplicates} more like it` : undefined]), {
-      onChange: async (id) => {
-        // each model starts in the look its mod starts in
-        if (S.game === 'zzz') { S.zzzLook = {}; await ctx.invoke('zzz_set_look', { look: {} }); }
-        loadModel(id, {});
-      },
+      onChange: (id) => loadModel(id, {}),
     });
   }
   $('skin-name').textContent = skinTitle(S.root);
@@ -145,18 +122,12 @@ export async function loadModel(id, { restored = false, otherSkin = false } = {}
   try {
     const clipsFailed = (e) => { ctx.toast('The animations could not be read: ' + e, 'error'); return null; };
     let bytes, clipBytes;
-    // the model comes without the large pictures the engine still holds from the models before (a ZZZ look
-    // switched shares nearly all of them); the engine takes the rest straight from the reply
+    // the model comes without the large pictures the engine still holds from the models before (another model of
+    // the same skin often shares most of them); the engine takes the rest straight from the reply
     const wire = !!ctx.engine.setModelWire;
     const modelArgs = { id: Number(id), ...(wire ? { have: ctx.engine.textureKeys() } : {}) };
-    if (S.game === 'zzz') {
-      bytes = await ctx.invokeBig('load_model', modelArgs);
-      // a ZZZ mod has no skeleton of its own: Huss fits one (while loading the model) and makes a few standing loops for it
-      clipBytes = await ctx.invoke('zzz_load_animations').catch(clipsFailed);
-    } else {
-      // the model and its clips are read at the same time
-      [bytes, clipBytes] = await Promise.all([ctx.invokeBig('load_model', modelArgs), clipsOf(Number(id)).catch(clipsFailed)]);
-    }
+    // the model and its clips are read at the same time
+    [bytes, clipBytes] = await Promise.all([ctx.invokeBig('load_model', modelArgs), clipsOf(Number(id)).catch(clipsFailed)]);
     if (stale()) return false;
     S.thumbToken++;
     if (S.poseMode) ctx.setPoseMode(false);
@@ -172,7 +143,7 @@ export async function loadModel(id, { restored = false, otherSkin = false } = {}
       }
     } else info = ctx.engine.setModel(new Uint8Array(bytes));
     ctx.releaseBig(bytes); // the engine has its own copy (the GPU's)
-    const clips = clipBytes ? ctx.engine.setClips(new Uint8Array(clipBytes), S.game === 'zzz') : [];
+    const clips = clipBytes ? ctx.engine.setClips(new Uint8Array(clipBytes)) : [];
     // a focus point picked on the last character means nothing for this one: every new model starts sharp on its face
     if (settings.dof.focus === 'point') settings.dof.focus = 'face';
     ctx.engine.setSettings(JSON.stringify(settings));
@@ -188,7 +159,6 @@ export async function loadModel(id, { restored = false, otherSkin = false } = {}
     ctx.layout();
     buildPartsList();
     buildFormRow();
-    buildLookRow(id);
     buildPoseTiles();
     $('st-skin').title = S.root;
     $('st-skin').textContent = `${S.root.split(/[\\/]/).pop()}  ·  ${label}  ·  ${info.vertices.toLocaleString()} vertices, ${info.bones} bones, ${clips.length} animations`;
@@ -199,13 +169,12 @@ export async function loadModel(id, { restored = false, otherSkin = false } = {}
     ctx.frameShot('Thumbnail', true);
     await autoExposure();
     if (stale()) return false;
-    ctx.restoreSkinPose?.(); // the pose, camera and expression this skin had last time (none for a new skin)
+    ctx.restoreSkinPose?.(); // the pose, camera and hands this skin had last time (none for a new skin)
     ctx.syncTimeline(true);
     ctx.updateReadout();
     if (otherSkin) saveSettings(settings); // a skin seen for the first time keeps what it opened with
     ui.refreshAll();
     ctx.emit('model', { restored });
-    if (S.game === 'zzz') zzzFace(S.root).then((src) => { if (!stale() && src) showFace(src, S.name || skinTitle(S.root)); });
     generatePoseThumbs();
     if (S.game === 'league') ctx.invoke('league_warm', { modelId: Number(id) }).catch(() => {});
     return true;
@@ -237,28 +206,6 @@ ctx.autoExposure = autoExposure;
  * Those parts (hidden at start, not effects) are offered: the skin as it starts, with one of them, or that one alone.
  * A Deadlock hero's hidden meshes are ability props, not forms (Parts shows them).
  */
-/** A ZZZ mod's looks: one pick per toggle its keys flip in game (outfits, colours, accessories). */
-async function buildLookRow(id) {
-  const row = $('look-row');
-  row.replaceChildren();
-  row.hidden = true;
-  if (S.game !== 'zzz') return;
-  const looks = await ctx.invoke('zzz_looks', { id: Number(id) }).catch(() => []);
-  if (S.modelId !== id || !looks.length) return;
-  S.zzzLook ||= {};
-  for (const t of looks) {
-    const pick = { v: t.var in S.zzzLook ? S.zzzLook[t.var] : t.start };
-    ui.select(row, t.label, pick, 'v', t.values.map((v, i) => [v, t.names[i] || `Option ${i + 1}`]), {
-      onChange: async (v) => {
-        S.zzzLook[t.var] = v;
-        await ctx.invoke('zzz_set_look', { look: S.zzzLook });
-        loadModel(id, {});
-      },
-    });
-  }
-  row.hidden = false;
-}
-
 function buildFormRow() {
   const row = $('form-row');
   row.replaceChildren();
@@ -305,57 +252,6 @@ function buildFormRow() {
 /* ------------------------------------------------------------ recent skins and the skin menu */
 
 let recent = [];
-/** ZZZ's card and recent-list picture: the agent's round icon from the game when Huss knows the agent, else a
- *  render of the loaded character's own face (head and shoulders, front, as the skin opens).
- *  Lower-case path -> PNG data URL, kept across runs. */
-let faces = {};
-/** The game's round icon of the agent just loaded, as a 112 px PNG data URL, or null. */
-async function zzzIcon() {
-  try {
-    const buf = await ctx.invoke('zzz_agent_icon');
-    const dv = new DataView(buf), w = dv.getUint32(0, true), h = dv.getUint32(4, true);
-    const src = document.createElement('canvas'); src.width = w; src.height = h;
-    src.getContext('2d').putImageData(new ImageData(new Uint8ClampedArray(buf, 8, w * h * 4), w, h), 0, 0);
-    const c = document.createElement('canvas'); c.width = c.height = 112;
-    const g = c.getContext('2d'); g.imageSmoothingQuality = 'high';
-    g.drawImage(src, 0, 0, w, h, 0, 0, 112, 112);
-    return c.toDataURL('image/png');
-  } catch { return null; }
-}
-function keepFace(key, url) {
-  faces[key] = url;
-  const keep = new Set(recent.map((r) => r.toLowerCase()).concat(key));
-  for (const k of Object.keys(faces)) if (!keep.has(k)) delete faces[k];
-  setKey('zzzFaces3', faces);
-  buildRecent();
-  return url;
-}
-async function zzzFace(root) {
-  const key = root.toLowerCase();
-  if (faces[key]) return faces[key];
-  const icon = await zzzIcon();
-  if (icon) return keepFace(key, icon);
-  try {
-    // after the opening pose has reached the rig (a render before it frames the bind pose, far too wide)
-    await nextFrame(); await nextFrame();
-    const temp = clone(settings);
-    temp.dof.enabled = false; temp.view.backdrop = 'dark'; temp.quality.samples = 8;
-    const pic = await Promise.resolve().then(() => ctx.engine.renderPreview(JSON.stringify(temp), 224, 224, 4, 'Front', 0.5));
-    if (!pic) return null;
-    const src = document.createElement('canvas'); src.width = pic.width; src.height = pic.height;
-    putPixels(src.getContext('2d'), pic);
-    const c = document.createElement('canvas'); c.width = c.height = 112;
-    const g = c.getContext('2d'); g.imageSmoothingQuality = 'high';
-    // the head-and-shoulders view is 224 px; the face sits in its top-centre 136 px square
-    const side = Math.round(pic.width * 0.61), x0 = Math.round((pic.width - side) / 2);
-    g.drawImage(src, x0, Math.round(pic.height * 0.02), side, side, 0, 0, 112, 112);
-    return keepFace(key, c.toDataURL('image/png'));
-  } catch (e) { console.warn(e); return null; }
-}
-function showFace(src, title) {
-  const img = $('skin-icon');
-  img.src = src; img.title = title; img.hidden = false;
-}
 /** Per recent skin (lower-case path): its game and champion or hero code, for the portrait in the list. */
 let recentWho = {};
 async function rememberRecent(root, game, champ) {
@@ -383,27 +279,19 @@ export async function loadRecent() {
   recent = Array.isArray(list) ? list.filter((x) => typeof x === 'string') : [];
   const who = await getKey('recentWho');
   recentWho = who && typeof who === 'object' ? who : {};
-  const f = await getKey('zzzFaces3');
-  faces = f && typeof f === 'object' ? f : {};
   if (last && !recent.some((r) => r.toLowerCase() === String(last).toLowerCase())) recent.unshift(last);
   buildSkinMenu();
   buildRecent();
   return last;
 }
 
-const GAME = { league: 'League', deadlock: 'Deadlock', zzz: 'ZZZ' };
+const GAME = { league: 'League', deadlock: 'Deadlock' };
 /** A recent skin's picture: the champion's or hero's own from the installed game when Huss knows who it is for,
  *  else a file or folder icon. `img` comes back as soon as it is known. */
 function recentFace(r, size) {
-  const ext = (r.split(/[\\/]/).filter(Boolean).at(-1).match(/\.(modpkg|fantome|zip|rar|7z|vpk|client|wad|ini)$/i)?.[1] || 'folder').toLowerCase();
+  const ext = (r.split(/[\\/]/).filter(Boolean).at(-1).match(/\.(modpkg|fantome|zip|vpk|client|wad)$/i)?.[1] || 'folder').toLowerCase();
   const fallback = icon(ext === 'folder' ? 'folder' : 'file', size);
   const who = recentWho[r.toLowerCase()];
-  const face = faces[r.toLowerCase()];
-  if (face && !who) Promise.resolve(face).then((src) => {
-    if (!fallback.isConnected) return;
-    fallback.parentElement?.classList.add('has-who');
-    fallback.replaceWith(ui.el('img', { class: 'who', src, alt: '' }));
-  });
   if (who) portrait(who.game, who.champ).then((src) => {
     if (!src || !fallback.isConnected) return;
     fallback.parentElement?.classList.add('has-who');
@@ -421,11 +309,11 @@ function buildEmpty() {
   if (!file || !folder) return;
   file.textContent = 'Open skin file…'; file.title = 'Open a skin file (Ctrl O)';
   folder.textContent = 'Open folder…'; folder.title = 'Open an unpacked skin folder';
-  const types = ui.el('div', { class: 'ez-types', 'aria-label': 'Files Huss opens' }, ['.fantome', '.modpkg', '.wad.client', '.vpk', '.zip', '.rar', '.7z', '.ini', 'folder'].map((t) => ui.el('span', { text: t })));
+  const types = ui.el('div', { class: 'ez-types', 'aria-label': 'Files Huss opens' }, ['.fantome', '.modpkg', '.wad.client', '.vpk', '.zip', 'folder'].map((t) => ui.el('span', { text: t })));
   const zone = ui.el('div', { class: 'drop-zone' }, [
     ui.el('div', { class: 'ez-icon' }, [icon('folder-open', 22)]),
     ui.el('h1', { text: 'Open a skin' }),
-    ui.el('p', { text: 'Drop a League, Deadlock or ZZZ skin anywhere on the window, or choose one.' }),
+    ui.el('p', { text: 'Drop a League or Deadlock skin anywhere on the window, or choose one.' }),
     types,
     ui.el('div', { class: 'row' }, [file, folder]),
   ]);
@@ -499,10 +387,10 @@ $('skin-menu-wrap').addEventListener('keydown', (e) => {
 ctx.refreshSkinCard = () => {
   const game = S.loaded || S.root ? (GAME[S.game] || '') : '';
   const file = S.root ? S.root.split(/[\\/]/).filter(Boolean).pop() : '';
-  $('skin-sub').textContent = loadingName ? 'Opening ' + loadingName : S.root ? [game, file].filter(Boolean).join(' · ') : 'League, Deadlock or ZZZ';
+  $('skin-sub').textContent = loadingName ? 'Opening ' + loadingName : S.root ? [game, file].filter(Boolean).join(' · ') : 'League or Deadlock';
   $('skin-sub').title = S.root && !loadingName ? S.root : '';
   const sub = $('drop-sub');
-  if (sub) sub.textContent = S.root ? 'Opens in place of ' + skinTitle(S.root) : 'A League, Deadlock or ZZZ skin, file or folder';
+  if (sub) sub.textContent = S.root ? 'Opens in place of ' + skinTitle(S.root) : 'A League or Deadlock skin, file or folder';
 };
 ctx.refreshSkinCard();
 // a press anywhere else closes it (before the press does its own thing, like a dropdown)

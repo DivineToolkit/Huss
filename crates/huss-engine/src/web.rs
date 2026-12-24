@@ -37,7 +37,7 @@ pub struct Engine {
     /// The rig and its clips (web_pose.rs: the pose API lives in its own impl block there).
     pub(crate) pose: crate::web_pose::PoseState,
     /// The large pictures of the models last set (setModelWire), by content key and sRGB: a model that shares them
-    /// (a ZZZ look switched) is sent without them.
+    /// (another model of the same skin) is sent without them.
     pub(crate) pictures: std::collections::HashMap<(huss_core::wire::Key, bool), Held>,
     /// Counts setModelWire calls (a picture's `used` is the last one that drew it).
     pub(crate) picture_gen: u64,
@@ -402,7 +402,6 @@ impl Engine {
             height: get("height"),
             center: vec("center"),
             head: vec("head"),
-            ..Landmarks::from_box(Vec3::ZERO, Vec3::ZERO)
         });
         self.cine.borrow_mut().set_landmarks(lm);
     }

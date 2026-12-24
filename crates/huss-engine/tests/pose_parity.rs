@@ -124,7 +124,7 @@ fn clip(c: &Value) -> Arc<Clip> {
             },
         })
         .collect();
-    Arc::new(Clip { name: "c".into(), path: String::new(), duration: f(&c["duration"]) as f32, fps: 30.0, interp: Interp::Linear, tracks, morphs: Vec::new() })
+    Arc::new(Clip { name: "c".into(), path: String::new(), duration: f(&c["duration"]) as f32, fps: 30.0, interp: Interp::Linear, tracks })
 }
 
 fn check_worlds(what: &str, rig: &Rig, w: &Value) {

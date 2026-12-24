@@ -1,7 +1,7 @@
 //! The interface each supported game implements.
 //!
-//! League, Deadlock and Zenless Zone Zero (huss-zzz: ZZMI mods and frame dumps) are the adapters so far.
-//! Genshin Impact, Honkai: Star Rail and Wuthering Waves are planned as later adapters (see
+//! League and Deadlock are the first two adapters. Genshin Impact, Honkai: Star Rail and
+//! Wuthering Waves are planned as later adapters (see
 //! docs/port/PLAN.md); nothing outside an adapter crate may depend on a game's formats.
 
 use std::path::Path;
@@ -18,7 +18,7 @@ pub enum Claim {
 }
 
 pub trait GameAdapter: Send + Sync {
-    /// Stable id: "league", "deadlock", later "genshin", "starrail", "zzz", "wuwa".
+    /// Stable id: "league", "deadlock", later "genshin", "starrail", "wuwa".
     fn id(&self) -> &'static str;
     /// Name shown to people.
     fn name(&self) -> &'static str;

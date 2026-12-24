@@ -407,6 +407,11 @@ export function buildPanel() {
   ui.slider(g, 'Strength', s.highlights, 'amount', { min: 0, max: 2.5, step: 0.01, ...ui.pct, ...on });
   ui.slider(g, 'Width', s.highlights, 'width', { min: 0, max: 1, step: 0.01, ...ui.pct, ...on });
   ui.slider(g, 'Shine', s.highlights, 'shine', { min: 0, max: 1, step: 0.01, ...ui.pct, ...on, title: 'Glossy reflections of the main light' });
+  g = ui.group(R.light, 'Anime shading');
+  ui.toggle(g, 'Anime shading', s.toon, 'on', { ...on, title: 'Flat cel shading with a hard shadow edge and a dark outline, like an anime game' });
+  const toonOn = () => !!s.toon.on;
+  ui.showWhen(ui.slider(g, 'Edge line', s.toon, 'edge', { min: 0, max: 1, step: 0.01, ...ui.pct, ...on, title: 'A thin light line along the lit edges of the character' }), toonOn);
+  ui.showWhen(ui.slider(g, 'Outline', s.toon, 'outline', { min: 0, max: 2, step: 0.01, ...ui.pct, ...on, title: 'How thick the dark outline is. 0 turns it off' }), toonOn);
   let m = ui.more(R.light, 'More light');
   ui.color(m, 'Fill colour', s.light, 'fillColor', on);
   ui.slider(m, 'Ambient', s.light, 'ambient', { min: 0, max: 2, step: 0.01, ...ui.pct, ...on });
@@ -418,8 +423,6 @@ export function buildPanel() {
   ui.color(m, 'Edge colour 2', s.highlights, 'colorB', on);
   ui.slider(m, 'Edge 2 strength', s.highlights, 'strengthB', { min: 0, max: 4, step: 0.01, ...ui.pct, ...on });
   ui.slider(m, 'Edge 2 angle', s.highlights, 'angleB', { min: 0, max: 360, step: 1, unit: '°', ...on });
-  ui.slider(m, 'Shine bands', s.highlights, 'gameShine', { min: 0, max: 10, step: 0.1, ...on, title: 'ZZZ: the painted shine bands on hair and clothes (1 is the game, higher fills the whole band)' });
-  ui.slider(m, 'Edge line', s.highlights, 'gameEdge', { min: 0, max: 1, step: 0.01, ...ui.pct, ...on, title: 'ZZZ: a thin light line round the outline, in each part\'s own rim colour' });
 
   /* ===== Color (looks) ===== */
   untilSkin(ui.header(L.look, 'Colour', { count: Object.keys(TABLES.looks).length }), ui.tiles(L.look, Object.keys(TABLES.looks).map((name) => ({ name, media: previewCanvas('look', name) })), {

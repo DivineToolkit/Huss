@@ -309,7 +309,7 @@ body .ht-btn.wide { justify-content: flex-start; }
 .lrow { display: flex; flex-direction: column; gap: 6px; }
 .lrow .ctl.box, .lrow .note { margin: 0; }
 .lrow .ctl.pick .select-trigger { max-width: 78%; }
-#model-row:not([hidden]) + #form-row, #model-row:not([hidden]) ~ #look-row:not([hidden]) { margin-top: -2px; }
+#model-row:not([hidden]) + #form-row { margin-top: -2px; }
 
 #tools { display: flex; gap: 6px; padding: 10px 12px 0; }
 #tools button { flex: none; justify-content: flex-start; height: var(--row); min-height: var(--row); padding: 0 12px 0 9px; gap: 0; color: var(--icon); overflow: hidden;
