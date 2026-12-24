@@ -20,7 +20,7 @@ pub mod video;
 
 pub use analysis::{animations_showing, best_time, find_idle, loop_gap, pose_group, rank_poses, BestFrame, PoseGroup, Showing};
 pub use framing::{angle_dir, frame_shot, Framing, ANGLES, FRAMINGS};
-pub use rig::{Adjust, Arm, Blend, BoneInfo, Landmarks, Rig, Trs};
+pub use rig::{Adjust, Arm, Blend, BoneInfo, Landmarks, Rig, Trs, SPREAD_DIRS};
 pub use shots::{shot, shot_camera, HeightMap, Shot, ShotCamera, ShotFrame, ShotOptions, Subject, SHOTS};
 pub use skinfix::SkinFix;
 pub use video::{anim_at, measure, AnimAt, AnimEnd, VideoAnim, VideoTiming, Which};

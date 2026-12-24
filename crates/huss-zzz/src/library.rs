@@ -111,13 +111,32 @@ impl Agent {
 pub fn match_agent(hashes: &[String]) -> Option<(&'static str, &'static Agent)> {
     let wanted: Vec<String> = hashes.iter().map(|h| h.to_lowercase()).collect();
     let mut best: Option<(i32, &str, &Agent)> = None;
-    for (name, a) in &index().agents {
+    // in name order: the index is a hash map, and the tie rule below is not a full order (an outfit named after its
+    // agent wins over it, other ties by size), so walking the map's own (random) order picked a different agent from
+    // run to run when three tied
+    let mut agents: Vec<(&String, &Agent)> = index().agents.iter().collect();
+    agents.sort_by(|a, b| a.0.cmp(b.0));
+    for (name, a) in agents {
         let ibs: Vec<&str> = a.components.iter().map(|c| c.ib.as_str()).collect();
         let mut score = 0;
-        for h in a.hashes() {
-            if wanted.iter().any(|w| w.eq_ignore_ascii_case(h)) {
-                score += if ibs.contains(&h) { 3 } else { 1 };
+        // the parts the matched hashes belong to: the vertex buffers of one small part (an earring, a brow) can be
+        // the same data in two characters, so they alone do not say whose mod it is; an index buffer, or hashes of
+        // two parts, do
+        let mut parts: Vec<&str> = Vec::new();
+        let mut ib_hit = false;
+        for c in &a.components {
+            for h in [Some(&c.ib), c.position_vb.as_ref(), c.blend_vb.as_ref(), c.texcoord_vb.as_ref(), c.draw_vb.as_ref()].into_iter().flatten().filter(|s| !s.is_empty()) {
+                if wanted.iter().any(|w| w.eq_ignore_ascii_case(h)) {
+                    score += if ibs.contains(&h.as_str()) { 3 } else { 1 };
+                    ib_hit |= ibs.contains(&h.as_str());
+                    if !parts.contains(&c.component_name.as_str()) {
+                        parts.push(c.component_name.as_str());
+                    }
+                }
             }
+        }
+        if !ib_hit && parts.len() < 2 {
+            continue;
         }
         // ties: fewer hashes in all (the base agent over a bigger outfit), then the name, so it is stable
         // one vertex buffer hash alone is not enough: another character's mod can share one by chance (an NPC mod
@@ -370,6 +389,18 @@ mod tests {
         assert_eq!(a.part_of("C2B4CE3A", None), Some(PartKey { component: "Body".into(), letter: "A".into() }));
         assert_eq!(a.part_of("c2b4ce3a", Some(7)), None);
         assert!(match_agent(&["deadbeef".into()]).is_none());
+    }
+
+    #[test]
+    fn one_small_parts_vertex_buffers_alone_name_nobody() {
+        // an older Eldreda brow's blend and draw buffers are also a Belle Brilliance earring's: two hashes, but of one
+        // part and no index buffer, so they do not make an Eldreda mod a Belle one (the mod's names decide)
+        assert!(match_agent(&["611f1c52".into(), "e2c8decf".into(), "deeb209c".into()]).is_none());
+        // the same pick every time (the index is walked in name order)
+        let first = match_agent(&["ac8e9ee3".into(), "8b067f99".into()]).map(|x| x.0);
+        for _ in 0..20 {
+            assert_eq!(match_agent(&["ac8e9ee3".into(), "8b067f99".into()]).map(|x| x.0), first);
+        }
     }
 
     #[test]
