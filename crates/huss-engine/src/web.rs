@@ -402,6 +402,7 @@ impl Engine {
             height: get("height"),
             center: vec("center"),
             head: vec("head"),
+            ..Landmarks::from_box(Vec3::ZERO, Vec3::ZERO)
         });
         self.cine.borrow_mut().set_landmarks(lm);
     }

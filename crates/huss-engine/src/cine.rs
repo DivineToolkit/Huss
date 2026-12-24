@@ -145,6 +145,13 @@ pub struct Landmarks {
     pub height: f32,
     pub center: Vec3,
     pub head: Vec3,
+    /// How far the body reaches from `center` along the ground-plane directions of pose::Landmarks::spread (zero:
+    /// not measured).
+    pub spread: [f32; crate::pose::SPREAD_DIRS],
+    /// Lowest and highest point of the whole model over the clip (`feet`, `top` when not measured).
+    pub reach: (f32, f32),
+    /// The yaw the hips face (0: the front at bind), when measured.
+    pub front: Option<f32>,
 }
 
 impl From<crate::pose::Landmarks> for Landmarks {
@@ -162,6 +169,9 @@ impl From<crate::pose::Landmarks> for Landmarks {
             height: l.height as f32,
             center,
             head: l.head.as_vec3(),
+            spread: l.spread.map(|v| v as f32),
+            reach: (l.reach.0 as f32, l.reach.1 as f32),
+            front: l.front.map(|v| v as f32),
         }
     }
 }
@@ -183,8 +193,24 @@ impl Landmarks {
             height: h,
             center: c,
             head: Vec3::new(c.x, at(0.93), c.z),
+            spread: [0.0; crate::pose::SPREAD_DIRS],
+            reach: (lo.y, hi.y),
+            front: None,
         }
     }
+}
+
+/// Twice the farthest the body reaches to either side of the screen for a camera at `yaw` (0 when not measured):
+/// the camera's right is the ground direction yaw + 90°, its left yaw - 90°; the two measured directions around
+/// each are taken, so it never comes out short.
+fn posed_width(spread: &[f32; crate::pose::SPREAD_DIRS], yaw: f32) -> f32 {
+    let n = spread.len() as f32;
+    let side = |a: f32| {
+        let k = (a / std::f32::consts::TAU * n).rem_euclid(n);
+        let (lo, hi) = (k.floor() as usize % spread.len(), k.ceil() as usize % spread.len());
+        spread[lo].max(spread[hi])
+    };
+    2.0 * side(yaw + std::f32::consts::FRAC_PI_2).max(side(yaw - std::f32::consts::FRAC_PI_2))
 }
 
 fn v4(v: Vec3, w: f32) -> [f32; 4] {
@@ -430,7 +456,14 @@ impl Cine {
         let head_h = (l.head_top - l.chin).max(1e-3);
         // (top, bottom, toHead, wide)
         let (top, bottom, to_head, wide) = match kind {
-            "Full body" => (l.top + 0.05 * h, l.feet - 0.05 * h, 0.0, true),
+            // the whole model over the clip: what reaches past the body's margin while it plays (a raised weapon,
+            // a floating mech) is taken in, with a small margin of its own
+            "Full body" => {
+                let (top, bottom) = (l.top + 0.05 * h, l.feet - 0.05 * h);
+                let top = if l.reach.1 > top { l.reach.1 + 0.02 * h } else { top };
+                let bottom = if l.reach.0 < bottom { l.reach.0 - 0.02 * h } else { bottom };
+                (top, bottom, 0.0, true)
+            }
             "Thumbnail" => (
                 l.head_top + 0.06 * h,
                 l.feet + 0.5 * (l.knee - l.feet),
@@ -462,8 +495,18 @@ impl Cine {
             (top + bottom) / 2.0,
             l.center.z + (l.head.z - l.center.z) * to_head,
         );
+        // The default view is 18° right of the front; a pose that turns the hips away from it (a Main menu
+        // seated sideways or with the back to the scene) is seen from 18° right of where the hips face instead.
+        let view = 18.0 * DEG;
+        let behind = |f: f32| (view - f + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI;
+        let yaw = match l.front {
+            _ if !reset_angle => self.orbit.yaw,
+            Some(f) if behind(f).abs() > 90.0 * DEG => f + view,
+            _ => view,
+        };
         let fit_h = top - bottom;
-        let fit_w = if wide { size.x.max(size.z) * 1.1 } else { 0.0 };
+        // as wide as the model at bind, or as the posed model across the screen when it spreads wider
+        let fit_w = if wide { size.x.max(size.z).max(posed_width(&l.spread, yaw)) * 1.1 } else { 0.0 };
         self.orbit.focal = self.settings.camera.focal;
         let tan = (self.orbit.fov_y() / 2.0).tan();
         let (ew, eh) = self.settings.export_size();
@@ -473,7 +516,7 @@ impl Cine {
             dist = h * 4.0;
         }
         if reset_angle {
-            self.orbit.yaw = 18.0 * DEG;
+            self.orbit.yaw = yaw;
             self.orbit.pitch = 4.0 * DEG;
         }
         self.orbit.target = target;
@@ -1644,4 +1687,21 @@ pub fn encode_png(rgba: &[u8], w: u32, h: u32) -> Result<Vec<u8>, String> {
         wr.write_image_data(rgba).map_err(|e| e.to_string())?;
     }
     Ok(out)
+}
+#[cfg(test)]
+mod framing_tests {
+    use super::posed_width;
+
+    #[test]
+    fn posed_width_takes_the_side_the_camera_sees() {
+        // a pose reaching 3 to the +X side (direction 4 of 16, yaw 90°) and 1 elsewhere
+        let mut s = [1.0f32; crate::pose::SPREAD_DIRS];
+        s[4] = 3.0;
+        // seen from the front (yaw 0) +X is across the screen: twice the far side
+        assert!((posed_width(&s, 0.0) - 6.0).abs() < 1e-5);
+        // seen from the side (yaw 90°) it points at the camera: only the 1s count
+        assert!((posed_width(&s, std::f32::consts::FRAC_PI_2) - 2.0).abs() < 1e-5);
+        // not measured: nothing
+        assert_eq!(posed_width(&[0.0; crate::pose::SPREAD_DIRS], 0.3), 0.0);
+    }
 }

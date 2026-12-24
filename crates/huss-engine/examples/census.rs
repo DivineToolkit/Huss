@@ -14,7 +14,9 @@
 //! CENSUS_W / CENSUS_H set the picture size (360 x 540); CENSUS_REST=1 renders the rest pose; CENSUS_PARTS=1 also
 //! renders each part of the default look alone (`<model>_p<part>.png`, numbered as in parts.txt).
 //! CENSUS_POSES="Idle|Agent details|..." also renders the default look in each of those poses (a pose label of the
-//! loaded clips), as `<model>_pose_<label>.png`.
+//! loaded clips), as `<model>_pose_<label>.png`. The camera is framed for the app's default export shape (16:9), so a
+//! portrait picture loses its sides; CENSUS_SHAPE=1 frames for the picture's own shape instead. CENSUS_FRAMING=1
+//! prints the framing landmarks.
 
 use huss_core::settings::{self, Settings};
 use huss_engine::cine::{Cine, encode_png};
@@ -74,11 +76,45 @@ fn render_with(cine: &RefCell<Cine>, l: &huss_zzz::mesh::Loaded, w: u32, h: u32,
         }
         c.set_skin_matrices(rig.skin_matrices());
         c.set_morphed(rig.morphed());
-        let lm = rig.landmarks();
+        let lm = rig.framing_landmarks();
+        if std::env::var("CENSUS_FRAMING").is_ok() {
+            for (i, p) in model.parts.iter().enumerate().filter(|(_, p)| p.visible) {
+                let s = p.start_index as usize;
+                let (mut lo, mut hi) = (glam::DVec3::INFINITY, glam::DVec3::NEG_INFINITY);
+                for &v in model.indices.get(s..s + p.index_count as usize).unwrap_or(&[]) {
+                    let q = rig.skinned_position(v as usize);
+                    lo = lo.min(q);
+                    hi = hi.max(q);
+                }
+                eprintln!("  part {i} {} x {:.0}..{:.0} y {:.0}..{:.0} z {:.0}..{:.0}", p.name, lo.x, hi.x, lo.y, hi.y, lo.z, hi.z);
+                if std::env::var("CENSUS_BONES").is_ok() {
+                    let mut c: HashMap<usize, usize> = HashMap::new();
+                    for &v in model.indices.get(s..s + p.index_count as usize).unwrap_or(&[]) {
+                        let (j, w) = (model.joints[v as usize], model.weights[v as usize]);
+                        let k = (0..4).max_by(|&a, &b| w[a].total_cmp(&w[b])).unwrap_or(0);
+                        *c.entry(j[k] as usize).or_default() += 1;
+                    }
+                    let mut c: Vec<_> = c.into_iter().collect();
+                    c.sort_by(|a, b| b.1.cmp(&a.1));
+                    for (bn, cnt) in c.into_iter().take(3) {
+                        let mut chain = Vec::new();
+                        let mut q = Some(bn);
+                        while let Some(x) = q { chain.push(rig.bones[x].name.clone()); q = rig.bones[x].parent; }
+                        eprintln!("      {cnt} {}", chain.join(" < "));
+                    }
+                }
+            }
+            eprintln!("framing {:?} feet {:.1} top {:.1} reach {:?} center {:?} front {:?} spread {:?}", pose, lm.feet, lm.top, lm.reach, lm.center, lm.front.map(f64::to_degrees), lm.spread.map(|v| v.round()));
+        }
         c.focus_point = Some(lm.head.as_vec3());
         c.set_landmarks(Some(lm.into()));
         let mut s = settings::defaults();
         settings::apply_look(&mut s, "Cinematic");
+        if std::env::var("CENSUS_SHAPE").is_ok() {
+            // frame for the picture's own shape, not the app's default export shape (1920 x 1080), whose sides the
+            // portrait picture cuts off
+            s["export"]["size"] = serde_json::json!(format!("{w}x{h}"));
+        }
         c.set_settings(Settings::from_value(&s));
         c.frame_shot("Full body", true);
     }

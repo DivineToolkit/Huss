@@ -140,6 +140,24 @@ pub struct Landmarks {
     pub head: DVec3,
     /// feet to head top.
     pub height: f64,
+    /// How far the body reaches from `center` along SPREAD_DIRS directions in the ground plane (direction k is the
+    /// yaw k * 22.5°, the way the camera's turn is counted). Zero when not measured (only ZZZ rigs measure it).
+    pub spread: [f64; SPREAD_DIRS],
+    /// Lowest and highest point of the whole model (held weapons in) over the clip (`feet` / `top` when not measured).
+    pub reach: (f64, f64),
+    /// The yaw the hips face (0: the way the character faces at bind). Only ZZZ rigs measure it.
+    pub front: Option<f64>,
+}
+
+/// Directions `Landmarks::spread` is measured along.
+pub const SPREAD_DIRS: usize = 16;
+
+impl Landmarks {
+    /// Plain landmarks: no spread, reach or turn measured.
+    #[allow(clippy::too_many_arguments)]
+    pub fn plain(feet: f64, knee: f64, pelvis: f64, chest: f64, chin: f64, eyes: f64, head_top: f64, top: f64, center: (f64, f64), head: DVec3, height: f64) -> Self {
+        Self { feet, knee, pelvis, chest, chin, eyes, head_top, top, center, head, height, spread: [0.0; SPREAD_DIRS], reach: (feet, top), front: None }
+    }
 }
 
 pub struct Rig {
@@ -199,6 +217,8 @@ pub struct Rig {
     fine_nor: Vec<[f32; 3]>,
     refined: bool,
     sample_cache: Option<(Vec<bool>, Vec<u32>)>,
+    /// `model_sample`'s, the same way.
+    model_cache: Option<(Vec<bool>, Vec<(u32, u32)>)>,
     scratch: Vec<[f32; 10]>,
 
     /// Blend shapes (face expressions), their current weights, and the first vertex plus bind
@@ -481,6 +501,7 @@ impl Rig {
             fine_nor: Vec::new(),
             refined: false,
             sample_cache: None,
+            model_cache: None,
             scratch: Vec::new(),
             morph_by_hash: model.morphs.iter().enumerate().map(|(i, m)| (m.hash, i)).collect(),
             morph_w: vec![0.0; model.morphs.len()],
@@ -1258,8 +1279,16 @@ impl Rig {
             return &self.sample_cache.as_ref().unwrap().1;
         }
         let nv = self.mesh.positions.len();
-        // a held weapon (ZZZ's swords on "Skn_R_Wpn_01" and the like) reaches past the body: it is no measure of it
-        let weapon: Vec<bool> = self.bones.iter().map(|b| { let l = b.name.to_lowercase(); l.contains("wpn") || l.contains("weapon") }).collect();
+        // a held weapon (ZZZ's swords on "Skn_R_Wpn_01" and the like, or whatever hangs off a biped's prop bone,
+        // "Bip001 Prop1", ZZZ) reaches past the body: it is no measure of it
+        let zzz = self.zzz;
+        let own: Vec<bool> = self.bones.iter().map(|b| {
+            let l = b.name.to_lowercase();
+            l.contains("wpn") || l.contains("weapon") || zzz && l.split(' ').any(|w| w.strip_prefix("prop").is_some_and(|d| !d.is_empty() && d.bytes().all(|c| c.is_ascii_digit())))
+        }).collect();
+        let weapon: Vec<bool> = (0..self.bones.len())
+            .map(|b| std::iter::successors(Some(b), |&x| self.bones[x].parent.filter(|_| zzz)).take(self.bones.len()).any(|x| own[x]))
+            .collect();
         let held = |v: usize| self.mesh.joints.get(v).zip(self.mesh.weights.get(v)).is_some_and(|(j, w)| {
             let k = (0..4).max_by(|&a, &c| w[a].total_cmp(&w[c])).unwrap_or(0);
             w[k] > 0.0 && weapon.get(j[k] as usize).copied().unwrap_or(false)
@@ -1289,10 +1318,48 @@ impl Rig {
         if list.is_empty() {
             list = pick(&|_| true);
         }
+        // ZZZ: the body is what hangs under the pelvis; a prop on a branch of its own (a weapon with its own bones, a
+        // mech, a seat) is no measure of it either, wherever a clip puts it (kept when most of the model is such)
+        if let Some(pelvis) = self.pelvis_bone.filter(|_| self.zzz) {
+            let under = |b: usize| std::iter::successors(Some(b), |&x| self.bones[x].parent).take(self.bones.len()).any(|x| x == pelvis);
+            let body: Vec<bool> = (0..self.bones.len()).map(under).collect();
+            let on_body = |v: u32| self.mesh.joints.get(v as usize).zip(self.mesh.weights.get(v as usize)).is_none_or(|(j, w)| {
+                let k = (0..4).max_by(|&a, &c| w[a].total_cmp(&w[c])).unwrap_or(0);
+                body.get(j[k] as usize).copied().unwrap_or(true)
+            });
+            let kept: Vec<u32> = list.iter().copied().filter(|&v| on_body(v)).collect();
+            if kept.len() * 2 >= list.len() {
+                list = kept;
+            }
+        }
         let step = list.len().div_ceil(max.max(1)).max(1);
         let sample: Vec<u32> = list.into_iter().step_by(step).collect();
         self.sample_cache = Some((key, sample));
         &self.sample_cache.as_ref().unwrap().1
+    }
+
+    /// Vertex indices of the whole visible model (effects left out, held weapons in), at most `max`, evenly spread,
+    /// each with its part: what a framing of the whole model has to hold.
+    pub fn model_sample(&mut self, max: usize) -> &[(u32, u32)] {
+        let key: Vec<bool> = self.parts.iter().map(|p| p.visible && !p.is_effect).collect();
+        if self.model_cache.as_ref().is_none_or(|(k, _)| *k != key) {
+            let nv = self.mesh.positions.len();
+            let mut seen = vec![false; nv];
+            let mut list = Vec::new();
+            for (pi, p) in self.parts.iter().enumerate().filter(|(_, p)| p.visible && !p.is_effect) {
+                let s = (p.start_index as usize).min(self.mesh.indices.len());
+                let e = (s + p.index_count as usize).min(self.mesh.indices.len());
+                for &v in &self.mesh.indices[s..e] {
+                    if (v as usize) < nv && !seen[v as usize] {
+                        seen[v as usize] = true;
+                        list.push((v, pi as u32));
+                    }
+                }
+            }
+            let step = list.len().div_ceil(max.max(1)).max(1);
+            self.model_cache = Some((key, list.into_iter().step_by(step).collect()));
+        }
+        &self.model_cache.as_ref().unwrap().1
     }
 
     /// Reference body every framing is designed on (Pool Party Briar), heights from feet (0) to head top (1).
@@ -1317,6 +1384,10 @@ impl Rig {
             ys.push(p.y as f32);
             zs.push(p.z as f32);
         }
+        if self.zzz {
+            main_cluster(&mut xs, &mut ys, &mut zs, self.height * 0.5);
+        }
+        let n = xs.len();
         let pct = |arr: &[f32], q: f64| -> f64 {
             if arr.is_empty() {
                 return f64::NAN;
@@ -1364,6 +1435,49 @@ impl Rig {
         let chest = pelvis + (chin - pelvis) * ((Self::REF_CHEST - Self::REF_PELVIS) / (Self::REF_CHIN - Self::REF_PELVIS));
         let knee = feet + (pelvis - feet) * (Self::REF_KNEE / Self::REF_PELVIS);
         let eyes = chin + (head_top - chin) * ((Self::REF_EYES - Self::REF_CHIN) / (1.0 - Self::REF_CHIN));
+        let top = top.max(head_top);
+        let mut spread = [0.0; SPREAD_DIRS];
+        let mut reach = (feet, top);
+        let mut front = None;
+        if self.zzz {
+            // the whole model (held weapons too) in its main group: how far it reaches each way. A part counts when
+            // it touches the body (some point of it within a tenth of the body's height of the body's box): a weapon
+            // in hand, a seat under her; not one the clip leaves lying away from her (a spear on the floor a metre
+            // off), nor one the bind pose lays out beside her
+            let g = 0.1 * hh;
+            let (bx, bz) = ((pct(&xs, 0.005) - g, pct(&xs, 0.995) + g), (pct(&zs, 0.005) - g, pct(&zs, 0.995) + g));
+            let (by0, by1) = (feet - g, top + g);
+            let mut parts: std::collections::BTreeMap<u32, (bool, Vec<DVec3>)> = std::collections::BTreeMap::new();
+            for (v, pi) in self.model_sample(8000).to_vec() {
+                // (a piece the clip shrinks to nothing is not there to frame)
+                if let (Some(j), Some(w)) = (self.mesh.joints.get(v as usize), self.mesh.weights.get(v as usize))
+                    && (0..4).all(|k| w[k] <= 0.0 || self.skin64.get(j[k] as usize).is_none_or(|m| m.x_axis.truncate().length() < 0.01))
+                {
+                    continue;
+                }
+                let p = self.skinned_position(v as usize);
+                let e = parts.entry(pi).or_default();
+                e.0 |= p.x >= bx.0 && p.x <= bx.1 && p.z >= bz.0 && p.z <= bz.1 && p.y >= by0 && p.y <= by1;
+                e.1.push(p);
+            }
+            let (mut mx, mut my, mut mz) = (Vec::new(), Vec::new(), Vec::new());
+            for p in parts.into_values().filter(|e| e.0).flat_map(|e| e.1) {
+                mx.push(p.x as f32);
+                my.push(p.y as f32);
+                mz.push(p.z as f32);
+            }
+            main_cluster(&mut mx, &mut my, &mut mz, self.height * 0.5);
+            for (k, s) in spread.iter_mut().enumerate() {
+                let (sx, cz) = (k as f64 * std::f64::consts::TAU / SPREAD_DIRS as f64).sin_cos();
+                *s = (0..mx.len()).map(|i| (mx[i] as f64 - center.0) * sx + (mz[i] as f64 - center.1) * cz).fold(0.0, f64::max);
+            }
+            let lo = my.iter().fold(f32::INFINITY, |a, &b| a.min(b)) as f64;
+            let hi = my.iter().fold(f32::NEG_INFINITY, |a, &b| a.max(b)) as f64;
+            if lo <= hi {
+                reach = (feet.min(lo), top.max(hi));
+            }
+            front = self.hips_turn();
+        }
         Landmarks {
             feet,
             knee,
@@ -1372,10 +1486,95 @@ impl Rig {
             chin,
             eyes,
             head_top,
-            top: top.max(head_top),
+            top,
             center,
             head: head.unwrap_or(DVec3::new(center.0, (chin + head_top) / 2.0, center.1)),
             height: hh,
+            spread,
+            reach,
+            front,
         }
+    }
+
+    /// The yaw the hips face in the current pose (the character faces +Z, yaw 0, at bind); None without hips or when
+    /// they point up or down.
+    fn hips_turn(&self) -> Option<f64> {
+        let p = self.pelvis_bone?;
+        let turn = self.world[p] * self.inverse_bind[p];
+        let f = turn.transform_vector3(DVec3::Z);
+        (f.x.hypot(f.z) >= 0.3).then(|| f.x.atan2(f.z))
+    }
+
+    /// `landmarks`, with the body's spread and reach taken over the whole current clip (sampled at 12 times), so a
+    /// framing built on them holds the model while it plays. The pose is put back as it was. Other games' rigs get
+    /// `landmarks` alone.
+    pub fn framing_landmarks(&mut self) -> Landmarks {
+        let mut l = self.landmarks();
+        let Some(clip) = self.clip.clone().filter(|c| self.zzz && c.duration >= 0.1) else { return l };
+        let (now, local, morph) = (self.time, self.local.clone(), self.morph_w.clone());
+        for i in 0..12 {
+            self.time = clip.duration * i as f32 / 12.0;
+            self.apply_pose();
+            let m = self.landmarks();
+            let (dx, dz) = (m.center.0 - l.center.0, m.center.1 - l.center.1);
+            for (k, s) in l.spread.iter_mut().enumerate() {
+                let (sx, cz) = (k as f64 * std::f64::consts::TAU / SPREAD_DIRS as f64).sin_cos();
+                *s = s.max(m.spread[k] + dx * sx + dz * cz);
+            }
+            l.reach = (l.reach.0.min(m.reach.0), l.reach.1.max(m.reach.1));
+        }
+        self.time = now;
+        self.local = local;
+        if !self.morphs.is_empty() {
+            self.set_morph_weights(morph);
+        }
+        self.update_world();
+        self.update_skin();
+        l
+    }
+}
+
+/// Keeps the main group of body points (x, y, z kept in step): sorted by distance from the middle point, the points
+/// past the first empty shell wider than `gap` go, when the ones before it are most of the body. ZZZ clips stage an
+/// agent away from parts they leave behind (Velina's fan a dozen metres below her in Main menu, Seed's scooter at
+/// the scene origin while she sits on the mech): those are not in the game's picture.
+fn main_cluster(xs: &mut Vec<f32>, ys: &mut Vec<f32>, zs: &mut Vec<f32>, gap: f64) {
+    let n = xs.len();
+    if n < 8 || !(gap > 0.0) {
+        return;
+    }
+    let mid = |a: &[f32]| {
+        let mut s = a.to_vec();
+        s.sort_by(|p, q| p.total_cmp(q));
+        s[s.len() / 2] as f64
+    };
+    let (mx, my, mz) = (mid(xs), mid(ys), mid(zs));
+    let d: Vec<f64> = (0..n).map(|i| DVec3::new(xs[i] as f64 - mx, ys[i] as f64 - my, zs[i] as f64 - mz).length()).collect();
+    let mut order: Vec<usize> = (0..n).collect();
+    order.sort_by(|&a, &b| d[a].total_cmp(&d[b]));
+    let Some(cut) = (n / 2..n - 1).find(|&k| d[order[k + 1]] - d[order[k]] > gap) else { return };
+    let keep: Vec<usize> = { let mut k = order[..=cut].to_vec(); k.sort_unstable(); k };
+    for a in [xs, ys, zs] {
+        *a = keep.iter().map(|&i| a[i]).collect();
+    }
+}
+#[cfg(test)]
+mod cluster_tests {
+    use super::main_cluster;
+
+    #[test]
+    fn a_far_group_is_left_out_and_a_whole_body_is_kept() {
+        // 40 body points within 1 of the origin, 10 far off (a piece a clip leaves behind)
+        let mut xs: Vec<f32> = (0..50).map(|i| if i < 40 { (i as f32 * 0.37).sin() } else { 50.0 + i as f32 * 0.01 }).collect();
+        let mut ys = vec![0.0f32; 50];
+        let mut zs = vec![0.0f32; 50];
+        main_cluster(&mut xs, &mut ys, &mut zs, 5.0);
+        assert_eq!((xs.len(), ys.len(), zs.len()), (40, 40, 40));
+        assert!(xs.iter().all(|x| x.abs() <= 1.0));
+        // one body, no gap: all kept, in order
+        let body: Vec<f32> = (0..30).map(|i| i as f32 * 0.1).collect();
+        let (mut xs, mut ys, mut zs) = (body.clone(), vec![0.0f32; 30], vec![0.0f32; 30]);
+        main_cluster(&mut xs, &mut ys, &mut zs, 5.0);
+        assert_eq!(xs, body);
     }
 }
