@@ -1226,9 +1226,6 @@ impl Scene {
     pub fn prepare_pipelines(&mut self, device: &wgpu::Device, msaa: u32) {
         let mut wanted = vec![(3u8, false, 1u8, msaa)];
         if let Some(m) = &self.model {
-            if self.toon {
-                wanted.push((4, false, 0, msaa));
-            }
             for p in &m.parts {
                 let ds = p.double_sided();
                 wanted.push((0, ds, p.blend_mode(), msaa));
@@ -1237,6 +1234,10 @@ impl Scene {
                 if self.toon {
                     wanted.push((7, ds, 0, 1));
                 }
+            }
+            if self.toon {
+                // outlines are back faces pushed out, so they always cull the front, two-sided part or not
+                wanted.push((4, false, 0, msaa));
             }
         }
         for (k, ds, b, s) in wanted {
@@ -1347,8 +1348,11 @@ impl Scene {
             }
             // anime shading's outlines
             if self.toon {
+                // one outline pipeline for every part: it culls front faces, which a two-sided part's pipeline would not
+                pass.set_pipeline(&self.pipelines[&(4, false, 0, msaa)]);
                 for p in m.parts.iter().filter(|p| p.visible && p.count > 0 && p.alpha != AlphaMode::Blend) {
-                    draw(&mut pass, p, 4, 0);
+                    pass.set_bind_group(2, &p.bind, &[]);
+                    pass.draw_indexed(p.start..p.start + p.count, 0, 0..1);
                 }
             }
             if let Some(first) = m.parts.first().filter(|_| ground) {
