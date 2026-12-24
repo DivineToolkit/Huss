@@ -80,13 +80,29 @@ fn render_with(cine: &RefCell<Cine>, l: &huss_zzz::mesh::Loaded, w: u32, h: u32,
         if std::env::var("CENSUS_FRAMING").is_ok() {
             for (i, p) in model.parts.iter().enumerate().filter(|(_, p)| p.visible) {
                 let s = p.start_index as usize;
-                let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
+                let (mut lo, mut hi) = (glam::DVec3::INFINITY, glam::DVec3::NEG_INFINITY);
                 for &v in model.indices.get(s..s + p.index_count as usize).unwrap_or(&[]) {
                     let q = rig.skinned_position(v as usize);
-                    lo = lo.min(q.x);
-                    hi = hi.max(q.x);
+                    lo = lo.min(q);
+                    hi = hi.max(q);
                 }
-                eprintln!("  part {i} {} x {lo:.0}..{hi:.0}", p.name);
+                eprintln!("  part {i} {} x {:.0}..{:.0} y {:.0}..{:.0} z {:.0}..{:.0}", p.name, lo.x, hi.x, lo.y, hi.y, lo.z, hi.z);
+                if std::env::var("CENSUS_BONES").is_ok() {
+                    let mut c: HashMap<usize, usize> = HashMap::new();
+                    for &v in model.indices.get(s..s + p.index_count as usize).unwrap_or(&[]) {
+                        let (j, w) = (model.joints[v as usize], model.weights[v as usize]);
+                        let k = (0..4).max_by(|&a, &b| w[a].total_cmp(&w[b])).unwrap_or(0);
+                        *c.entry(j[k] as usize).or_default() += 1;
+                    }
+                    let mut c: Vec<_> = c.into_iter().collect();
+                    c.sort_by(|a, b| b.1.cmp(&a.1));
+                    for (bn, cnt) in c.into_iter().take(3) {
+                        let mut chain = Vec::new();
+                        let mut q = Some(bn);
+                        while let Some(x) = q { chain.push(rig.bones[x].name.clone()); q = rig.bones[x].parent; }
+                        eprintln!("      {cnt} {}", chain.join(" < "));
+                    }
+                }
             }
             eprintln!("framing {:?} feet {:.1} top {:.1} reach {:?} center {:?} front {:?} spread {:?}", pose, lm.feet, lm.top, lm.reach, lm.center, lm.front.map(f64::to_degrees), lm.spread.map(|v| v.round()));
         }

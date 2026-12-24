@@ -178,3 +178,49 @@ fn video_pose_flows_into_the_idle() {
     let cam = shots::camera_at(shot("Push in").unwrap(), 2.0, 5.85, &s, &ShotOptions::default());
     assert!(cam.focus > 0.0 && cam.position.is_finite());
 }
+
+#[test]
+fn a_zzz_bodys_measure_leaves_out_props_and_parts_off_the_pelvis() {
+    // a ZZZ body (tube, 768 vertices, on the pelvis), a spear on the biped's prop bone under the hand (lying far
+    // below), a seat on a branch of its own off the root; only the body measures the body
+    let mut m = tube_model();
+    m.game = "zzz".into();
+    m.bones = vec![
+        Bone { name: "Bone_Root".into(), hash: 1, parent: -1, t: [0.0; 3], r: [0.0, 0.0, 0.0, 1.0], s: [1.0; 3] },
+        Bone { name: "Bip001 Pelvis".into(), hash: 2, parent: 0, t: [0.0, 60.0, 0.0], r: [0.0, 0.0, 0.0, 1.0], s: [1.0; 3] },
+        Bone { name: "Bip001 R Hand".into(), hash: 3, parent: 1, t: [20.0, 40.0, 0.0], r: [0.0, 0.0, 0.0, 1.0], s: [1.0; 3] },
+        Bone { name: "Bip001 Prop1".into(), hash: 4, parent: 2, t: [0.0; 3], r: [0.0, 0.0, 0.0, 1.0], s: [1.0; 3] },
+        Bone { name: "Ctr_Wp_Pole_01".into(), hash: 5, parent: 3, t: [0.0; 3], r: [0.0, 0.0, 0.0, 1.0], s: [1.0; 3] },
+        Bone { name: "Seat_Root".into(), hash: 6, parent: 0, t: [0.0; 3], r: [0.0, 0.0, 0.0, 1.0], s: [1.0; 3] },
+    ];
+    for w in m.joints.iter_mut() {
+        *w = [1, 2, 0, 0];
+    }
+    let body = m.positions.len() as u32;
+    let mut extra = |bone: u16, y: f32, m: &mut Model| {
+        let s = m.positions.len() as u32;
+        for k in 0..60 {
+            m.positions.push([k as f32, y - k as f32, 0.0]);
+            m.normals.push([0.0, 0.0, 1.0]);
+            m.joints.push([bone, 0, 0, 0]);
+            m.weights.push([1.0, 0.0, 0.0, 0.0]);
+        }
+        let first = m.indices.len() as u32;
+        for k in 0..58 {
+            m.indices.extend([s + k, s + k + 1, s + k + 2]);
+        }
+        m.parts.push(Part { name: "piece".into(), start_index: first, index_count: 58 * 3, vertex_count: 60, visible: true, ..Default::default() });
+    };
+    extra(4, -300.0, &mut m);
+    extra(5, -600.0, &mut m);
+    let mut rig = Rig::new(&m);
+    let sample = rig.body_sample(100_000).to_vec();
+    assert_eq!(sample.len(), body as usize);
+    assert!(sample.iter().all(|&v| v < body));
+    let l = rig.landmarks();
+    assert!(l.feet > -1.0 && l.top < 120.0, "feet {} top {}", l.feet, l.top);
+    // another game's rig keeps the old rule: only bones named for a weapon are left out
+    m.game = String::new();
+    let mut rig = Rig::new(&m);
+    assert_eq!(rig.body_sample(100_000).len(), body as usize + 120);
+}

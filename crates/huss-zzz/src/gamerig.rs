@@ -975,6 +975,11 @@ const PARKED_BELOW: f32 = 60.0;
 
 /// Each bone's world position in a clip's first frame (the rest where the clip leaves a channel alone).
 pub fn first_frame(c: &Clip, rig: &GameRig) -> Vec<[f64; 3]> {
+    first_frame_world(c, rig).iter().map(|w| [w[12], w[13], w[14]]).collect()
+}
+
+/// Each bone's world matrix on a clip's first frame (the rest pose for bones it does not key).
+fn first_frame_world(c: &Clip, rig: &GameRig) -> Vec<M> {
     let mut world: Vec<M> = Vec::with_capacity(rig.bones.len());
     for b in &rig.bones {
         let s = c.track_of(b.hash).map(|k| c.sample(k, 0.0)).unwrap_or_default();
@@ -987,7 +992,7 @@ pub fn first_frame(c: &Clip, rig: &GameRig) -> Vec<[f64; 3]> {
         };
         world.push(w);
     }
-    world.iter().map(|w| [w[12], w[13], w[14]]).collect()
+    world
 }
 
 /// What a clip parks under the floor is out of sight in the game (Seed's mech below the city while she idles): the
@@ -1026,8 +1031,9 @@ fn parked_out_of_sight(clips: &mut [Clip], rig: &GameRig) {
 /// leave the seat where the bind pose lays it out beside her; Astra's main-menu clip stands the staff a metre off,
 /// half under the floor) does not stage it, so there it shrinks to nothing, as `parked_out_of_sight` hides what a
 /// clip parks under the floor. The piece's branch: from each bone it skins on, up to the last parent that is not the
-/// body (the biped's pelvis, what hangs under it, and the nodes above it). On the body: where its branch starts lies
-/// in the box of the body's bones (grown by 15% of its height) in the clip's first frame.
+/// body (the biped's pelvis, what hangs under it, and the nodes above it). On the body: most of the piece, skinned on
+/// the clip's first frame, lies in the box of the body's bones (grown by 15% of its height); the branch's own root
+/// can stay on the floor under a seat she sits on.
 fn unstaged_out_of_sight(clips: &mut [Clip], rig: &GameRig, stage: &[String]) {
     let Some(pelvis) = biped(&rig.bones, "pelvis") else { return };
     let n = rig.bones.len();
@@ -1067,8 +1073,11 @@ fn unstaged_out_of_sight(clips: &mut [Clip], rig: &GameRig, stage: &[String]) {
         return;
     }
     let gone = |h: u32| Track { bone_hash: h, s: Keys { times: vec![0.0], values: vec![[1e-4; 3]] }, ..Default::default() };
+    let unbind: Vec<M> = first_frame_world(&Clip::default(), rig).iter().map(inverse).collect();
+    let staged: Vec<&RigMesh> = rig.meshes.iter().filter(|m| stage.contains(&m.name)).collect();
     for c in clips.iter_mut() {
-        let at = first_frame(c, rig);
+        let world = first_frame_world(c, rig);
+        let at: Vec<[f64; 3]> = world.iter().map(|w| [w[12], w[13], w[14]]).collect();
         let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
         for i in (0..n).filter(|&i| body[i]) {
             for k in 0..3 {
@@ -1077,7 +1086,22 @@ fn unstaged_out_of_sight(clips: &mut [Clip], rig: &GameRig, stage: &[String]) {
             }
         }
         let g = 0.15 * (hi[1] - lo[1]).max(0.0);
-        let on_body = tops.iter().any(|&t| (0..3).all(|k| at[t][k] >= lo[k] - g && at[t][k] <= hi[k] + g));
+        let (mut inside, mut all) = (0usize, 0usize);
+        for m in &staged {
+            for (v, s) in m.skin.iter().enumerate().step_by(8) {
+                let p = m.positions[v].map(f64::from);
+                let mut q = [0.0; 3];
+                for &(b, w) in s.iter().filter(|(b, _)| (*b as usize) < n) {
+                    let k = mul(&world[b as usize], &unbind[b as usize]);
+                    for (r, x) in xform(&k, p).into_iter().enumerate() {
+                        q[r] += w as f64 * x;
+                    }
+                }
+                all += 1;
+                inside += (0..3).all(|k| q[k] >= lo[k] - g && q[k] <= hi[k] + g) as usize;
+            }
+        }
+        let on_body = inside * 2 >= all.max(1);
         if on_body {
             continue;
         }
@@ -2862,6 +2886,44 @@ mod tests {
         assert!(hidden(&clips[0], 2));
         assert!(!hidden(&clips[0], 3) && !hidden(&clips[0], 1));
         assert!(!hidden(&clips[1], 2));
+    }
+    #[test]
+    fn a_staged_piece_shows_where_the_clip_brings_it_onto_the_body() {
+        // a seat on a branch of its own off the root (its root bone on the floor), laid out beside her at bind; the
+        // "sit" clip brings it under her (its root still on the floor, under her feet and out of the box), the "story" clip
+        // leaves it beside her
+        let mut r = rig(Vec::new());
+        r.bones = vec![
+            bone("Root", -1, [0.0; 3]),
+            bone("Bip001 Pelvis", 0, [0.0, 60.0, 0.0]),
+            bone("Bip001 Foot", 1, [0.0, -20.0, 0.0]),
+            bone("Bip001 Head", 1, [0.0, 50.0, 0.0]),
+            bone("Seat_Root", 0, [-70.0, 0.0, 0.0]),
+            bone("Seat_Top", 4, [0.0, 50.0, 0.0]),
+            bone("Bip001 L Hand", 1, [30.0, 0.0, 0.0]),
+            bone("Bip001 R Hand", 1, [-30.0, 0.0, 0.0]),
+        ];
+        let positions: Vec<[f32; 3]> = (0..16).map(|i| [-70.0 + (i % 4) as f32 * 5.0, 5.0 + (i / 4) as f32 * 10.0, 0.0]).collect();
+        let skin = (0..16).map(|i| vec![(if i < 8 { 4 } else { 5 }, 1.0)]).collect();
+        r.meshes = vec![RigMesh { name: "Seat".into(), positions, skin, ..Default::default() }];
+        let under = Track { bone_hash: r.bones[4].hash, t: Keys { times: vec![0.0], values: vec![[0.0, 0.0, 0.0]] }, ..Default::default() };
+        let mut clips = vec![
+            Clip { name: "sit".into(), duration: 1.0, fps: 30.0, tracks: vec![under], ..Default::default() },
+            Clip { name: "story".into(), duration: 1.0, fps: 30.0, ..Default::default() },
+        ];
+        // she sits: her feet 20 up, the seat's root 20 under them
+        clips[0].tracks.push(Track { bone_hash: r.bones[1].hash, t: Keys { times: vec![0.0], values: vec![[0.0, 70.0, 0.0]] }, ..Default::default() });
+        clips[0].tracks.push(Track { bone_hash: r.bones[2].hash, t: Keys { times: vec![0.0], values: vec![[0.0, -50.0, 0.0]] }, ..Default::default() });
+        clips[0].tracks.sort_by_key(|t| t.bone_hash);
+        unstaged_out_of_sight(&mut clips, &r, &["Seat".into()]);
+        let hidden = |c: &Clip| c.track_of(r.bones[4].hash).and_then(|k| c.sample(k, 0.0).s).is_some_and(|s| s[0] < 0.01);
+        assert!(!hidden(&clips[0]));
+        assert!(hidden(&clips[1]));
+        // a piece nobody stages is left alone
+        let mut story = vec![clips[1].clone()];
+        story[0].tracks.clear();
+        unstaged_out_of_sight(&mut story, &r, &[]);
+        assert!(!hidden(&story[0]));
     }
     #[test]
     fn a_renderer_placed_off_the_body_is_found_against_the_common_placement() {

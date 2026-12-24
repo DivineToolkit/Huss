@@ -218,7 +218,7 @@ pub struct Rig {
     refined: bool,
     sample_cache: Option<(Vec<bool>, Vec<u32>)>,
     /// `model_sample`'s, the same way.
-    model_cache: Option<(Vec<bool>, Vec<u32>)>,
+    model_cache: Option<(Vec<bool>, Vec<(u32, u32)>)>,
     scratch: Vec<[f32; 10]>,
 
     /// Blend shapes (face expressions), their current weights, and the first vertex plus bind
@@ -1279,8 +1279,16 @@ impl Rig {
             return &self.sample_cache.as_ref().unwrap().1;
         }
         let nv = self.mesh.positions.len();
-        // a held weapon (ZZZ's swords on "Skn_R_Wpn_01" and the like) reaches past the body: it is no measure of it
-        let weapon: Vec<bool> = self.bones.iter().map(|b| { let l = b.name.to_lowercase(); l.contains("wpn") || l.contains("weapon") }).collect();
+        // a held weapon (ZZZ's swords on "Skn_R_Wpn_01" and the like, or whatever hangs off a biped's prop bone,
+        // "Bip001 Prop1", ZZZ) reaches past the body: it is no measure of it
+        let zzz = self.zzz;
+        let own: Vec<bool> = self.bones.iter().map(|b| {
+            let l = b.name.to_lowercase();
+            l.contains("wpn") || l.contains("weapon") || zzz && l.split(' ').any(|w| w.strip_prefix("prop").is_some_and(|d| !d.is_empty() && d.bytes().all(|c| c.is_ascii_digit())))
+        }).collect();
+        let weapon: Vec<bool> = (0..self.bones.len())
+            .map(|b| std::iter::successors(Some(b), |&x| self.bones[x].parent.filter(|_| zzz)).take(self.bones.len()).any(|x| own[x]))
+            .collect();
         let held = |v: usize| self.mesh.joints.get(v).zip(self.mesh.weights.get(v)).is_some_and(|(j, w)| {
             let k = (0..4).max_by(|&a, &c| w[a].total_cmp(&w[c])).unwrap_or(0);
             w[k] > 0.0 && weapon.get(j[k] as usize).copied().unwrap_or(false)
@@ -1310,27 +1318,41 @@ impl Rig {
         if list.is_empty() {
             list = pick(&|_| true);
         }
+        // ZZZ: the body is what hangs under the pelvis; a prop on a branch of its own (a weapon with its own bones, a
+        // mech, a seat) is no measure of it either, wherever a clip puts it (kept when most of the model is such)
+        if let Some(pelvis) = self.pelvis_bone.filter(|_| self.zzz) {
+            let under = |b: usize| std::iter::successors(Some(b), |&x| self.bones[x].parent).take(self.bones.len()).any(|x| x == pelvis);
+            let body: Vec<bool> = (0..self.bones.len()).map(under).collect();
+            let on_body = |v: u32| self.mesh.joints.get(v as usize).zip(self.mesh.weights.get(v as usize)).is_none_or(|(j, w)| {
+                let k = (0..4).max_by(|&a, &c| w[a].total_cmp(&w[c])).unwrap_or(0);
+                body.get(j[k] as usize).copied().unwrap_or(true)
+            });
+            let kept: Vec<u32> = list.iter().copied().filter(|&v| on_body(v)).collect();
+            if kept.len() * 2 >= list.len() {
+                list = kept;
+            }
+        }
         let step = list.len().div_ceil(max.max(1)).max(1);
         let sample: Vec<u32> = list.into_iter().step_by(step).collect();
         self.sample_cache = Some((key, sample));
         &self.sample_cache.as_ref().unwrap().1
     }
 
-    /// Vertex indices of the whole visible model (effects left out, held weapons in), at most `max`, evenly spread:
-    /// what a framing of the whole model has to hold.
-    pub fn model_sample(&mut self, max: usize) -> &[u32] {
+    /// Vertex indices of the whole visible model (effects left out, held weapons in), at most `max`, evenly spread,
+    /// each with its part: what a framing of the whole model has to hold.
+    pub fn model_sample(&mut self, max: usize) -> &[(u32, u32)] {
         let key: Vec<bool> = self.parts.iter().map(|p| p.visible && !p.is_effect).collect();
         if self.model_cache.as_ref().is_none_or(|(k, _)| *k != key) {
             let nv = self.mesh.positions.len();
             let mut seen = vec![false; nv];
             let mut list = Vec::new();
-            for p in self.parts.iter().filter(|p| p.visible && !p.is_effect) {
+            for (pi, p) in self.parts.iter().enumerate().filter(|(_, p)| p.visible && !p.is_effect) {
                 let s = (p.start_index as usize).min(self.mesh.indices.len());
                 let e = (s + p.index_count as usize).min(self.mesh.indices.len());
                 for &v in &self.mesh.indices[s..e] {
                     if (v as usize) < nv && !seen[v as usize] {
                         seen[v as usize] = true;
-                        list.push(v);
+                        list.push((v, pi as u32));
                     }
                 }
             }
@@ -1418,9 +1440,15 @@ impl Rig {
         let mut reach = (feet, top);
         let mut front = None;
         if self.zzz {
-            // the whole model (held weapons too) in its main group: how far it reaches each way
-            let (mut mx, mut my, mut mz) = (Vec::new(), Vec::new(), Vec::new());
-            for v in self.model_sample(8000).to_vec() {
+            // the whole model (held weapons too) in its main group: how far it reaches each way. A part counts when
+            // it touches the body (some point of it within a tenth of the body's height of the body's box): a weapon
+            // in hand, a seat under her; not one the clip leaves lying away from her (a spear on the floor a metre
+            // off), nor one the bind pose lays out beside her
+            let g = 0.1 * hh;
+            let (bx, bz) = ((pct(&xs, 0.005) - g, pct(&xs, 0.995) + g), (pct(&zs, 0.005) - g, pct(&zs, 0.995) + g));
+            let (by0, by1) = (feet - g, top + g);
+            let mut parts: std::collections::BTreeMap<u32, (bool, Vec<DVec3>)> = std::collections::BTreeMap::new();
+            for (v, pi) in self.model_sample(8000).to_vec() {
                 // (a piece the clip shrinks to nothing is not there to frame)
                 if let (Some(j), Some(w)) = (self.mesh.joints.get(v as usize), self.mesh.weights.get(v as usize))
                     && (0..4).all(|k| w[k] <= 0.0 || self.skin64.get(j[k] as usize).is_none_or(|m| m.x_axis.truncate().length() < 0.01))
@@ -1428,6 +1456,12 @@ impl Rig {
                     continue;
                 }
                 let p = self.skinned_position(v as usize);
+                let e = parts.entry(pi).or_default();
+                e.0 |= p.x >= bx.0 && p.x <= bx.1 && p.z >= bz.0 && p.z <= bz.1 && p.y >= by0 && p.y <= by1;
+                e.1.push(p);
+            }
+            let (mut mx, mut my, mut mz) = (Vec::new(), Vec::new(), Vec::new());
+            for p in parts.into_values().filter(|e| e.0).flat_map(|e| e.1) {
                 mx.push(p.x as f32);
                 my.push(p.y as f32);
                 mz.push(p.z as f32);
