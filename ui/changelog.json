@@ -1,5 +1,14 @@
 [
   {
+    "version": "2.0.5",
+    "date": "2026-12-24",
+    "items": [
+      "Thumbnail: the Showcase style has a new look. A warm fade to black, a close-up and a second shot, soft light streaks, and a gold script title with \"as <skin>\" under it.",
+      "Showcase: turn each shot, change the title glow and colours, and use your own picture as the light.",
+      "Lighting: a new Anime shading option for every skin, with an edge line and an outline. Off by default."
+    ]
+  },
+  {
     "version": "2.0.4",
     "date": "2026-12-21",
     "items": [
