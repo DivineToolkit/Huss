@@ -139,7 +139,7 @@ fn skin_matrices_are_world_times_inverse_bind() {
 
 #[test]
 fn framing_and_angles() {
-    let l = Landmarks { feet: 0.0, knee: 50.0, pelvis: 95.0, chest: 125.0, chin: 155.0, eyes: 175.0, head_top: 190.0, top: 200.0, center: (0.0, 0.0), head: DVec3::new(0.0, 172.0, 3.0), height: 190.0 };
+    let l = Landmarks::plain(0.0, 50.0, 95.0, 125.0, 155.0, 175.0, 190.0, 200.0, (0.0, 0.0), DVec3::new(0.0, 172.0, 3.0), 190.0);
     let bounds = (DVec3::new(-40.0, -10.0, -20.0), DVec3::new(40.0, 210.0, 20.0));
     let fov = framing::fov_of_focal(70.0);
     let full = frame_shot("Full body", &l, bounds, fov, 4.0 / 5.0, None);

@@ -854,6 +854,10 @@ pub fn load_clips(dir: &Path, rig: &GameRig) -> (Vec<Clip>, Vec<String>) {
     }
     weapon_in_use(&mut clips, rig);
     parked_out_of_sight(&mut clips, rig);
+    let agent = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    if let Some(p) = crate::replay::prefab::entry(&agent) {
+        unstaged_out_of_sight(&mut clips, rig, &p.stage);
+    }
     keep_resized_bones(&mut clips, rig);
     // the face expressions ("Facial" clips) hold the body in its rest pose: the game plays them over the
     // body's own clip, so here they keep only the head and what hangs on it, and take the idle for the rest
@@ -1009,6 +1013,78 @@ fn parked_out_of_sight(clips: &mut [Clip], rig: &GameRig) {
                     t.t = g.t;
                     t.s = g.s;
                 }
+                None => c.tracks.push(gone(h)),
+            }
+        }
+        c.tracks.sort_by_key(|t| t.bone_hash);
+    }
+}
+
+/// A piece the agent screen brings out though its prefab keeps it off (`prefab::Prefab::stage`: Norma's mech seat,
+/// Astra's staff) shows in a clip that brings it onto the body (her agent-screen and signal-search clips sit her on the
+/// seat, put the staff in Astra's hand). A clip that leaves it away from the body (Norma's story and main-menu clips
+/// leave the seat where the bind pose lays it out beside her; Astra's main-menu clip stands the staff a metre off,
+/// half under the floor) does not stage it, so there it shrinks to nothing, as `parked_out_of_sight` hides what a
+/// clip parks under the floor. The piece's branch: from each bone it skins on, up to the last parent that is not the
+/// body (the biped's pelvis, what hangs under it, and the nodes above it). On the body: where its branch starts lies
+/// in the box of the body's bones (grown by 15% of its height) in the clip's first frame.
+fn unstaged_out_of_sight(clips: &mut [Clip], rig: &GameRig, stage: &[String]) {
+    let Some(pelvis) = biped(&rig.bones, "pelvis") else { return };
+    let n = rig.bones.len();
+    // under the pelvis (bones come parents first), and the pelvis's own line up to the root
+    let mut body = vec![false; n];
+    body[pelvis] = true;
+    for i in 0..n {
+        if let Ok(p) = usize::try_from(rig.bones[i].parent) && p < i && body[p] {
+            body[i] = true;
+        }
+    }
+    let mut above = vec![false; n];
+    let mut b = rig.bones[pelvis].parent;
+    while let Ok(p) = usize::try_from(b) {
+        above[p] = true;
+        b = rig.bones[p].parent;
+    }
+    let mut tops: Vec<usize> = Vec::new();
+    for m in rig.meshes.iter().filter(|m| stage.contains(&m.name)) {
+        for (b, _) in m.skin.iter().flatten().filter(|(_, w)| *w > 0.0) {
+            let mut t = *b as usize;
+            if t >= n || body[t] || above[t] {
+                continue;
+            }
+            while let Ok(p) = usize::try_from(rig.bones[t].parent) {
+                if body[p] || above[p] {
+                    break;
+                }
+                t = p;
+            }
+            if !tops.contains(&t) {
+                tops.push(t);
+            }
+        }
+    }
+    if tops.is_empty() {
+        return;
+    }
+    let gone = |h: u32| Track { bone_hash: h, s: Keys { times: vec![0.0], values: vec![[1e-4; 3]] }, ..Default::default() };
+    for c in clips.iter_mut() {
+        let at = first_frame(c, rig);
+        let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
+        for i in (0..n).filter(|&i| body[i]) {
+            for k in 0..3 {
+                lo[k] = lo[k].min(at[i][k]);
+                hi[k] = hi[k].max(at[i][k]);
+            }
+        }
+        let g = 0.15 * (hi[1] - lo[1]).max(0.0);
+        let on_body = tops.iter().any(|&t| (0..3).all(|k| at[t][k] >= lo[k] - g && at[t][k] <= hi[k] + g));
+        if on_body {
+            continue;
+        }
+        for &t in &tops {
+            let h = rig.bones[t].hash;
+            match c.tracks.iter_mut().find(|x| x.bone_hash == h) {
+                Some(x) => x.s = gone(h).s,
                 None => c.tracks.push(gone(h)),
             }
         }

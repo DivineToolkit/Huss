@@ -39,13 +39,22 @@ pub struct Prefab {
     /// without battle-only parts (Remielle's cannons, Astra's weapon, effect meshes). None: no such prefab.
     #[serde(default)]
     pub show: Option<Vec<String>>,
+    /// The pieces the agent screen brings out though its prefab keeps their renderer off (Norma's mech seat, which
+    /// her screen clips put under her): staged by the screen's own clip (scripts/zzz-prefab-ui.py). Drawn, and shown
+    /// in the poses whose clip brings them out (`gamerig::unstaged_out_of_sight`).
+    #[serde(default)]
+    pub stage: Vec<String>,
 }
 
 impl Prefab {
-    /// Whether the game draws renderer `r` when it shows the agent: on in the battle prefab, and in the agent-screen
-    /// prefab when there is one.
+    /// Whether the game draws renderer `r` when it shows the agent: on in the agent-screen prefab when there is one
+    /// (that prefab alone says what the screen shows: it turns on pieces the battle prefab keeps off, Rina's dolls,
+    /// Lucy's and Vivian's screen weapons, and off battle-only ones), else on in the battle prefab.
     pub fn drawn(&self, r: &Renderer) -> bool {
-        r.active && self.show.as_ref().is_none_or(|s| s.iter().any(|g| g == &r.go))
+        match &self.show {
+            Some(s) => s.iter().chain(&self.stage).any(|g| g == &r.go),
+            None => r.active,
+        }
     }
 }
 
@@ -167,5 +176,28 @@ mod tests {
         let r = |g: &str| p.renderers.iter().find(|r| r.go == g).unwrap();
         assert!(r("Remielle_Cannon_L_01").active && !p.drawn(r("Remielle_Cannon_L_01")));
         assert!(p.drawn(r("Remielle_Origin_Body_1")) && p.drawn(r("Remielle_Wings")) && p.drawn(r("Remielle_Hair")));
+    }
+
+    #[test]
+    fn the_agent_screen_shows_what_its_own_prefab_turns_on() {
+        // Rina's dolls are off in her battle prefab (the fight brings them in) and on in her agent-screen prefab
+        let p = entry("Rina").unwrap();
+        let r = |g: &str| p.renderers.iter().find(|r| r.go == g).unwrap();
+        assert!(!r("Rina_Anastacia_High").active && p.drawn(r("Rina_Anastacia_High")));
+        assert!(!p.drawn(r("Rina_Anastacia_Low")));
+        // Vivian's screen weapon replaces her battle one
+        let v = entry("Vivian").unwrap();
+        let w = |g: &str| v.renderers.iter().find(|r| r.go == g).unwrap();
+        assert!(v.drawn(w("Vivian_Weapon_01")) && !v.drawn(w("Vivian_Weapon_03")));
+        // Norma's mech seat: off in both prefabs, brought under her by her agent-screen clip
+        let n = entry("Norma").unwrap();
+        let x = |g: &str| n.renderers.iter().find(|r| r.go == g).unwrap();
+        assert!(n.drawn(x("Norma_Weapon01")) && n.drawn(x("Norma_Weapon03_1")) && !n.drawn(x("Norma_Weapon07")));
+        // Astra's staff: held back in her agent-screen prefab, in her hand in its clip (as mod previews taken on that
+        // screen show), with the CD her battle prefab draws on it and not the one it keeps off
+        let a = entry("Astra").unwrap();
+        let y = |g: &str| a.renderers.iter().find(|r| r.go == g).unwrap();
+        assert!(a.drawn(y("Astra_Weapon")) && a.drawn(y("Astra_WeaponCD_1")) && !a.drawn(y("Astra_WeaponCD_2")));
+        assert!(!a.drawn(y("Astra_Sunglasses")) && !a.drawn(y("Astra_Compact")));
     }
 }

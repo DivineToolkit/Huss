@@ -140,6 +140,24 @@ pub struct Landmarks {
     pub head: DVec3,
     /// feet to head top.
     pub height: f64,
+    /// How far the body reaches from `center` along SPREAD_DIRS directions in the ground plane (direction k is the
+    /// yaw k * 22.5°, the way the camera's turn is counted). Zero when not measured (only ZZZ rigs measure it).
+    pub spread: [f64; SPREAD_DIRS],
+    /// Lowest and highest point of the whole model (held weapons in) over the clip (`feet` / `top` when not measured).
+    pub reach: (f64, f64),
+    /// The yaw the hips face (0: the way the character faces at bind). Only ZZZ rigs measure it.
+    pub front: Option<f64>,
+}
+
+/// Directions `Landmarks::spread` is measured along.
+pub const SPREAD_DIRS: usize = 16;
+
+impl Landmarks {
+    /// Plain landmarks: no spread, reach or turn measured.
+    #[allow(clippy::too_many_arguments)]
+    pub fn plain(feet: f64, knee: f64, pelvis: f64, chest: f64, chin: f64, eyes: f64, head_top: f64, top: f64, center: (f64, f64), head: DVec3, height: f64) -> Self {
+        Self { feet, knee, pelvis, chest, chin, eyes, head_top, top, center, head, height, spread: [0.0; SPREAD_DIRS], reach: (feet, top), front: None }
+    }
 }
 
 pub struct Rig {
@@ -199,6 +217,8 @@ pub struct Rig {
     fine_nor: Vec<[f32; 3]>,
     refined: bool,
     sample_cache: Option<(Vec<bool>, Vec<u32>)>,
+    /// `model_sample`'s, the same way.
+    model_cache: Option<(Vec<bool>, Vec<u32>)>,
     scratch: Vec<[f32; 10]>,
 
     /// Blend shapes (face expressions), their current weights, and the first vertex plus bind
@@ -481,6 +501,7 @@ impl Rig {
             fine_nor: Vec::new(),
             refined: false,
             sample_cache: None,
+            model_cache: None,
             scratch: Vec::new(),
             morph_by_hash: model.morphs.iter().enumerate().map(|(i, m)| (m.hash, i)).collect(),
             morph_w: vec![0.0; model.morphs.len()],
@@ -1295,6 +1316,30 @@ impl Rig {
         &self.sample_cache.as_ref().unwrap().1
     }
 
+    /// Vertex indices of the whole visible model (effects left out, held weapons in), at most `max`, evenly spread:
+    /// what a framing of the whole model has to hold.
+    pub fn model_sample(&mut self, max: usize) -> &[u32] {
+        let key: Vec<bool> = self.parts.iter().map(|p| p.visible && !p.is_effect).collect();
+        if self.model_cache.as_ref().is_none_or(|(k, _)| *k != key) {
+            let nv = self.mesh.positions.len();
+            let mut seen = vec![false; nv];
+            let mut list = Vec::new();
+            for p in self.parts.iter().filter(|p| p.visible && !p.is_effect) {
+                let s = (p.start_index as usize).min(self.mesh.indices.len());
+                let e = (s + p.index_count as usize).min(self.mesh.indices.len());
+                for &v in &self.mesh.indices[s..e] {
+                    if (v as usize) < nv && !seen[v as usize] {
+                        seen[v as usize] = true;
+                        list.push(v);
+                    }
+                }
+            }
+            let step = list.len().div_ceil(max.max(1)).max(1);
+            self.model_cache = Some((key, list.into_iter().step_by(step).collect()));
+        }
+        &self.model_cache.as_ref().unwrap().1
+    }
+
     /// Reference body every framing is designed on (Pool Party Briar), heights from feet (0) to head top (1).
     pub const REF_KNEE: f64 = 0.332;
     pub const REF_PELVIS: f64 = 0.616;
@@ -1317,6 +1362,10 @@ impl Rig {
             ys.push(p.y as f32);
             zs.push(p.z as f32);
         }
+        if self.zzz {
+            main_cluster(&mut xs, &mut ys, &mut zs, self.height * 0.5);
+        }
+        let n = xs.len();
         let pct = |arr: &[f32], q: f64| -> f64 {
             if arr.is_empty() {
                 return f64::NAN;
@@ -1364,6 +1413,37 @@ impl Rig {
         let chest = pelvis + (chin - pelvis) * ((Self::REF_CHEST - Self::REF_PELVIS) / (Self::REF_CHIN - Self::REF_PELVIS));
         let knee = feet + (pelvis - feet) * (Self::REF_KNEE / Self::REF_PELVIS);
         let eyes = chin + (head_top - chin) * ((Self::REF_EYES - Self::REF_CHIN) / (1.0 - Self::REF_CHIN));
+        let top = top.max(head_top);
+        let mut spread = [0.0; SPREAD_DIRS];
+        let mut reach = (feet, top);
+        let mut front = None;
+        if self.zzz {
+            // the whole model (held weapons too) in its main group: how far it reaches each way
+            let (mut mx, mut my, mut mz) = (Vec::new(), Vec::new(), Vec::new());
+            for v in self.model_sample(8000).to_vec() {
+                // (a piece the clip shrinks to nothing is not there to frame)
+                if let (Some(j), Some(w)) = (self.mesh.joints.get(v as usize), self.mesh.weights.get(v as usize))
+                    && (0..4).all(|k| w[k] <= 0.0 || self.skin64.get(j[k] as usize).is_none_or(|m| m.x_axis.truncate().length() < 0.01))
+                {
+                    continue;
+                }
+                let p = self.skinned_position(v as usize);
+                mx.push(p.x as f32);
+                my.push(p.y as f32);
+                mz.push(p.z as f32);
+            }
+            main_cluster(&mut mx, &mut my, &mut mz, self.height * 0.5);
+            for (k, s) in spread.iter_mut().enumerate() {
+                let (sx, cz) = (k as f64 * std::f64::consts::TAU / SPREAD_DIRS as f64).sin_cos();
+                *s = (0..mx.len()).map(|i| (mx[i] as f64 - center.0) * sx + (mz[i] as f64 - center.1) * cz).fold(0.0, f64::max);
+            }
+            let lo = my.iter().fold(f32::INFINITY, |a, &b| a.min(b)) as f64;
+            let hi = my.iter().fold(f32::NEG_INFINITY, |a, &b| a.max(b)) as f64;
+            if lo <= hi {
+                reach = (feet.min(lo), top.max(hi));
+            }
+            front = self.hips_turn();
+        }
         Landmarks {
             feet,
             knee,
@@ -1372,10 +1452,95 @@ impl Rig {
             chin,
             eyes,
             head_top,
-            top: top.max(head_top),
+            top,
             center,
             head: head.unwrap_or(DVec3::new(center.0, (chin + head_top) / 2.0, center.1)),
             height: hh,
+            spread,
+            reach,
+            front,
         }
+    }
+
+    /// The yaw the hips face in the current pose (the character faces +Z, yaw 0, at bind); None without hips or when
+    /// they point up or down.
+    fn hips_turn(&self) -> Option<f64> {
+        let p = self.pelvis_bone?;
+        let turn = self.world[p] * self.inverse_bind[p];
+        let f = turn.transform_vector3(DVec3::Z);
+        (f.x.hypot(f.z) >= 0.3).then(|| f.x.atan2(f.z))
+    }
+
+    /// `landmarks`, with the body's spread and reach taken over the whole current clip (sampled at 12 times), so a
+    /// framing built on them holds the model while it plays. The pose is put back as it was. Other games' rigs get
+    /// `landmarks` alone.
+    pub fn framing_landmarks(&mut self) -> Landmarks {
+        let mut l = self.landmarks();
+        let Some(clip) = self.clip.clone().filter(|c| self.zzz && c.duration >= 0.1) else { return l };
+        let (now, local, morph) = (self.time, self.local.clone(), self.morph_w.clone());
+        for i in 0..12 {
+            self.time = clip.duration * i as f32 / 12.0;
+            self.apply_pose();
+            let m = self.landmarks();
+            let (dx, dz) = (m.center.0 - l.center.0, m.center.1 - l.center.1);
+            for (k, s) in l.spread.iter_mut().enumerate() {
+                let (sx, cz) = (k as f64 * std::f64::consts::TAU / SPREAD_DIRS as f64).sin_cos();
+                *s = s.max(m.spread[k] + dx * sx + dz * cz);
+            }
+            l.reach = (l.reach.0.min(m.reach.0), l.reach.1.max(m.reach.1));
+        }
+        self.time = now;
+        self.local = local;
+        if !self.morphs.is_empty() {
+            self.set_morph_weights(morph);
+        }
+        self.update_world();
+        self.update_skin();
+        l
+    }
+}
+
+/// Keeps the main group of body points (x, y, z kept in step): sorted by distance from the middle point, the points
+/// past the first empty shell wider than `gap` go, when the ones before it are most of the body. ZZZ clips stage an
+/// agent away from parts they leave behind (Velina's fan a dozen metres below her in Main menu, Seed's scooter at
+/// the scene origin while she sits on the mech): those are not in the game's picture.
+fn main_cluster(xs: &mut Vec<f32>, ys: &mut Vec<f32>, zs: &mut Vec<f32>, gap: f64) {
+    let n = xs.len();
+    if n < 8 || !(gap > 0.0) {
+        return;
+    }
+    let mid = |a: &[f32]| {
+        let mut s = a.to_vec();
+        s.sort_by(|p, q| p.total_cmp(q));
+        s[s.len() / 2] as f64
+    };
+    let (mx, my, mz) = (mid(xs), mid(ys), mid(zs));
+    let d: Vec<f64> = (0..n).map(|i| DVec3::new(xs[i] as f64 - mx, ys[i] as f64 - my, zs[i] as f64 - mz).length()).collect();
+    let mut order: Vec<usize> = (0..n).collect();
+    order.sort_by(|&a, &b| d[a].total_cmp(&d[b]));
+    let Some(cut) = (n / 2..n - 1).find(|&k| d[order[k + 1]] - d[order[k]] > gap) else { return };
+    let keep: Vec<usize> = { let mut k = order[..=cut].to_vec(); k.sort_unstable(); k };
+    for a in [xs, ys, zs] {
+        *a = keep.iter().map(|&i| a[i]).collect();
+    }
+}
+#[cfg(test)]
+mod cluster_tests {
+    use super::main_cluster;
+
+    #[test]
+    fn a_far_group_is_left_out_and_a_whole_body_is_kept() {
+        // 40 body points within 1 of the origin, 10 far off (a piece a clip leaves behind)
+        let mut xs: Vec<f32> = (0..50).map(|i| if i < 40 { (i as f32 * 0.37).sin() } else { 50.0 + i as f32 * 0.01 }).collect();
+        let mut ys = vec![0.0f32; 50];
+        let mut zs = vec![0.0f32; 50];
+        main_cluster(&mut xs, &mut ys, &mut zs, 5.0);
+        assert_eq!((xs.len(), ys.len(), zs.len()), (40, 40, 40));
+        assert!(xs.iter().all(|x| x.abs() <= 1.0));
+        // one body, no gap: all kept, in order
+        let body: Vec<f32> = (0..30).map(|i| i as f32 * 0.1).collect();
+        let (mut xs, mut ys, mut zs) = (body.clone(), vec![0.0f32; 30], vec![0.0f32; 30]);
+        main_cluster(&mut xs, &mut ys, &mut zs, 5.0);
+        assert_eq!(xs, body);
     }
 }

@@ -802,6 +802,11 @@ impl Engine {
     #[wasm_bindgen(js_name = frameOnPose)]
     pub fn frame_on_pose(&mut self, kind: &str, reset_angle: bool) {
         push(self);
+        if let Some(rig) = self.pose.rig.as_mut().filter(|r| !r.bones.is_empty()) {
+            // the body over the whole clip, so the shot holds it while it plays
+            let l = rig.framing_landmarks();
+            self.cine.borrow_mut().set_landmarks(Some(CineLandmarks::from(l)));
+        }
         self.cine.borrow_mut().frame_shot(kind, reset_angle);
     }
 

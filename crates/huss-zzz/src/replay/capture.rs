@@ -29,6 +29,19 @@ struct CapDraw {
     skin_blend: Option<(usize, u32, u32)>,
 }
 
+/// Whether a draw's blend stream belongs to another mesh: a mod that skins its mesh in a compute pass of its own
+/// (EvelynSplice's body and hair) draws it with the game's blend buffer still bound at vb2, so the whole position and
+/// texcoord buffers hold one count of vertices and the blend buffer another. Its weights are not these vertices', so
+/// the mesh goes without (each vertex then moves as the game's mesh nearest it does). Streams as (bytes, stride,
+/// offset); buffers read from an offset (shared by several meshes) never count as foreign.
+fn foreign_blend(pos: (usize, u32, u32), tex: Option<(usize, u32, u32)>, blend: Option<(usize, u32, u32)>) -> bool {
+    let whole = |len: usize, s: u32| len / s.max(1) as usize;
+    match (tex, blend) {
+        (Some((t, ts, 0)), Some((l, ls, 0))) if pos.2 == 0 => whole(t, ts) == whole(pos.0, pos.1) && whole(l, ls) != whole(pos.0, pos.1),
+        _ => false,
+    }
+}
+
 /// The blend stream a colour draw's vertices were skinned with: the skinning pass's when it bound one other than vb2
 /// (an older export binds its blend buffer there only; the colour draw keeps the game's at vb2, which belongs to
 /// another mesh: too short and the mod's vertices past its end get no weights, too long and they get another mesh's).
@@ -312,7 +325,8 @@ pub fn build(dir: &Path, inp: &Inputs, name: &str, step: Option<Box<dyn Fn(&str)
                         }
                         None => (vec![[0.0, 0.0]; count], None),
                     };
-                    let blend: Option<Vec<Blend>> = bb.and_then(|(bytes, s, o)| crate::mesh::read_blend(bytes.get(o as usize..)?, s as usize, count));
+                    let foreign = foreign_blend((p.len(), stride0, off0), tb.as_ref().map(|t| (t.0.len(), t.1, t.2)), bb.as_ref().map(|x| (x.0.len(), x.1, x.2)));
+                    let blend: Option<Vec<Blend>> = bb.filter(|_| !foreign).and_then(|(bytes, s, o)| crate::mesh::read_blend(bytes.get(o as usize..)?, s as usize, count));
                     let first = b.vertices(&pos, &nrm, &uv, blend.as_deref());
                     if let Some(col) = col {
                         b.model.colors[first as usize..first as usize + count].copy_from_slice(&col);
@@ -462,6 +476,20 @@ mod tests {
         // the same channels with halves widened
         assert_eq!(uv_layout(Some(&c), 52), ((4, false), Some(0)));
         assert_eq!(uv_layout(None, 20), ((4, true), Some(0)));
+    }
+
+    #[test]
+    fn a_blend_buffer_of_another_count_is_not_the_meshs() {
+        // EvelynSplice's body: 16322 vertices skinned by the mod's compute pass, drawn with the game's 113351-vertex
+        // blend buffer still at vb2
+        assert!(foreign_blend((16322 * 40, 40, 0), Some((16322 * 24, 24, 0)), Some((113351 * 32, 32, 0))));
+        // a mod's own buffers, one count
+        assert!(!foreign_blend((2558 * 40, 40, 0), Some((2558 * 48, 48, 0)), Some((2558 * 32, 32, 0))));
+        // a buffer shared by several meshes (read from an offset), or positions of a count the texcoords do not share:
+        // not judged
+        assert!(!foreign_blend((100 * 40, 40, 0), Some((100 * 24, 24, 0)), Some((300 * 32, 32, 3200))));
+        assert!(!foreign_blend((150 * 40, 40, 0), Some((100 * 24, 24, 0)), Some((300 * 32, 32, 0))));
+        assert!(!foreign_blend((100 * 40, 40, 0), None, Some((300 * 32, 32, 0))));
     }
 
     #[test]
