@@ -187,6 +187,13 @@ impl Landmarks {
     }
 }
 
+/// How far the camera follows the body from one pose's landmarks to the next: by the body's move when it went
+/// more than half its height (out of a framed view), else not at all (framing safety net).
+pub fn follow_shift(old: &Landmarks, new: &Landmarks) -> Option<Vec3> {
+    let d = new.center - old.center;
+    (d.is_finite() && d.length() > 0.5 * old.height.max(new.height)).then_some(d)
+}
+
 fn v4(v: Vec3, w: f32) -> [f32; 4] {
     [v.x, v.y, v.z, w]
 }
@@ -396,6 +403,11 @@ impl Cine {
     }
 
     pub fn set_subject(&mut self, s: Subject) {
+        // (framing safety net) a pose with a non-finite point would make the lights and the depth range NaN: the
+        // whole view blank. The last good subject stays.
+        if !(s.center.is_finite() && s.radius.is_finite() && s.height.is_finite()) {
+            return;
+        }
         self.subject = s;
         self.apply_settings();
     }
@@ -405,7 +417,24 @@ impl Cine {
     /// Body landmarks for framing (character.js landmarks()). Set by the rig once it can find the
     /// joints; until then they are guessed from the bind-pose box.
     pub fn set_landmarks(&mut self, l: Option<Landmarks>) {
-        self.landmarks = l;
+        // (framing safety net, the one place for it) non-finite landmarks are not taken: framing on them leaves
+        // nothing in view. A new pose that puts the body out of the view the camera had (a clip that carries the
+        // character away) moves the camera along with it, so the view never goes blank; small moves keep it.
+        let Some(new) = l else {
+            self.landmarks = None;
+            return;
+        };
+        let finite = [new.top, new.head_top, new.chin, new.chest, new.pelvis, new.knee, new.feet, new.height].iter().all(|v| v.is_finite()) && new.center.is_finite() && new.head.is_finite();
+        if !finite {
+            return;
+        }
+        if let Some(d) = self.landmarks.and_then(|old| follow_shift(&old, &new))
+            && self.camera_override.is_none()
+        {
+            self.orbit.target += d;
+            self.dirty = true;
+        }
+        self.landmarks = Some(new);
     }
 
     pub fn landmarks(&self) -> Option<Landmarks> {
@@ -1644,4 +1673,21 @@ pub fn encode_png(rgba: &[u8], w: u32, h: u32) -> Result<Vec<u8>, String> {
         wr.write_image_data(rgba).map_err(|e| e.to_string())?;
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_camera_follows_a_body_a_pose_carries_out_of_view_and_only_then() {
+        let at = |x: f32, y: f32| Landmarks { center: Vec3::new(x, y, 0.0), ..Landmarks::from_box(Vec3::new(x - 20.0, y - 65.0, -10.0), Vec3::new(x + 20.0, y + 65.0, 10.0)) };
+        // a step aside: the camera stays
+        assert_eq!(follow_shift(&at(0.0, 65.0), &at(10.0, 65.0)), None);
+        // carried metres away (a clip placing the agent in its scene): the camera moves with it
+        assert_eq!(follow_shift(&at(0.0, 65.0), &at(1160.0, 65.0)), Some(Vec3::new(1160.0, 0.0, 0.0)));
+        assert_eq!(follow_shift(&at(0.0, 65.0), &at(0.0, 3000.0)), Some(Vec3::new(0.0, 2935.0, 0.0)));
+        // a non-finite pose: never followed
+        assert_eq!(follow_shift(&at(0.0, 65.0), &at(f32::NAN, 65.0)), None);
+    }
 }

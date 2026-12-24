@@ -852,7 +852,10 @@ pub fn load_clips(dir: &Path, rig: &GameRig) -> (Vec<Clip>, Vec<String>) {
             Err(e) => warn.push(e),
         }
     }
+    // (first: the rules after it measure the body where it stands)
+    stand_in_place(&mut clips, rig);
     weapon_in_use(&mut clips, rig);
+    put_down_weapons(&mut clips, rig);
     parked_out_of_sight(&mut clips, rig);
     keep_resized_bones(&mut clips, rig);
     // the face expressions ("Facial" clips) hold the body in its rest pose: the game plays them over the
@@ -966,14 +969,163 @@ fn weapon_in_use(clips: &mut [Clip], rig: &GameRig) {
     }
 }
 
+/// A clip that stands the agent somewhere in its own scene (the main menu's clips put agents metres off the origin,
+/// across or up to 30 m high, where the game's menu set is) is moved back so the body stands where the rest pose has
+/// it: Huss shows the agent alone, and its camera and pose tiles frame the origin. Measured in the clip's first
+/// frame: when the pelvis stands farther from its rest place than its own rest height (about a metre), the highest
+/// bones the clip carries that far (those whose parent stays near its rest place, or that have none) are moved back
+/// (all keys) by the pelvis's offset across the floor, and up or down by what puts the lower foot where the rest pose
+/// has it (a seated pose keeps its feet on the floor). Whatever hangs from those bones keeps its place beside the
+/// body. Clips that stay near the origin are left as they are.
+fn stand_in_place(clips: &mut [Clip], rig: &GameRig) {
+    let Some(pelvis) = biped(&rig.bones, "pelvis") else { return };
+    let feet: Vec<usize> = ["l foot", "r foot"].iter().filter_map(|f| biped(&rig.bones, f)).collect();
+    let pos = |w: &[M], i: usize| [w[i][12], w[i][13], w[i][14]];
+    let rest = frame_world(&Clip::default(), rig);
+    let far = rest[pelvis][13].abs().max(1.0);
+    let dist = |a: [f64; 3], b: [f64; 3]| ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt();
+    let low = |w: &[M]| feet.iter().map(|&f| w[f][13]).fold(f64::INFINITY, f64::min);
+    for c in clips.iter_mut() {
+        let at = frame_world(c, rig);
+        let carried = |i: usize| dist(pos(&at, i), pos(&rest, i)) > far;
+        if !carried(pelvis) {
+            continue;
+        }
+        let up = if feet.is_empty() { at[pelvis][13] - rest[pelvis][13] } else { low(&at) - low(&rest) };
+        let d = [at[pelvis][12] - rest[pelvis][12], up, at[pelvis][14] - rest[pelvis][14]];
+        for (i, b) in rig.bones.iter().enumerate() {
+            let parent = usize::try_from(b.parent).ok();
+            if !carried(i) || parent.is_some_and(carried) {
+                continue;
+            }
+            // the move in the parent's frame, where the bone's keys are
+            let l = match parent {
+                Some(p) => {
+                    let inv = inverse(&at[p]);
+                    [0, 1, 2].map(|r| inv[r] * d[0] + inv[4 + r] * d[1] + inv[8 + r] * d[2])
+                }
+                None => d,
+            };
+            if let Some(t) = c.tracks.iter_mut().find(|t| t.bone_hash == b.hash) {
+                for v in t.t.values.iter_mut() {
+                    for k in 0..3 {
+                        v[k] -= l[k] as f32;
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A clip can carry a held weapon's branch away from the hand that holds it (the main menu's clips put a knife or a
+/// spear down on the set, a metre or more from the agent): the game draws it there as a prop of its scene, which
+/// Huss does not show, so floating beside the character it is out of place. A weapon branch runs from a weapon bone
+/// (named for it: `wpn`, `weapon`) up through the prop helpers to the first body bone that holds it. While its top
+/// stands farther from that body bone than a weapon is held (`HELD_REACH`), the branch shrinks onto the body bone:
+/// for the whole clip when it is down from the first frame, else at the times it is down (sampled through the clip),
+/// as a clip that does not hold the weapon hides it (`weapon_in_use`).
+fn put_down_weapons(clips: &mut [Clip], rig: &GameRig) {
+    let wpn = |b: &Bone| {
+        let l = b.name.to_lowercase();
+        l.contains("wpn") || l.contains("weapon")
+    };
+    let helper = |b: &Bone| wpn(b) || b.name.to_lowercase().contains("prop");
+    // per weapon bone hung on a non-weapon bone: (the top of its branch under the holding body bone, that body bone)
+    let mut branches: Vec<(usize, usize)> = Vec::new();
+    for (i, b) in rig.bones.iter().enumerate() {
+        if !wpn(b) || b.parent < 0 || wpn(&rig.bones[b.parent as usize]) {
+            continue;
+        }
+        let mut top = i;
+        let mut up = b.parent;
+        while up >= 0 && helper(&rig.bones[up as usize]) {
+            top = up as usize;
+            up = rig.bones[up as usize].parent;
+        }
+        if up >= 0 && !branches.contains(&(top, up as usize)) {
+            branches.push((top, up as usize));
+        }
+    }
+    if branches.is_empty() {
+        return;
+    }
+    let reach = |w: &[M], top: usize, holder: usize| (12..15).map(|k| (w[top][k] - w[holder][k]).powi(2)).sum::<f64>().sqrt();
+    for c in clips.iter_mut() {
+        let n = ((c.duration * 15.0).ceil() as usize).clamp(1, 240);
+        let times: Vec<f32> = (0..=n).map(|i| c.duration * i as f32 / n as f32).collect();
+        let worlds: Vec<Vec<M>> = times.iter().map(|&t| frame_world_at(c, rig, t)).collect();
+        let mut changed = false;
+        for &(top, holder) in &branches {
+            let down: Vec<bool> = worlds.iter().map(|w| reach(w, top, holder) > HELD_REACH as f64).collect();
+            if !down.iter().any(|&d| d) {
+                continue;
+            }
+            let h = rig.bones[top].hash;
+            let k = c.track_of(h);
+            let mut g = Track { bone_hash: h, ..Default::default() };
+            if down[0] && down.iter().all(|&d| d) {
+                g.t = Keys { times: vec![0.0], values: vec![[0.0; 3]] };
+                g.s = Keys { times: vec![0.0], values: vec![[1e-4; 3]] };
+            } else {
+                // keyed at each sample: as the clip has it while in the hand, on the hand and shrunk while down
+                for (i, &t) in times.iter().enumerate() {
+                    let at = k.map(|k| c.sample(k, t)).unwrap_or_default();
+                    let (tv, sv) = if down[i] { ([0.0; 3], [1e-4; 3]) } else { (at.t.unwrap_or(rig.bones[top].t), at.s.unwrap_or(rig.bones[top].s)) };
+                    g.t.times.push(t);
+                    g.t.values.push(tv);
+                    g.s.times.push(t);
+                    g.s.values.push(sv);
+                }
+            }
+            match k {
+                Some(k) => {
+                    c.tracks[k].t = g.t;
+                    c.tracks[k].s = g.s;
+                }
+                None => c.tracks.push(g),
+            }
+            changed = true;
+        }
+        if changed {
+            c.tracks.sort_by_key(|t| t.bone_hash);
+        }
+    }
+}
+
+/// Whether the rig's face mesh `name` goes in: the rig's faces stand in for the game's face draws (the shader that
+/// takes the face's own maps), so one goes in only where the replay saw its renderer's main face draw let through
+/// as the game's mesh. Not where the mod drew its own mesh there (its own face, eyes and all: the game's would lie
+/// white under it) or skipped it (a mask or helmet in its place), nor for a face mesh the game draws as an ordinary
+/// mesh (a mascot's head, a companion's face): that draw is kept as a part already, and a second copy would lie on
+/// it. With nothing known (`None`: not the replay) every face goes in.
+pub(crate) fn keeps_face(kept: Option<&std::collections::HashSet<String>>, name: &str) -> bool {
+    kept.is_none_or(|k| k.iter().any(|n| n.eq_ignore_ascii_case(name)))
+}
+
+/// How far (units) from the hand a held weapon's branch can stand: past it, the clip has put the weapon down.
+const HELD_REACH: f32 = 80.0;
+
 /// How far under the floor (units) a clip puts what the game keeps out of sight there.
 const PARKED_BELOW: f32 = 60.0;
 
+/// How far from the pelvis (units, about 20 m) a clip puts what the game keeps out of sight away from the body.
+const PARKED_AWAY: f32 = 1500.0;
+
 /// Each bone's world position in a clip's first frame (the rest where the clip leaves a channel alone).
 pub fn first_frame(c: &Clip, rig: &GameRig) -> Vec<[f64; 3]> {
+    frame_world(c, rig).iter().map(|w| [w[12], w[13], w[14]]).collect()
+}
+
+/// Each bone's world matrix in a clip's first frame (the rest pose where the clip has no key).
+fn frame_world(c: &Clip, rig: &GameRig) -> Vec<M> {
+    frame_world_at(c, rig, 0.0)
+}
+
+/// Each bone's world matrix in a clip at `time` (seconds; the rest pose where the clip has no key).
+fn frame_world_at(c: &Clip, rig: &GameRig, time: f32) -> Vec<M> {
     let mut world: Vec<M> = Vec::with_capacity(rig.bones.len());
     for b in &rig.bones {
-        let s = c.track_of(b.hash).map(|k| c.sample(k, 0.0)).unwrap_or_default();
+        let s = c.track_of(b.hash).map(|k| c.sample(k, time)).unwrap_or_default();
         let (t, r, sc) = (s.t.unwrap_or(b.t), s.r.unwrap_or(b.r), s.s.unwrap_or(b.s));
         let local = trs(t.map(f64::from), &quat_mat(r.map(f64::from)), sc.map(f64::from));
         // (bones come parents first)
@@ -983,18 +1135,21 @@ pub fn first_frame(c: &Clip, rig: &GameRig) -> Vec<[f64; 3]> {
         };
         world.push(w);
     }
-    world.iter().map(|w| [w[12], w[13], w[14]]).collect()
+    world
 }
 
-/// What a clip parks under the floor is out of sight in the game (Seed's mech below the city while she idles): the
-/// top bone of each such branch shrinks to nothing in that clip, as `weapon_in_use` hides a weapon, so it is not
-/// drawn under the character nor framed with her (it shrinks onto its parent bone).
+/// What a clip parks under the floor, or far off from the body, is out of sight in the game (Seed's mech below the
+/// city while she idles; a weapon a main menu clip sends hundreds of metres away): the top bone of each such branch
+/// shrinks to nothing in that clip, as `weapon_in_use` hides a weapon, so it is not drawn beside the character nor
+/// framed with her (it shrinks onto its parent bone).
 fn parked_out_of_sight(clips: &mut [Clip], rig: &GameRig) {
     // shrunk onto its parent (which is above the floor), so nothing of it is left down there to frame
     let gone = |h: u32| Track { bone_hash: h, t: Keys { times: vec![0.0], values: vec![[0.0; 3]] }, s: Keys { times: vec![0.0], values: vec![[1e-4; 3]] }, ..Default::default() };
+    let pelvis = biped(&rig.bones, "pelvis");
     for c in clips.iter_mut() {
         let at = first_frame(c, rig);
-        let under = |b: usize| (at[b][1] as f32) < -PARKED_BELOW;
+        let away = |b: usize| pelvis.is_some_and(|p| (0..3).map(|k| (at[b][k] - at[p][k]).powi(2)).sum::<f64>().sqrt() > PARKED_AWAY as f64);
+        let under = |b: usize| (at[b][1] as f32) < -PARKED_BELOW || away(b);
         let tops: Vec<u32> = (0..rig.bones.len())
             .filter(|&b| under(b) && usize::try_from(rig.bones[b].parent).ok().is_none_or(|p| !under(p)))
             .map(|b| rig.bones[b].hash)
@@ -1984,8 +2139,8 @@ pub(crate) fn apply(b: &mut crate::mesh::Builder, dir: &Path) -> Result<Vec<Clip
         i.linear = true;
         b.push_image(i)
     });
-    // the face (and its bones), from the game: mods leave it as the game draws it
-    for m in rig.meshes.iter().filter(|m| m.name.to_lowercase().ends_with("_face")) {
+    // the face (and its bones), from the game: mods leave it as the game draws it, where the game drew it as its face
+    for m in rig.meshes.iter().filter(|m| m.name.to_lowercase().ends_with("_face") && keeps_face(b.faces_kept.as_ref(), &m.name)) {
         let first = b.model.positions.len() as u32;
         b.model.positions.extend_from_slice(&m.positions);
         b.model.normals.extend_from_slice(&m.normals);
@@ -2773,6 +2928,91 @@ mod tests {
     }
 
     #[test]
+    fn a_clip_that_stands_the_agent_in_its_scene_is_brought_back_to_the_origin() {
+        // (as the main menu clips do: the agent metres across and up where the menu set is)
+        let mut r = rig(Vec::new());
+        // the clip keys the biped under a root it leaves where it is
+        r.bones = vec![
+            bone("Root", -1, [0.0; 3]),
+            bone("Bip001", 0, [0.0, 90.0, 0.0]),
+            bone("Bip001 Pelvis", 1, [0.0; 3]),
+            bone("Bip001 L Foot", 2, [10.0, -85.0, 0.0]),
+            bone("Bip001 R Foot", 2, [-10.0, -85.0, 0.0]),
+        ];
+        let at = |x: f32, y: f32, z: f32| Track { bone_hash: r.bones[1].hash, t: Keys { times: vec![0.0, 1.0], values: vec![[x, y, z], [x + 5.0, y, z]] }, ..Default::default() };
+        let mut clips = vec![
+            Clip { name: "Main menu".into(), duration: 1.0, fps: 30.0, tracks: vec![at(1160.0, 3000.0, -1200.0)], ..Default::default() },
+            Clip { name: "Idle".into(), duration: 1.0, fps: 30.0, tracks: vec![at(4.0, 92.0, 0.0)], ..Default::default() },
+        ];
+        stand_in_place(&mut clips, &r);
+        let pelvis = |c: &Clip| first_frame(c, &r)[2];
+        let p = pelvis(&clips[0]);
+        // back over the origin, feet on the floor as at rest; the clip's own motion kept (the second key)
+        assert!(p[0].abs() < 1e-3 && p[2].abs() < 1e-3 && (p[1] - 90.0).abs() < 1e-3, "{p:?}");
+        let k = clips[0].track_of(r.bones[1].hash).unwrap();
+        assert!((clips[0].sample(k, 1.0).t.unwrap()[0] - 5.0).abs() < 1e-3);
+        // a clip near the origin is untouched; the root left at the origin stays there
+        assert_eq!(pelvis(&clips[1]), [4.0, 92.0, 0.0]);
+        assert_eq!(first_frame(&clips[0], &r)[0], [0.0; 3]);
+    }
+
+    #[test]
+    fn the_games_face_goes_in_only_where_the_game_drew_it_as_its_face() {
+        let kept: std::collections::HashSet<String> = ["Brujas_Face".to_string()].into();
+        // drawn as the game's face: in
+        assert!(keeps_face(Some(&kept), "Brujas_Face"));
+        // a companion's face the game draws as an ordinary mesh (kept as a part), or a face the mod redrew or skipped
+        assert!(!keeps_face(Some(&kept), "Brujas_Weapon_Face"));
+        assert!(!keeps_face(Some(&Default::default()), "Brujas_Face"));
+        // nothing known (the ini reader): every face
+        assert!(keeps_face(None, "Brujas_Weapon_Face"));
+    }
+
+    #[test]
+    fn a_weapon_a_clip_puts_down_away_from_the_hand_is_hidden() {
+        let mut r = rig(Vec::new());
+        r.bones = vec![
+            bone("Bip001", -1, [0.0, 90.0, 0.0]),
+            bone("Bip001 L Hand", 0, [30.0, 20.0, 0.0]),
+            bone("Bip001 Prop2", 1, [2.0, 0.0, 0.0]),
+            bone("Ctr_L_HandWpn_F", 2, [0.0, 0.0, 0.0]),
+            bone("Bip001 R Hand", 0, [-30.0, 20.0, 0.0]),
+            bone("Ctr_R_HandWpn_F", 4, [1.0, 0.0, 0.0]),
+        ];
+        let prop = |z: f32| Track { bone_hash: r.bones[2].hash, t: Keys { times: vec![0.0], values: vec![[2.0, 0.0, z]] }, ..Default::default() };
+        let mut clips = vec![
+            Clip { name: "Main menu".into(), duration: 1.0, fps: 30.0, tracks: vec![prop(160.0)], ..Default::default() },
+            Clip { name: "Agent details".into(), duration: 1.0, fps: 30.0, tracks: vec![prop(3.0)], ..Default::default() },
+        ];
+        put_down_weapons(&mut clips, &r);
+        let hidden = |c: &Clip, b: usize| c.track_of(r.bones[b].hash).and_then(|k| c.sample(k, 0.0).s).is_some_and(|s| s[0] < 0.01);
+        // put down 1.6 m from its hand: its branch (from the prop bone) shrinks onto the hand; the other hand's stays
+        assert!(hidden(&clips[0], 2));
+        let w = first_frame(&clips[0], &r);
+        assert!((0..3).all(|k| (w[3][k] - w[1][k]).abs() < 1e-2), "{:?} {:?}", w[3], w[1]);
+        assert!(!hidden(&clips[0], 5));
+        // held in the hand: kept
+        assert!(!hidden(&clips[1], 2));
+    }
+
+    #[test]
+    fn a_weapon_put_down_partway_through_a_clip_is_hidden_from_then_on() {
+        // (a spear laid on the floor of the menu set a second into the clip; its bones named "Weapon")
+        let mut r = rig(Vec::new());
+        r.bones = vec![bone("Bip001", -1, [0.0, 90.0, 0.0]), bone("Bip001 R Hand", 0, [-30.0, 20.0, 0.0]), bone("Bip001 Prop1", 1, [0.0; 3]), bone("Skn_Weapon", 2, [0.0; 3])];
+        let prop = Track { bone_hash: r.bones[2].hash, t: Keys { times: vec![0.0, 1.0, 2.0], values: vec![[0.0; 3], [0.0; 3], [0.0, -100.0, 90.0]] }, ..Default::default() };
+        let mut clips = vec![Clip { name: "Main menu".into(), duration: 2.0, fps: 30.0, tracks: vec![prop], ..Default::default() }];
+        put_down_weapons(&mut clips, &r);
+        let c = &clips[0];
+        let k = c.track_of(r.bones[2].hash).unwrap();
+        let scale = |t: f32| c.sample(k, t).s.map_or(1.0, |s| s[0]);
+        // in the hand at first: shown as the clip has it; down at the end: shrunk onto the hand
+        assert!((scale(0.0) - 1.0).abs() < 1e-6 && (scale(1.0) - 1.0).abs() < 1e-6);
+        assert!(scale(2.0) < 0.01);
+        assert!(c.sample(k, 2.0).t.is_some_and(|t| t.iter().all(|v| v.abs() < 1e-6)));
+    }
+
+    #[test]
     fn what_a_clip_parks_under_the_floor_is_hidden() {
         let mut r = rig(Vec::new());
         r.bones = vec![bone("Root", -1, [0.0; 3]), bone("Bip001 Pelvis", 0, [0.0, 90.0, 0.0]), bone("Bip002", 0, [0.0, 80.0, -180.0]), bone("Bip002 Pelvis", 2, [0.0, 5.0, 0.0])];
@@ -2787,6 +3027,25 @@ mod tests {
         assert!(!hidden(&clips[0], 3) && !hidden(&clips[0], 1));
         assert!(!hidden(&clips[1], 2));
     }
+
+    #[test]
+    fn what_a_clip_sends_far_off_from_the_body_is_hidden() {
+        // (a main menu clip sends the weapon's own root hundreds of metres away, where the game keeps it unseen)
+        let mut r = rig(Vec::new());
+        r.bones = vec![bone("Root", -1, [0.0; 3]), bone("Bip001 Pelvis", 0, [0.0, 90.0, 0.0]), bone("Weapon_Root", 0, [30.0, 90.0, 0.0]), bone("Weapon_Blade", 2, [0.0, 40.0, 0.0])];
+        let send = |x: f32| Track { bone_hash: r.bones[2].hash, t: Keys { times: vec![0.0], values: vec![[x, 90.0, 0.0]] }, ..Default::default() };
+        let mut clips = vec![
+            Clip { name: "Main menu".into(), duration: 1.0, fps: 30.0, tracks: vec![send(57000.0)], ..Default::default() },
+            Clip { name: "Idle".into(), duration: 1.0, fps: 30.0, tracks: vec![send(60.0)], ..Default::default() },
+        ];
+        parked_out_of_sight(&mut clips, &r);
+        let hidden = |c: &Clip, b: usize| c.track_of(r.bones[b].hash).and_then(|k| c.sample(k, 0.0).s).is_some_and(|s| s[0] < 0.01);
+        // the branch's top shrinks (what hangs under it goes with it); the body stays
+        assert!(hidden(&clips[0], 2) && !hidden(&clips[0], 3) && !hidden(&clips[0], 1));
+        // held beside the body (60 units off): kept
+        assert!(!hidden(&clips[1], 2));
+    }
+
     #[test]
     fn a_renderer_placed_off_the_body_is_found_against_the_common_placement() {
         // the rig's renderers lie on their backs (a quarter turn about x, as AnimeStudio's meshes come); the weapon's
