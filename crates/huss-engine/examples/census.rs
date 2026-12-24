@@ -17,6 +17,11 @@
 //! loaded clips), as `<model>_pose_<label>.png`. The camera is framed for the app's default export shape (16:9), so a
 //! portrait picture loses its sides; CENSUS_SHAPE=1 frames for the picture's own shape instead. CENSUS_FRAMING=1
 //! prints the framing landmarks.
+//! CENSUS_QA=1 runs the automatic checks (census_qa/mod.rs) on the default look in each of those poses, sampled
+//! across each clip, and writes `qa.tsv` (and `<out>/qa.tsv` for all mods): one line per flag, or one `clean` line.
+//! It also writes `<model>_qa_<pose>_app.png` (the app's view) and `_full.png` (framed full body on the pose).
+//! CENSUS_REF=<dir> holds the game's own pictures per agent (`<Agent>_face.png`, `<Agent>_ad.png`) the face and
+//! look checks compare with; CENSUS_MAKEREF=1 writes them there (run it on mods that change nothing of the agent).
 
 use huss_core::settings::{self, Settings};
 use huss_engine::cine::{Cine, encode_png};
@@ -26,6 +31,102 @@ use std::collections::HashMap;
 use std::io::Write;
 use std::path::PathBuf;
 use std::time::Instant;
+
+#[path = "census_qa/mod.rs"]
+mod qa;
+
+fn read_png(p: &std::path::Path) -> Option<qa::Shot> {
+    let d = png::Decoder::new(std::io::BufReader::new(std::fs::File::open(p).ok()?));
+    let mut r = d.read_info().ok()?;
+    let mut buf = vec![0; r.output_buffer_size()?];
+    let info = r.next_frame(&mut buf).ok()?;
+    if info.color_type != png::ColorType::Rgba || info.bit_depth != png::BitDepth::Eight {
+        return None;
+    }
+    buf.truncate(info.buffer_size());
+    Some(qa::Shot { px: buf, w: info.width, h: info.height })
+}
+
+/// Whether the mod draws any mesh of its own (an ini binding an index buffer or drawing), else it only swaps
+/// textures or hides parts: its look should be the game's where it does not hide.
+fn draws_own_mesh(m: &std::path::Path) -> bool {
+    let Ok(src) = huss_zzz::source::Source::open(m) else { return true };
+    src.files().iter().filter(|f| f.to_lowercase().ends_with(".ini")).any(|f| {
+        let t = String::from_utf8_lossy(&src.read(f).unwrap_or_default()).to_lowercase();
+        t.lines().map(str::trim).any(|l| ["drawindexed", "draw ", "draw=", "ib ", "ib="].iter().any(|k| l.starts_with(k)) && !l.starts_with("ib = null"))
+    })
+}
+
+/// CENSUS_QA: the automatic checks of one loaded look; returns the flags.
+fn run_qa(cine: &RefCell<Cine>, l: &huss_zzz::mesh::Loaded, dir: &std::path::Path, mname: &str, own_mesh: bool, w: u32, h: u32) -> Vec<qa::Flag> {
+    let model = &l.model;
+    cine.borrow_mut().set_model(model);
+    let mut rig = huss_engine::pose::Rig::new(model);
+    {
+        let mut c = cine.borrow_mut();
+        for (i, p) in model.parts.iter().enumerate() {
+            c.set_part_visible(i, p.visible);
+        }
+        let mut s = settings::defaults();
+        settings::apply_look(&mut s, "Cinematic");
+        c.set_settings(Settings::from_value(&s));
+    }
+    let mut flags = qa::structural(model, rig.height);
+    let (eye, target, opening) = qa::opening_camera(cine, &mut rig, &l.clips);
+    let agent = l.agent.clone().unwrap_or_default();
+    let refdir = std::env::var_os("CENSUS_REF").map(PathBuf::from);
+    let make_ref = std::env::var_os("CENSUS_MAKEREF").is_some();
+    let save = |s: &qa::Shot, name: String| {
+        let _ = std::fs::write(dir.join(name), encode_png(&s.px, s.w, s.h).unwrap());
+    };
+    let mut idle_best = None;
+    for p in std::env::var("CENSUS_POSES").unwrap_or_default().split('|').filter(|p| !p.is_empty()) {
+        let Some(ci) = l.clips.iter().position(|c| c.name.eq_ignore_ascii_case(p)) else { continue };
+        let clip = std::sync::Arc::new(l.clips[ci].clone());
+        // the frame the app shows the pose at (its pose tile's best frame)
+        let best = huss_engine::pose::best_time(&mut rig, &clip, false).time;
+        if p.eq_ignore_ascii_case("Idle") {
+            idle_best = Some((clip.clone(), best));
+        }
+        flags.extend(qa::pose_checks(&mut rig, model, &clip, p, best));
+        let (f, app, full) = qa::view_checks(cine, &mut rig, &l.clips, opening, &clip, best, (eye, target), p, w, h);
+        flags.extend(f);
+        let tag = safe(p, 20);
+        if let Some(s) = &app {
+            save(s, format!("{mname}_qa_{tag}_app.png"));
+        }
+        if let Some(s) = &full {
+            save(s, format!("{mname}_qa_{tag}_full.png"));
+            if p.eq_ignore_ascii_case("Agent details") {
+                if make_ref && let Some(d) = &refdir {
+                    let _ = std::fs::create_dir_all(d);
+                    let _ = std::fs::write(d.join(format!("{agent}_ad.png")), encode_png(&s.px, s.w, s.h).unwrap());
+                } else if !own_mesh && let Some(r) = refdir.as_ref().and_then(|d| read_png(&d.join(format!("{agent}_ad.png")))) {
+                    let gap = qa::silhouette_gap(s, &r);
+                    if gap > 0.35 {
+                        flags.push(qa::Flag { pose: p.to_string(), check: "look", value: gap, note: "the silhouette differs from the game's own agent though the mod draws no mesh of its own".into() });
+                    }
+                }
+            }
+        }
+    }
+    let (fc, fb) = match &idle_best {
+        Some((c, b)) => (Some(c), *b),
+        None => (None, 0.0),
+    };
+    if let Some(s) = qa::face_shot(cine, &mut rig, fc, fb, 360, 360) {
+        save(&s, format!("{mname}_qa_face.png"));
+        if make_ref && let Some(d) = &refdir {
+            let _ = std::fs::create_dir_all(d);
+            let _ = std::fs::write(d.join(format!("{agent}_face.png")), encode_png(&s.px, s.w, s.h).unwrap());
+        } else if !agent.is_empty() {
+            // (a model of no agent, a lone weapon, has no face to check)
+            let r = refdir.as_ref().and_then(|d| read_png(&d.join(format!("{agent}_face.png"))));
+            flags.extend(qa::face_check(&s, r.as_ref()));
+        }
+    }
+    flags
+}
 
 fn log_path() -> PathBuf {
     huss_zzz::replay::table::replay_dir().join("replay.log")
@@ -144,6 +245,8 @@ fn main() {
     let caps = Caps::from(device.features());
     let cine = RefCell::new(Cine::new(device, queue, caps));
     let mut all = std::fs::OpenOptions::new().create(true).append(true).open(out.join("census.tsv")).unwrap();
+    let do_qa = std::env::var_os("CENSUS_QA").is_some();
+    let mut qa_all = std::fs::OpenOptions::new().create(true).append(true).open(out.join("qa.tsv")).unwrap();
 
     for m in &mods {
         let tag = m.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
@@ -209,6 +312,16 @@ fn main() {
                         }
                         if let Some(s) = render_with(&cine, &l, w, h, Some(p), None) {
                             std::fs::write(dir.join(format!("{mname}_pose_{}.png", safe(p, 20))), encode_png(&s.px, w, h).unwrap()).unwrap();
+                        }
+                    }
+                    if do_qa {
+                        let flags = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run_qa(&cine, &l, &dir, &mname, draws_own_mesh(m), w, h))).unwrap_or_else(|_| vec![qa::Flag { pose: "-".into(), check: "panic", value: 0.0, note: String::new() }]);
+                        let mut q = std::fs::OpenOptions::new().create(true).append(true).open(dir.join("qa.tsv")).unwrap();
+                        let agent = l.agent.clone().unwrap_or_default();
+                        let rows: Vec<String> = if flags.is_empty() { vec![format!("{}\t{agent}\t-\tclean\t0\t", e.label)] } else { flags.iter().map(|f| format!("{}\t{agent}\t{}\t{}\t{:.3}\t{}", e.label, f.pose, f.check, f.value, f.note)).collect() };
+                        for r in rows {
+                            let _ = writeln!(q, "{r}");
+                            let _ = writeln!(qa_all, "{tag}\t{r}");
                         }
                     }
                     parts_txt += &format!("== {} (agent {:?})\n", e.label, l.agent);

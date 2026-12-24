@@ -237,6 +237,8 @@ pub fn build(dir: &Path, inp: &Inputs, name: &str, step: Option<Box<dyn Fn(&str)
     let mut sets: HashMap<(usize, u32, Option<usize>, Option<usize>), Option<(u32, u32)>> = HashMap::new();
     let mut used_names: HashMap<String, u32> = HashMap::new();
     let mut face_from_mod = false;
+    // the face renderers whose main draw (the first submesh, which binds the colour map) XXMI let through as the game's
+    let mut faces_game: std::collections::HashSet<String> = std::collections::HashSet::new();
     // the renderers the rig has no mesh of that drew something kept here, with the comp they drew it as
     let mut table_only: HashMap<String, String> = HashMap::new();
     let has_bones = |c: &Comp| Table::bin(inp.table_dir, &c.name, "bones").metadata().is_ok_and(|m| m.len() >= 52);
@@ -261,6 +263,9 @@ pub fn build(dir: &Path, inp: &Inputs, name: &str, step: Option<Box<dyn Fn(&str)
         // the game's own face: the rig gives it, with the colour map this draw binds: the mod's when it swaps it, else
         // the game's from the draw table
         if face && game(d) {
+            if td.sub == 0 {
+                faces_game.insert(comp.map_or_else(|| td.comp.clone(), |c| c.group.clone()));
+            }
             // the face's own colour map is its first submesh's (others: eyes, brows, shadow)
             if let Some(&(_, t)) = d.ps.iter().find(|p| p.0 == 3)
                 && td.sub == 0
@@ -392,6 +397,8 @@ pub fn build(dir: &Path, inp: &Inputs, name: &str, step: Option<Box<dyn Fn(&str)
     if b.model.parts.is_empty() {
         return Err("XXMI drew nothing of the character".into());
     }
+    // the rig's face meshes stand in for these draws only (`gamerig::keeps_face`)
+    b.faces_kept = Some(faces_game);
     for (group, comp) in table_only {
         if let Ok(bytes) = std::fs::read(Table::bin(inp.table_dir, &comp, "bones")) {
             b.table_bones.insert(group, table_bones(&bytes));

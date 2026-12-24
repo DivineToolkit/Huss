@@ -87,13 +87,16 @@ pub(crate) struct Builder {
     /// list and bind poses from the replay's draw table (Unity path hash, bind pose rows), so `gamerig::apply` skins
     /// what they drew with their own bones.
     pub(crate) table_bones: HashMap<String, Vec<(u32, [f32; 12])>>,
+    /// The rig's faces (renderer names) the replay saw drawn as the game's face, its main draw let through as the
+    /// game's mesh: `gamerig::apply` adds only those of the rig's faces (None, outside the replay: all of them).
+    pub(crate) faces_kept: Option<std::collections::HashSet<String>>,
 }
 
 impl Builder {
     pub(crate) fn new(name: &str) -> Self {
         // cel shaded with outlines, as the game draws its characters
         let model = Model { name: name.to_string(), game: "zzz".into(), lit: false, toon: true, ..Default::default() };
-        Builder { model, blend: Vec::new(), group: Vec::new(), groups: 0, step: None, images: HashMap::new(), warnings: Vec::new(), agent: None, face_tex: None, game_body: None, swaps: Vec::new(), pieces: None, missing: Vec::new(), pre: HashMap::new(), part_first: HashMap::new(), links: Vec::new(), world: false, still: false, renderer: HashMap::new(), table_bones: HashMap::new() }
+        Builder { model, blend: Vec::new(), group: Vec::new(), groups: 0, step: None, images: HashMap::new(), warnings: Vec::new(), agent: None, face_tex: None, game_body: None, swaps: Vec::new(), pieces: None, missing: Vec::new(), pre: HashMap::new(), part_first: HashMap::new(), links: Vec::new(), world: false, still: false, renderer: HashMap::new(), table_bones: HashMap::new(), faces_kept: None }
     }
 
     /// One bone at the origin holding every vertex: a model that does not move.
