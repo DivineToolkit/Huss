@@ -13,7 +13,8 @@ fn main() {
         for (i, b) in rig.bones.iter().enumerate() {
             let l = b.name.to_lowercase();
             if parts.iter().any(|p| l.contains(p.as_str())) {
-                println!("  {:28} {:8.1} {:8.1} {:8.1}", b.name, at[i][0], at[i][1], at[i][2]);
+                let parent = usize::try_from(b.parent).ok().map_or("-", |p| rig.bones[p].name.as_str());
+                println!("  {:28} {:8.1} {:8.1} {:8.1}  (under {parent})", b.name, at[i][0], at[i][1], at[i][2]);
             }
         }
     }

@@ -418,18 +418,17 @@ pub fn face_check(s: &Shot, reference: Option<&Shot>) -> Vec<Flag> {
     if ws > rw + 0.15 {
         out.push(flag("Idle", "face", ws, format!("{:.0}% of the face is drawn white (the game's: {:.0}%)", ws * 100.0, rw * 100.0)));
     }
+    // (a face colour unlike the game's is a mod's own design as often as a fault: masks, helmets, skin recolours;
+    // only an eye band with almost no contrast left counts: eyes drawn blank)
+    let _ = col;
     match reference.and_then(eye_band) {
-        Some((rs, rc)) => {
-            if spread < 0.5 * rs {
+        Some((rs, _)) => {
+            if spread < 0.3 * rs {
                 out.push(flag("Idle", "face", spread / rs.max(1.0), format!("eye band contrast {spread:.0} against the game's {rs:.0}")));
-            }
-            let d = ((col[0] - rc[0]).powi(2) + (col[1] - rc[1]).powi(2) + (col[2] - rc[2]).powi(2)).sqrt();
-            if d > 90.0 {
-                out.push(flag("Idle", "face", d, format!("face colour {:.0},{:.0},{:.0} against the game's {:.0},{:.0},{:.0}", col[0], col[1], col[2], rc[0], rc[1], rc[2])));
             }
         }
         None => {
-            if spread < 35.0 {
+            if spread < 25.0 {
                 out.push(flag("Idle", "face", spread, format!("eye band contrast {spread:.0} (no game face to compare)")));
             }
         }

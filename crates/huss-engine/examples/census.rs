@@ -119,7 +119,8 @@ fn run_qa(cine: &RefCell<Cine>, l: &huss_zzz::mesh::Loaded, dir: &std::path::Pat
         if make_ref && let Some(d) = &refdir {
             let _ = std::fs::create_dir_all(d);
             let _ = std::fs::write(d.join(format!("{agent}_face.png")), encode_png(&s.px, s.w, s.h).unwrap());
-        } else {
+        } else if !agent.is_empty() {
+            // (a model of no agent, a lone weapon, has no face to check)
             let r = refdir.as_ref().and_then(|d| read_png(&d.join(format!("{agent}_face.png"))));
             flags.extend(qa::face_check(&s, r.as_ref()));
         }
